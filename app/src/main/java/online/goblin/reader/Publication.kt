@@ -7,7 +7,7 @@ import java.util.zip.ZipFile
 import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Element
 
-data class Publication(val id: String, val title: String, val spine: List<String>)
+data class Publication(val id: String, val title: String, val spine: List<String>, val author: String = "", val coverPath: String? = null)
 object Books {
     const val LIMIT = 128L * 1024 * 1024
     fun copyBounded(input: InputStream, output: OutputStream, limit: Long = LIMIT) {
@@ -77,7 +77,13 @@ object Books {
         val manifest = packageDoc.elements("item").associate { it.getAttribute("id") to it.getAttribute("href") }
         val spine = packageDoc.elements("itemref").map { resolve(opf, manifest.getValue(it.getAttribute("idref"))) }
         require(spine.isNotEmpty() && spine.all { zip.getEntry(it) != null }) { "Invalid reading order" }
-        Publication(id, packageDoc.elements("title").firstOrNull()?.textContent ?: "Untitled", spine)
+        val coverId = packageDoc.elements("meta").firstOrNull { it.getAttribute("name") == "cover" }?.getAttribute("content")
+        val cover = packageDoc.elements("item").firstOrNull {
+            it.getAttribute("properties").split(Regex("\\s+")).contains("cover-image") ||
+                (coverId != null && it.getAttribute("id") == coverId)
+        }?.let { runCatching { resolve(opf, it.getAttribute("href")) }.getOrNull() }
+        Publication(id, packageDoc.elements("title").firstOrNull()?.textContent ?: "Untitled", spine,
+            packageDoc.elements("creator").joinToString(", ") { it.textContent }, cover)
     }
     fun import(input: InputStream, directory: File): Publication {
         directory.mkdirs()
