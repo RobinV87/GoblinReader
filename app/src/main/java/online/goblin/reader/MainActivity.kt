@@ -1,6 +1,8 @@
 package online.goblin.reader
 
 import android.os.Bundle
+import android.view.MotionEvent
+import kotlin.math.abs
 import android.webkit.*
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -34,6 +36,10 @@ class MainActivity : ComponentActivity() {
             var library by remember { mutableStateOf<List<Publication>>(emptyList()) }
             var immersive by remember { mutableStateOf(false) }
             var chapters by remember { mutableStateOf(false) }
+            var paged by remember { mutableStateOf(prefs.getBoolean("paged", true)) }
+            var margin by remember { mutableIntStateOf(prefs.getInt("margin", 20)) }
+            var spacing by remember { mutableIntStateOf(prefs.getInt("spacing", 150)) }
+            var settingsOpen by remember { mutableStateOf(false) }
             val scope = rememberCoroutineScope()
             suspend fun refreshLibrary() {
                 library = withContext(Dispatchers.IO) {
@@ -86,6 +92,7 @@ class MainActivity : ComponentActivity() {
                                 TextButton(onClick = { book = null }) { Text("Library") }
                                 TextButton(onClick = { immersive = true }) { Text("Focus") }
                                 TextButton(onClick = { chapters = true }) { Text("Chapters") }
+                                TextButton(onClick = { settingsOpen = true }) { Text("Aa") }
                             }
                         }
                         }
@@ -93,9 +100,21 @@ class MainActivity : ComponentActivity() {
                         if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
                         val p = book
                         if (p != null) {
-                            key(p.id, chapter, theme) {
+                            if (settingsOpen) AlertDialog(onDismissRequest = { settingsOpen = false }, title = { Text("Reading settings") }, text = {
+                                Column {
+                                    Row { Text("Page gestures", Modifier.weight(1f)); Switch(checked = paged, onCheckedChange = { paged = it; prefs.edit().putBoolean("paged", it).apply() }) }
+                                    Text("Margins: $margin")
+                                    Slider(value = margin.toFloat(), onValueChange = { margin = it.toInt(); prefs.edit().putInt("margin", margin).apply() }, valueRange = 8f..48f)
+                                    Text("Line spacing: $spacing%")
+                                    Slider(value = spacing.toFloat(), onValueChange = { spacing = it.toInt(); prefs.edit().putInt("spacing", spacing).apply() }, valueRange = 110f..200f)
+                                }
+                            }, confirmButton = { TextButton(onClick = { settingsOpen = false }) { Text("Done") } })
+                            key(p.id, chapter, theme, paged, margin, spacing) {
                                 AndroidView(modifier = Modifier.weight(1f).fillMaxWidth(), factory = {
-                                    reader(p, chapter, theme, zoom)
+                                    reader(p, chapter, theme, zoom, paged, margin, spacing, { direction ->
+                                        val next = chapter + direction
+                                        if (next in p.spine.indices) { chapter = next; prefs.edit().putInt(p.id, chapter).apply() }
+                                    }, { immersive = !immersive })
                                 }, update = { it.settings.textZoom = zoom }, onRelease = { it.destroy() })
                             }
                             if (immersive) TextButton(onClick = { immersive = false }) { Text("Show controls") }
@@ -138,12 +157,43 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    private fun reader(book: Publication, chapter: Int, theme: Int, zoom: Int): WebView {
+    private fun reader(book: Publication, chapter: Int, theme: Int, zoom: Int, paged: Boolean, margin: Int, spacing: Int, sectionTurn: (Int) -> Unit, toggleControls: () -> Unit): WebView {
         val origin = "https://reader.invalid/"
         val file = File(directory, "${book.id}.epub")
         val path = book.spine[chapter]
         val scrollKey = "${book.id}:$path"
         val view = object : WebView(this) {
+            private var startX = 0f
+            private var startY = 0f
+            private var startTime = 0L
+            private var multiTouch = false
+            private fun turn(direction: Int) {
+                if (canScrollVertically(direction)) smoothPage(direction) else sectionTurn(direction)
+            }
+            private fun smoothPage(direction: Int) {
+                if (direction > 0) pageDown(false) else pageUp(false)
+            }
+            override fun onTouchEvent(event: MotionEvent): Boolean {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { startX = event.x; startY = event.y; startTime = event.eventTime; multiTouch = false }
+                    MotionEvent.ACTION_POINTER_DOWN -> multiTouch = true
+                    MotionEvent.ACTION_UP -> if (paged && !multiTouch) {
+                        val dx = event.x - startX; val dy = event.y - startY
+                        val threshold = 48 * resources.displayMetrics.density
+                        val swipe = abs(dx) > threshold && abs(dx) > abs(dy) * 1.5f
+                        val tap = abs(dx) < threshold / 4 && abs(dy) < threshold / 4 && event.eventTime - startTime < 250
+                        if (swipe || tap) {
+                            val cancel = MotionEvent.obtain(event); cancel.action = MotionEvent.ACTION_CANCEL; super.onTouchEvent(cancel); cancel.recycle()
+                            if (swipe) turn(if (dx < 0) 1 else -1)
+                            else if (event.x < width * 0.3f) turn(-1)
+                            else if (event.x > width * 0.7f) turn(1)
+                            else toggleControls()
+                            return true
+                        }
+                    }
+                }
+                return super.onTouchEvent(event)
+            }
             override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
                 super.onScrollChanged(l,t,oldl,oldt)
                 prefs.edit().putInt(scrollKey,t).apply()
@@ -187,7 +237,7 @@ class MainActivity : ComponentActivity() {
                         }
                         val bytes = if (type == "text/html") {
                             val colors = listOf("#ffffff;color:#222222","#171717;color:#eeeeee","#f4ecd8;color:#403322")[theme]
-                            val style = "<style>html,body{background:$colors!important;max-width:100%;overflow-wrap:break-word}body{margin:24px auto!important;padding:0 20px;max-width:48em!important}img,svg{max-width:100%;height:auto}</style>"
+                            val style = "<style>html,body{background:$colors!important;max-width:100%;overflow-wrap:break-word}body{margin:24px auto!important;padding:0 ${margin}px!important;line-height:${spacing}%!important;max-width:48em!important}p,li{line-height:${spacing}%!important}img,svg{max-width:100%;height:auto}</style>"
                             (out.toString("UTF-8") + style).toByteArray()
                         } else out.toByteArray()
                         response(type,bytes)
