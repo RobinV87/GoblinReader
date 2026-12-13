@@ -7,6 +7,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.activity.compose.BackHandler
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -28,13 +31,25 @@ class MainActivity : ComponentActivity() {
             var zoom by remember { mutableIntStateOf(prefs.getInt("zoom", 100)) }
             var error by remember { mutableStateOf("") }
             var busy by remember { mutableStateOf(false) }
+            var library by remember { mutableStateOf<List<Publication>>(emptyList()) }
+            var immersive by remember { mutableStateOf(false) }
+            var chapters by remember { mutableStateOf(false) }
             val scope = rememberCoroutineScope()
+            suspend fun refreshLibrary() {
+                library = withContext(Dispatchers.IO) {
+                    directory.listFiles().orEmpty().filter { it.name.matches(Regex("[a-f0-9]{64}\\.epub")) }.mapNotNull { file ->
+                        runCatching { Books.inspect(file, file.nameWithoutExtension) }.getOrNull()
+                    }.sortedBy { it.title.lowercase() }
+                }
+            }
+            BackHandler(book != null) { if (immersive) immersive = false else book = null }
             fun open(p: Publication) {
                 chapter = prefs.getInt(p.id, 0).coerceIn(p.spine.indices)
                 book = p
                 prefs.edit().putString("last", p.id).apply()
             }
             LaunchedEffect(Unit) {
+                refreshLibrary()
                 val id = prefs.getString("last", null)
                 if (id != null && id.matches(Regex("[a-f0-9]{64}"))) {
                     runCatching { withContext(Dispatchers.IO) { Books.inspect(File(directory, "$id.epub"), id) } }
@@ -49,7 +64,7 @@ class MainActivity : ComponentActivity() {
                             val p = withContext(Dispatchers.IO) {
                                 Books.import(contentResolver.openInputStream(uri) ?: error("Cannot open file"), directory)
                             }
-                            open(p); error = ""
+                            open(p); refreshLibrary(); error = ""
                         } catch (e: Exception) { error = e.message ?: "Invalid EPUB" }
                         finally { busy = false }
                     }
@@ -58,12 +73,21 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = if (theme == 1) darkColorScheme() else lightColorScheme()) {
                 Scaffold { padding ->
                     Column(Modifier.fillMaxSize().padding(padding).padding(8.dp)) {
+                        if (!immersive) {
                         Text(book?.title ?: "GoblinReader", style = MaterialTheme.typography.titleLarge)
                         Row {
                             TextButton(enabled = !busy, onClick = { picker.launch(arrayOf("application/epub+zip", "application/octet-stream")) }) { Text("Open EPUB") }
                             TextButton(onClick = { theme = (theme + 1) % 3; prefs.edit().putInt("theme", theme).apply() }) { Text(listOf("Light","Dark","Sepia")[theme]) }
                             TextButton(onClick = { zoom = (zoom - 10).coerceAtLeast(70); prefs.edit().putInt("zoom", zoom).apply() }) { Text("A−") }
                             TextButton(onClick = { zoom = (zoom + 10).coerceAtMost(220); prefs.edit().putInt("zoom", zoom).apply() }) { Text("A+") }
+                        }
+                        Row {
+                            if (book != null) {
+                                TextButton(onClick = { book = null }) { Text("Library") }
+                                TextButton(onClick = { immersive = true }) { Text("Focus") }
+                                TextButton(onClick = { chapters = true }) { Text("Chapters") }
+                            }
+                        }
                         }
                         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                         if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
@@ -74,12 +98,41 @@ class MainActivity : ComponentActivity() {
                                     reader(p, chapter, theme, zoom)
                                 }, update = { it.settings.textZoom = zoom }, onRelease = { it.destroy() })
                             }
+                            if (immersive) TextButton(onClick = { immersive = false }) { Text("Show controls") }
+                            if (!immersive) {
+                            LinearProgressIndicator(progress = { (chapter + 1f) / p.spine.size }, modifier = Modifier.fillMaxWidth())
                             Row {
                                 TextButton(enabled = chapter > 0, onClick = { chapter--; prefs.edit().putInt(p.id, chapter).apply() }) { Text("Previous") }
                                 Text("Chapter ${chapter + 1}/${p.spine.size}", Modifier.padding(12.dp))
                                 TextButton(enabled = chapter < p.spine.lastIndex, onClick = { chapter++; prefs.edit().putInt(p.id, chapter).apply() }) { Text("Next") }
                             }
-                        } else Text("Choose a DRM-free EPUB to begin.")
+                            }
+                            if (chapters) AlertDialog(onDismissRequest = { chapters = false }, title = { Text("Reading sections") }, text = {
+                                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                                    items(p.spine.indices.toList()) { index ->
+                                        TextButton(onClick = { chapter = index; prefs.edit().putInt(p.id, index).apply(); chapters = false }) {
+                                            Text("Section ${index + 1}" + if (index == chapter) " (current)" else "")
+                                        }
+                                    }
+                                }
+                            }, confirmButton = { TextButton(onClick = { chapters = false }) { Text("Close") } })
+                        } else {
+                            Text("Your library", style = MaterialTheme.typography.headlineSmall)
+                            if (library.isEmpty()) Text("Import an EPUB to begin.")
+                            LazyColumn(Modifier.weight(1f)) {
+                                items(library, key = { it.id }) { item ->
+                                    val position = prefs.getInt(item.id, 0).coerceIn(item.spine.indices)
+                                    TextButton(onClick = { open(item); error = "" }, modifier = Modifier.fillMaxWidth()) {
+                                        Column(Modifier.fillMaxWidth().padding(8.dp)) {
+                                            Text(item.title, style = MaterialTheme.typography.titleMedium)
+                                            Text("Section ${position + 1} of ${item.spine.size}")
+                                            LinearProgressIndicator(progress = { position.toFloat() / item.spine.size }, modifier = Modifier.fillMaxWidth())
+                                        }
+                                    }
+                                    HorizontalDivider()
+                                }
+                            }
+                        }
                     }
                 }
             }
