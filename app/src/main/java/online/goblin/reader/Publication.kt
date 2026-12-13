@@ -34,10 +34,14 @@ object Books {
         zip.getInputStream(entry).use { copyBounded(it, bytes, 2L * 1024 * 1024) }
         val factory = DocumentBuilderFactory.newInstance()
         factory.isNamespaceAware = true
-        factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
-        factory.setFeature("http://xml.org/sax/features/external-general-entities", false)
-        factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false)
-        return factory.newDocumentBuilder().parse(ByteArrayInputStream(bytes.toByteArray())).documentElement
+        // EPUB metadata does not require DTDs. Reject declarations before parsing,
+        // including UTF-16/32 encodings, without relying on Xerces-only features.
+        val raw = bytes.toByteArray()
+        val declarationScan = raw.toString(Charsets.ISO_8859_1).replace("\u0000", "")
+        require(!declarationScan.contains("<!DOCTYPE", ignoreCase = true)) { "DTD declarations are not supported in EPUB metadata" }
+        val builder = factory.newDocumentBuilder()
+        builder.setEntityResolver { _, _ -> throw org.xml.sax.SAXException("External XML entities are not allowed") }
+        return builder.parse(ByteArrayInputStream(raw)).documentElement
     }
     private fun Element.elements(name: String): List<Element> {
         val nodes = getElementsByTagNameNS("*", name)
