@@ -271,6 +271,7 @@ class MainActivity : ComponentActivity() {
                                 Text("Reading preferences are available inside each book.")
                                 Button(enabled = !busy, onClick = { backupPicker.launch("GoblinReader-backup.zip") }) { Text("Export library backup") }
                                 OutlinedButton(enabled = !busy, onClick = { restorePicker.launch(arrayOf("application/zip", "application/octet-stream")) }) { Text("Restore library backup") }
+                                Text("Installed version: " + packageManager.getPackageInfo(packageName, 0).versionName.orEmpty())
                                 Text(updateStatus)
                                 TextButton(onClick = { scope.launch { checkUpdate() } }) { Text("Check for updates") }
                                 update?.let { release ->
