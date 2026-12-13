@@ -2,7 +2,16 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id(
 android {
  namespace = "online.goblin.reader"
  compileSdk = 35
- defaultConfig { applicationId = "online.goblin.reader"; minSdk = 26; targetSdk = 35; versionCode = 1; versionName = "0.1.0-alpha.1"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+ defaultConfig { applicationId = "online.goblin.reader"; minSdk = 26; targetSdk = 35; versionCode = 2; versionName = "0.1.0-alpha.2"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+ signingConfigs {
+  if (System.getenv("READER_KEYSTORE") != null) create("distribution") {
+   storeFile = file(System.getenv("READER_KEYSTORE"))
+   storePassword = System.getenv("READER_STORE_PASSWORD")
+   keyAlias = System.getenv("READER_KEY_ALIAS")
+   keyPassword = System.getenv("READER_KEY_PASSWORD")
+  }
+ }
+ buildTypes { release { signingConfigs.findByName("distribution")?.let { signingConfig = it } } }
  buildFeatures { compose = true }
  compileOptions { isCoreLibraryDesugaringEnabled = true; sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
  kotlinOptions { jvmTarget = "17" }
