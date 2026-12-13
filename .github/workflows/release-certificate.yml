@@ -7,7 +7,6 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: android-actions/setup-android@v3
       - name: Verify published alpha.10 APK
         env:
           GH_TOKEN: ${{ github.token }}
@@ -15,6 +14,5 @@ jobs:
           set -euo pipefail
           gh release download v0.1.0-alpha.10 --repo RobinV87/GoblinReader --pattern GoblinReader.apk --pattern GoblinReader.apk.sha256
           sha256sum -c GoblinReader.apk.sha256
-          sdkmanager "build-tools;35.0.0"
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs GoblinReader.apk | tee certificate.txt
+          "$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner" verify --print-certs GoblinReader.apk | tee certificate.txt
           cat certificate.txt >> "$GITHUB_STEP_SUMMARY"
