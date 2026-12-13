@@ -47,7 +47,9 @@ object Books {
         require(zip.size() <= 10000) { "Too many archive entries" }
         require(zip.getEntry("META-INF/encryption.xml") == null) { "Encrypted or DRM-protected EPUB is not supported" }
         val mime = zip.getEntry("mimetype") ?: error("Not an EPUB")
-        require(zip.getInputStream(mime).use { it.readNBytes(64).decodeToString() } == "application/epub+zip")
+        val mimeBytes = ByteArrayOutputStream()
+        zip.getInputStream(mime).use { copyBounded(it, mimeBytes, 64L) }
+        require(mimeBytes.toString("UTF-8") == "application/epub+zip") { "Not an EPUB" }
         val opf = xml(zip, "META-INF/container.xml").elements("rootfile").first().getAttribute("full-path")
         val packageDoc = xml(zip, resolve("", opf))
         val manifest = packageDoc.elements("item").associate { it.getAttribute("id") to it.getAttribute("href") }
