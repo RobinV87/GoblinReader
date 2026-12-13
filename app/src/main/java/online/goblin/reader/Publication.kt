@@ -43,9 +43,27 @@ object Books {
         val nodes = getElementsByTagNameNS("*", name)
         return (0 until nodes.length).map { nodes.item(it) as Element }
     }
+    internal fun validateProtection(zip: ZipFile) {
+        require(zip.getEntry("META-INF/license.lcpl") == null && zip.getEntry("META-INF/rights.xml") == null) {
+            "EPUB contains a rights or license record; authorized DRM support is not available"
+        }
+        if (zip.getEntry("META-INF/encryption.xml") == null) return
+        val root = xml(zip, "META-INF/encryption.xml")
+        require(root.localName == "encryption") { "Invalid EPUB encryption metadata" }
+        for (entry in root.elements("EncryptedData")) {
+            val algorithm = entry.elements("EncryptionMethod").singleOrNull()?.getAttribute("Algorithm")
+            val href = entry.elements("CipherReference").singleOrNull()?.getAttribute("URI")
+            val path = href?.let { resolve("", it) } ?: error("Invalid encrypted resource reference")
+            val font = path.substringAfterLast('.').lowercase() in setOf("otf", "ttf", "woff", "woff2")
+            require(font && zip.getEntry(path) != null && algorithm in setOf(
+                "http://www.idpf.org/2008/embedding",
+                "http://ns.adobe.com/pdf/enc#RC"
+            )) { "Unsupported encrypted EPUB resource: $path" }
+        }
+    }
     fun inspect(file: File, id: String): Publication = ZipFile(file).use { zip ->
         require(zip.size() <= 10000) { "Too many archive entries" }
-        require(zip.getEntry("META-INF/encryption.xml") == null) { "Encrypted or DRM-protected EPUB is not supported" }
+        validateProtection(zip)
         val mime = zip.getEntry("mimetype") ?: error("Not an EPUB")
         val mimeBytes = ByteArrayOutputStream()
         zip.getInputStream(mime).use { copyBounded(it, mimeBytes, 64L) }
