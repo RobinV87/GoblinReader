@@ -94,6 +94,101 @@ class MainActivity : ComponentActivity() {
                 checkUpdate()
 
             }
+            val backupPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+                if (uri != null && !busy) {
+                    busy = true
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                val output = contentResolver.openOutputStream(uri, "wt") ?: error("Cannot open backup")
+                                java.util.zip.ZipOutputStream(output).use { zip ->
+                                    zip.putNextEntry(java.util.zip.ZipEntry("reader.json"))
+                                    zip.write(JSONObject().apply {
+                                        put("version", 1)
+                                        put("preferences", JSONObject(prefs.all))
+                                    }.toString().toByteArray(Charsets.UTF_8))
+                                    zip.closeEntry()
+                                    directory.listFiles().orEmpty().filter { it.name.matches(Regex("[a-f0-9]{64}\\.epub")) }.forEach { file ->
+                                        zip.putNextEntry(java.util.zip.ZipEntry("books/" + file.name))
+                                        file.inputStream().use { it.copyTo(zip) }
+                                        zip.closeEntry()
+                                    }
+                                }
+                            }
+                            error = "Backup exported successfully"
+                        } catch (e: Exception) { error = e.message ?: "Backup failed" }
+                        finally { busy = false }
+                    }
+                }
+            }
+            val restorePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                if (uri != null && !busy) {
+                    busy = true
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                val staging = java.nio.file.Files.createTempDirectory(cacheDir.toPath(), "restore-").toFile()
+                                try {
+                                    var metadata: JSONObject? = null
+                                    val seen = mutableSetOf<String>()
+                                    var total = 0L
+                                    java.util.zip.ZipInputStream(contentResolver.openInputStream(uri) ?: error("Cannot open backup")).use { zip ->
+                                        while (true) {
+                                            val entry = zip.nextEntry ?: break
+                                            check(seen.add(entry.name) && seen.size <= 10001) { "Invalid backup entries" }
+                                            if (entry.name == "reader.json") {
+                                                val bytes = ByteArrayOutputStream()
+                                                Books.copyBounded(zip, bytes, 16L * 1024 * 1024)
+                                                metadata = JSONObject(bytes.toString("UTF-8"))
+                                            } else {
+                                                check(entry.name.matches(Regex("books/[a-f0-9]{64}\\.epub"))) { "Unexpected backup entry" }
+                                                val file = File(staging, entry.name.substringAfter('/'))
+                                                file.outputStream().use { Books.copyBounded(zip, it, minOf(512L * 1024 * 1024, 8L * 1024 * 1024 * 1024 - total)) }
+                                                total += file.length()
+                                                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                                                file.inputStream().use { input ->
+                                                    val buffer = ByteArray(65536)
+                                                    while (true) { val n = input.read(buffer); if (n < 0) break; digest.update(buffer, 0, n) }
+                                                }
+                                                check(digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) } == file.nameWithoutExtension) { "Book checksum mismatch" }
+                                                Books.inspect(file, file.nameWithoutExtension)
+                                            }
+                                            zip.closeEntry()
+                                        }
+                                    }
+                                    val manifest = metadata ?: error("Missing backup metadata")
+                                    check(manifest.getInt("version") == 1) { "Unsupported backup version" }
+                                    val values = manifest.getJSONObject("preferences")
+                                    val editor = prefs.edit()
+                                    for (key in values.keys()) {
+                                        if (prefs.contains(key)) continue
+                                        val value = values.get(key)
+                                        when {
+                                            key.matches(Regex("locator:[a-f0-9]{64}")) && value is String -> { JSONObject(value); editor.putString(key, value) }
+                                            key == "last" && value is String && value.matches(Regex("[a-f0-9]{64}")) -> editor.putString(key, value)
+                                            key == "two_pages" && value is Boolean -> editor.putBoolean(key, value)
+                                            (key in listOf("theme", "font", "zoom", "spacing", "margin") || key.matches(Regex("[a-f0-9]{64}"))) && value is Int -> editor.putInt(key, value)
+                                        }
+                                    }
+                                    directory.mkdirs()
+                                    staging.listFiles().orEmpty().forEach { file ->
+                                        val target = File(directory, file.name)
+                                        if (!target.exists()) {
+                                            val temp = File.createTempFile("restore-", ".tmp", directory)
+                                            try { file.copyTo(temp, overwrite = true); check(temp.renameTo(target)) { "Cannot restore book" } }
+                                            finally { temp.delete() }
+                                        }
+                                    }
+                                    check(editor.commit()) { "Cannot save reading preferences" }
+                                } finally { staging.deleteRecursively() }
+                            }
+                            refresh()
+                            error = "Backup restored; existing books and preferences kept"
+                        } catch (e: Exception) { error = e.message ?: "Restore failed" }
+                        finally { busy = false }
+                    }
+                }
+            }
             val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                 if (uri != null && !busy) {
                     busy = true
@@ -171,6 +266,8 @@ class MainActivity : ComponentActivity() {
                                 Text("GoblinReader", style = MaterialTheme.typography.titleLarge)
                                 Text("Local library · ${library.size} books")
                                 Text("Reading preferences are available inside each book.")
+                                Button(enabled = !busy, onClick = { backupPicker.launch("GoblinReader-backup.zip") }) { Text("Export library backup") }
+                                OutlinedButton(enabled = !busy, onClick = { restorePicker.launch(arrayOf("application/zip", "application/octet-stream")) }) { Text("Restore library backup") }
                                 Text(updateStatus)
                                 TextButton(onClick = { scope.launch { checkUpdate() } }) { Text("Check for updates") }
                                 update?.let { release ->
