@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -44,6 +45,10 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
     var downloaded by remember { mutableStateOf(prefs.all.filterKeys { it.startsWith("offline:") }.mapNotNull { (k, v) -> (v as? String)?.let { k.removePrefix("offline:") to it } }.toMap()) }
     var showConnection by remember { mutableStateOf(true) }
     var ascending by remember { mutableStateOf(true) }
+    var recursive by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf(emptySet<String>()) }
+    var completed by remember { mutableStateOf(0) }
+    var total by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     val systemPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
@@ -73,6 +78,8 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
                     SmbBackend.list(url, workgroup, username, secret)
                 }
                 entries = result
+                recursive = false
+                selected = emptySet()
                 stack = nextStack
                 query = ""
                 showConnection = false
@@ -83,6 +90,31 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { status = "Connection failed: " + SmbBackend.diagnostic(e) }
             finally { busy = false }
+        }
+    }
+    fun downloadBatch(batch: List<RemoteEntry>) {
+        busy = true
+        completed = 0
+        total = batch.size
+        scope.launch {
+            var failures = 0
+            try {
+                for (entry in batch) {
+                    status = "Downloading " + entry.name
+                    try {
+                        val book = withContext(Dispatchers.IO) {
+                            SmbBackend.download(entry.url, connectedDomain, connectedUser, connectedPassword) { Books.import(it, directory) }
+                        }
+                        downloaded = downloaded + (entry.url to book.id)
+                        prefs.edit().putString("offline:" + entry.url, book.id).putString("title:" + entry.url, book.title).putString("author:" + entry.url, book.author).apply()
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: Exception) { failures++ }
+                    completed++
+                }
+                status = "${completed - failures} downloaded; $failures failed"
+                selected = emptySet()
+                onImported()
+            } finally { busy = false; total = 0 }
         }
     }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -108,7 +140,8 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
             OutlinedButton(enabled = !busy, onClick = { systemPicker.launch(arrayOf("application/epub+zip", "application/octet-stream")) }) { Text("Import via Android storage") }
             }
             Text(status, style = MaterialTheme.typography.bodyMedium)
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (busy && total > 0) { LinearProgressIndicator(progress = { completed.toFloat() / total }, modifier = Modifier.fillMaxWidth()); Text("$completed / $total books") }
+            else if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (stack.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 stack.forEachIndexed { index, target ->
                     if (index > 0) Text("/")
@@ -117,14 +150,51 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
             }
             if (stack.size > 1) TextButton(enabled = !busy, onClick = { browse(stack[stack.lastIndex - 1], stack.dropLast(1), connectedUser, connectedPassword, connectedDomain) }) { Text("Up one folder") }
             if (stack.isNotEmpty()) Row { TextButton(enabled = !busy, onClick = { browse(stack.last(), stack, connectedUser, connectedPassword, connectedDomain) }) { Text("Refresh") }; TextButton(onClick = { ascending = !ascending }) { Text(if (ascending) "Sort A–Z" else "Sort Z–A") } }
+            if (stack.isNotEmpty()) {
+                TextButton(enabled = !busy, onClick = {
+                    if (recursive) browse(stack.last(), stack, connectedUser, connectedPassword, connectedDomain)
+                    else {
+                        busy = true
+                        scope.launch {
+                            try {
+                                val found = withContext(Dispatchers.IO) {
+                                    val queue = java.util.ArrayDeque<String>()
+                                    val visited = mutableSetOf<String>()
+                                    val books = mutableListOf<RemoteEntry>()
+                                    queue.add(stack.last())
+                                    while (queue.isNotEmpty() && visited.size < 256 && books.size < 5000) {
+                                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                        val target = queue.removeFirst()
+                                        if (!visited.add(target)) continue
+                                        for (entry in SmbBackend.list(target, connectedDomain, connectedUser, connectedPassword)) {
+                                            if (entry.folder) { if (queue.size < 256 && entry.url.count { it == '/' } - stack.last().count { it == '/' } < 16) queue.add(entry.url) }
+                                            else if (books.size < 5000) books.add(entry)
+                                        }
+                                    }
+                                    books
+                                }
+                                entries = found
+                                recursive = true
+                                selected = emptySet()
+                                status = "${found.size} books indexed (bounded scan)"
+                            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                            catch (e: Exception) { status = "Scan failed: " + SmbBackend.diagnostic(e) }
+                            finally { busy = false }
+                        }
+                    }
+                }) { Text(if (recursive) "Current folder" else "Search subfolders") }
+                if (selected.isNotEmpty()) Button(enabled = !busy, onClick = { downloadBatch(entries.filter { !it.folder && it.url in selected }) }) { Text("Download selected (${selected.size})") }
+            }
             OutlinedTextField(query, { query = it }, label = { Text("Filter current folder") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         }
-        items(entries.filter { it.name.contains(query, true) }.sortedWith(compareBy<RemoteEntry> { !it.folder }.thenComparator { a, b -> if (ascending) a.name.compareTo(b.name, true) else b.name.compareTo(a.name, true) }), key = { it.url }) { entry ->
+        items(entries.filter { (it.name + " " + prefs.getString("title:" + it.url, "") + " " + prefs.getString("author:" + it.url, "")).contains(query, true) }.sortedWith(compareBy<RemoteEntry> { !it.folder }.thenComparator { a, b -> if (ascending) a.name.compareTo(b.name, true) else b.name.compareTo(a.name, true) }), key = { it.url }) { entry ->
             Card(Modifier.fillMaxWidth().then(if (entry.folder && !busy) Modifier.clickable { browse(entry.url, stack + entry.url, connectedUser, connectedPassword, connectedDomain) } else Modifier)) {
             Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                if (!entry.folder) Checkbox(checked = entry.url in selected, enabled = !busy, onCheckedChange = { selected = if (it) selected + entry.url else selected - entry.url })
                 Text(if (entry.folder) "📁" else "📖", style = MaterialTheme.typography.titleLarge)
                 Column(Modifier.weight(1f)) {
-                    Text(if (entry.folder) entry.name else entry.name.substringBeforeLast(".").replace(Regex("""\s*\((?:z-library|1lib|z-lib)[^)]*\)""", RegexOption.IGNORE_CASE), "").trim(), maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                    Text(if (entry.folder) entry.name else prefs.getString("title:" + entry.url, null) ?: entry.name.substringBeforeLast(".").replace(Regex("""\s*\((?:z-library|1lib|z-lib)[^)]*\)""", RegexOption.IGNORE_CASE), "").trim(), maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                    if (!entry.folder) prefs.getString("author:" + entry.url, null)?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                     Text(if (entry.folder) "Folder" else if (downloaded[entry.url]?.let { File(directory, "$it.epub").isFile } == true) "Available offline" else "EPUB", style = MaterialTheme.typography.labelSmall)
                 }
                 if (entry.folder) TextButton(enabled = !busy, onClick = { browse(entry.url, stack + entry.url, connectedUser, connectedPassword, connectedDomain) }) { Text("Open") }
@@ -137,7 +207,7 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
                                 SmbBackend.download(entry.url, connectedDomain, connectedUser, connectedPassword) { Books.import(it, directory) }
                             }
                             downloaded = downloaded + (entry.url to book.id)
-                            prefs.edit().putString("offline:" + entry.url, book.id).apply()
+                            prefs.edit().putString("offline:" + entry.url, book.id).putString("title:" + entry.url, book.title).putString("author:" + entry.url, book.author).apply()
                             onImported()
                             status = "Available offline: " + book.title
                         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
