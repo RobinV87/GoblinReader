@@ -1,0 +1,3 @@
+# Phase 1 status
+Experimental foundation, not issue #1 completion. Native Compose shell, bounded SAF import, SHA-256 deduplication, EPUB spine and XHTML resource rendering, chapter navigation, basic themes and scroll restoration. No Internet permission. JavaScript disabled and resource requests restricted.
+The temporary WebView renderer is NOT Readium. Readium dependency validation, actual pagination, semantic stable locators, TOC, internal hyperlinks, instrumented fixtures and device tests remain outstanding. Encryption metadata is conservatively rejected, including font obfuscation. CI uses pinned Gradle via setup-gradle rather than a checked-in wrapper. Build and tests not verified at authoring time. Do not close #1.

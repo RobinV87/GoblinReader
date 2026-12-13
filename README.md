@@ -15,4 +15,4 @@ Offline-first Android reading app for EPUB books, with future comic and manga su
 No accounts, tracking or mandatory network access. User-owned files. Android Storage Access Framework. Prefer a maintained EPUB engine such as Readium Kotlin after dependency validation. Separate publication storage, reading state and rendering so comics can use a dedicated renderer. Never execute untrusted publication scripts or allow unsolicited network requests.
 
 ## Status
-Project initialized; no Android build yet.
+Experimental Android foundation on Phase 1 branch. See PHASE1.md for outstanding acceptance criteria.

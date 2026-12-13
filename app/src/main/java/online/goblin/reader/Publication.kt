@@ -1,0 +1,75 @@
+package online.goblin.reader
+
+import java.io.*
+import java.net.URI
+import java.security.MessageDigest
+import java.util.zip.ZipFile
+import javax.xml.parsers.DocumentBuilderFactory
+import org.w3c.dom.Element
+
+data class Publication(val id: String, val title: String, val spine: List<String>)
+object Books {
+    const val LIMIT = 128L * 1024 * 1024
+    fun copyBounded(input: InputStream, output: OutputStream, limit: Long = LIMIT) {
+        val buffer = ByteArray(16384)
+        var total = 0L
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            total += n
+            require(total <= limit) { "Book exceeds size limit" }
+            output.write(buffer, 0, n)
+        }
+    }
+    fun resolve(base: String, href: String): String {
+        val uri = URI(base).resolve(href).normalize()
+        require(!uri.isAbsolute && uri.rawAuthority == null)
+        val path = uri.path
+        require(!path.startsWith("/") && path.split('/').none { it == ".." || it.contains('\\') })
+        return path
+    }
+    private fun xml(zip: ZipFile, path: String): Element {
+        val entry = zip.getEntry(path) ?: error("Missing EPUB metadata")
+        val bytes = ByteArrayOutputStream()
+        zip.getInputStream(entry).use { copyBounded(it, bytes, 2L * 1024 * 1024) }
+        val factory = DocumentBuilderFactory.newInstance()
+        factory.isNamespaceAware = true
+        factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+        factory.setFeature("http://xml.org/sax/features/external-general-entities", false)
+        factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false)
+        return factory.newDocumentBuilder().parse(ByteArrayInputStream(bytes.toByteArray())).documentElement
+    }
+    private fun Element.elements(name: String): List<Element> {
+        val nodes = getElementsByTagNameNS("*", name)
+        return (0 until nodes.length).map { nodes.item(it) as Element }
+    }
+    fun inspect(file: File, id: String): Publication = ZipFile(file).use { zip ->
+        require(zip.size() <= 10000) { "Too many archive entries" }
+        require(zip.getEntry("META-INF/encryption.xml") == null) { "Encrypted or DRM-protected EPUB is not supported" }
+        val mime = zip.getEntry("mimetype") ?: error("Not an EPUB")
+        require(zip.getInputStream(mime).use { it.readNBytes(64).decodeToString() } == "application/epub+zip")
+        val opf = xml(zip, "META-INF/container.xml").elements("rootfile").first().getAttribute("full-path")
+        val packageDoc = xml(zip, resolve("", opf))
+        val manifest = packageDoc.elements("item").associate { it.getAttribute("id") to it.getAttribute("href") }
+        val spine = packageDoc.elements("itemref").map { resolve(opf, manifest.getValue(it.getAttribute("idref"))) }
+        require(spine.isNotEmpty() && spine.all { zip.getEntry(it) != null }) { "Invalid reading order" }
+        Publication(id, packageDoc.elements("title").firstOrNull()?.textContent ?: "Untitled", spine)
+    }
+    fun import(input: InputStream, directory: File): Publication {
+        directory.mkdirs()
+        val tmp = File.createTempFile("import-", ".tmp", directory)
+        try {
+            input.use { source -> tmp.outputStream().use { copyBounded(source, it) } }
+            val digest = MessageDigest.getInstance("SHA-256")
+            tmp.inputStream().use { stream ->
+                val buffer = ByteArray(16384)
+                while (true) { val n = stream.read(buffer); if (n < 0) break; digest.update(buffer, 0, n) }
+            }
+            val id = digest.digest().joinToString("") { "%02x".format(it) }
+            val book = inspect(tmp, id)
+            val target = File(directory, "$id.epub")
+            if (!target.exists()) check(tmp.renameTo(target)) { "Unable to save book" }
+            return book
+        } finally { tmp.delete() }
+    }
+}
