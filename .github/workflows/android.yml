@@ -31,3 +31,48 @@ jobs:
           name: GoblinReader-debug
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+  release:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Build signed APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.READER_KEYSTORE_BASE64 }}
+          READER_STORE_PASSWORD: ${{ secrets.READER_STORE_PASSWORD }}
+          READER_KEY_ALIAS: ${{ secrets.READER_KEY_ALIAS }}
+          READER_KEY_PASSWORD: ${{ secrets.READER_KEY_PASSWORD }}
+          GOBLINENGINE_USER: ${{ github.actor }}
+          GOBLINENGINE_TOKEN: ${{ secrets.GOBLINENGINE_TOKEN }}
+        run: |
+          set -eu
+          test -n "$KEYSTORE_BASE64"
+          export READER_KEYSTORE="$RUNNER_TEMP/reader.jks"
+          trap 'rm -f "$READER_KEYSTORE"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$READER_KEYSTORE"
+          gradle --no-daemon -PgoblinEnginePilot=true :app:assembleRelease
+          APK=app/build/outputs/apk/release/app-release.apk
+          test -f "$APK"
+          "$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner" verify "$APK"
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          VERSION=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts)
+          test -n "$VERSION"
+          cp app/build/outputs/apk/release/app-release.apk GoblinReader.apk
+          sha256sum GoblinReader.apk > GoblinReader.apk.sha256
+          zip GoblinReader.zip GoblinReader.apk
+          gh release create "v$VERSION" GoblinReader.apk GoblinReader.apk.sha256 GoblinReader.zip --target "$GITHUB_SHA" --generate-notes
