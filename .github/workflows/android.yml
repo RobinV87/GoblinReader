@@ -20,6 +20,21 @@ jobs:
         with:
           gradle-version: '8.11.1'
       - run: gradle --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+      - name: Start local Samba integration fixture
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y samba smbclient
+          sudo useradd -M -s /usr/sbin/nologin readerci
+          printf 'reader-ci-only\nreader-ci-only\n' | sudo smbpasswd -s -a readerci
+          mkdir -p /tmp/reader-ci-books
+          python3 -c 'import zipfile; z=zipfile.ZipFile("/tmp/reader-ci-books/sample.epub","w"); z.writestr("mimetype","application/epub+zip"); z.close()'
+          printf '\n[Books]\npath = /tmp/reader-ci-books\nread only = yes\nguest ok = no\nvalid users = readerci\n' | sudo tee -a /etc/samba/smb.conf
+          sudo systemctl restart smbd
+          smbclient //127.0.0.1/Books -U readerci%reader-ci-only -m SMB3 -c ls
+      - name: Verify SMB backend against Samba
+        env:
+          SMB_TEST_HOST: 127.0.0.1
+        run: gradle --no-daemon :app:testDebugUnitTest --tests '*SmbIntegrationTest' --rerun-tasks
       - name: Validate GoblinEngine dependency
         if: ${{ vars.GOBLINENGINE_PILOT == 'true' }}
         env:

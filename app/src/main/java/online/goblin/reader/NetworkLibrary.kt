@@ -9,42 +9,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import jcifs.config.PropertyConfiguration
-import jcifs.context.BaseContext
-import jcifs.smb.NtlmPasswordAuthenticator
-import jcifs.smb.SmbFile
 import java.io.File
-import java.util.Properties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-private data class RemoteEntry(val name: String, val url: String, val folder: Boolean)
-
-private fun smbContext(domain: String, user: String, password: String): jcifs.CIFSContext {
-    val config = Properties().apply {
-        setProperty("jcifs.smb.lmCompatibility", "3")
-        setProperty("jcifs.smb.client.minVersion", "SMB202")
-        setProperty("jcifs.smb.client.maxVersion", "SMB311")
-        setProperty("jcifs.smb.client.connTimeout", "8000")
-        setProperty("jcifs.smb.client.responseTimeout", "15000")
-        setProperty("jcifs.smb.client.soTimeout", "15000")
-        setProperty("jcifs.smb.client.signingEnforced", "true")
-    }
-    return BaseContext(PropertyConfiguration(config)).withCredentials(NtlmPasswordAuthenticator(domain, user, password))
-}
-
-private fun rootUrl(host: String, path: String): String {
-    require(host.matches(Regex("[A-Za-z0-9.-]+"))) { "Enter an IP address or hostname without a protocol" }
-    val parts = path.trim().trim('/').split('/')
-    require(parts.all { it.isNotBlank() && it != "." && it != ".." && !it.contains('\\') }) { "Enter share/folder" }
-    return "smb://" + host + "/" + parts.joinToString("/") { android.net.Uri.encode(it) } + "/"
-}
-
-private fun smbDiagnostic(e: Exception): String {
-    val smb = generateSequence<Throwable>(e) { it.cause }.take(8).filterIsInstance<jcifs.smb.SmbException>().firstOrNull()
-    return if (smb != null) "NT status 0x" + Integer.toHexString(smb.ntStatus) + " (" + smb.javaClass.simpleName + ")" else e.javaClass.simpleName
-}
 
 @Composable
 fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> Unit) {
@@ -69,17 +37,7 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
         scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
-                    val client = smbContext(workgroup, username, secret)
-                    try {
-                        SmbFile(url, client).use { folder ->
-                            folder.listFiles().mapNotNull { item ->
-                                item.use {
-                                    val isDir = it.isDirectory
-                                    if (isDir || it.name.endsWith(".epub", true)) RemoteEntry(it.name.trimEnd('/'), it.path, isDir) else null
-                                }
-                            }.sortedWith(compareBy<RemoteEntry> { !it.folder }.thenBy { it.name.lowercase() })
-                        }
-                    } finally { client.close() }
+                    SmbBackend.list(url, workgroup, username, secret)
                 }
                 entries = result
                 stack = nextStack
@@ -88,7 +46,7 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
                 connectedPassword = secret
                 status = "${result.size} items"
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (e: Exception) { status = "Connection failed: " + smbDiagnostic(e) }
+            catch (e: Exception) { status = "Connection failed: " + SmbBackend.diagnostic(e) }
             finally { busy = false }
         }
     }
@@ -101,7 +59,7 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
             OutlinedTextField(password, { password = it }, label = { Text("Password (not saved)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
             Button(enabled = !busy, onClick = {
                 try {
-                    val url = rootUrl(host.trim(), path)
+                    val url = SmbBackend.root(host.trim(), path)
                     prefs.edit().putString("host", host.trim()).putString("path", path).putString("user", user).putString("domain", domain.trim()).apply()
                     browse(url, listOf(url), user.trim(), password, domain.trim())
                 } catch (e: Exception) { status = e.message ?: "Invalid server path" }
@@ -121,15 +79,13 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
                     scope.launch {
                         try {
                             val book = withContext(Dispatchers.IO) {
-                                val client = smbContext(connectedDomain, connectedUser, connectedPassword)
-                                try { SmbFile(entry.url, client).use { file -> file.inputStream.use { Books.import(it, directory) } } }
-                                finally { client.close() }
+                                SmbBackend.download(entry.url, connectedDomain, connectedUser, connectedPassword) { Books.import(it, directory) }
                             }
                             downloaded = downloaded + (entry.url to book.id)
                             onImported()
                             status = "Available offline: " + book.title
                         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                        catch (e: Exception) { status = "Download failed: " + e.javaClass.simpleName }
+                        catch (e: Exception) { status = "Download failed: " + SmbBackend.diagnostic(e) }
                         finally { busy = false }
                     }
                 }) { Text(if (downloaded[entry.url]?.let { File(directory, "$it.epub").isFile } == true) "Downloaded" else "Download") }
