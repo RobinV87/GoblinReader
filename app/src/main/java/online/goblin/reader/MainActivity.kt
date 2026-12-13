@@ -273,7 +273,27 @@ class MainActivity : ComponentActivity() {
                                 update?.let { release ->
                                     Text(release.optString("tag_name"), style = MaterialTheme.typography.titleMedium)
                                     Text(release.optString("body").take(4000), maxLines = 12)
-                                    Button(onClick = { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/RobinV87/GoblinReader/releases/latest"))) }) { Text("Download update") }
+                                    Button(enabled = !busy, onClick = {
+                                        if (!packageManager.canRequestPackageInstalls()) {
+                                            startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, android.net.Uri.parse("package:" + packageName)))
+                                            updateStatus = "Allow installation, then tap Download update again"
+                                        } else {
+                                            busy = true
+                                            scope.launch {
+                                                try {
+                                                    val intent = withContext(Dispatchers.IO) {
+                                                        UpdateInstaller.prepare(this@MainActivity, release) { received, total ->
+                                                            runOnUiThread { updateStatus = if (total > 0) "Downloading: " + (received * 100 / total) + "%" else "Downloading: " + (received / 1024) + " KB" }
+                                                        }
+                                                    }
+                                                    updateStatus = "Verified APK; confirm installation"
+                                                    startActivity(intent)
+                                                } catch (e: Exception) { updateStatus = e.message ?: "Update failed" }
+                                                finally { busy = false }
+                                            }
+                                        }
+                                    }) { Text("Download update") }
+                                    TextButton(onClick = { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/RobinV87/GoblinReader/releases/latest"))) }) { Text("Open release page") }
                                 }
                             }
                         }
