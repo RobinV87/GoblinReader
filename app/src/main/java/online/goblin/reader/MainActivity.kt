@@ -157,6 +157,12 @@ class MainActivity : ComponentActivity() {
             value = withContext(Dispatchers.IO) {
                 runCatching {
                     val path = book.coverPath ?: return@withContext null
+                    val cache = File(cacheDir, "epub-covers-v1").apply { mkdirs() }
+                    val target = File(cache, "${book.id}.png")
+                    if (target.isFile) {
+                        BitmapFactory.decodeFile(target.absolutePath)?.let { return@withContext it }
+                        target.delete()
+                    }
                     ZipFile(File(directory, "${book.id}.epub")).use { zip ->
                         val entry = zip.getEntry(path) ?: return@use null
                         val bytes = ByteArrayOutputStream()
@@ -169,7 +175,15 @@ class MainActivity : ComponentActivity() {
                         while (maxOf(options.outWidth, options.outHeight) / sample > 512) sample *= 2
                         options.inJustDecodeBounds = false
                         options.inSampleSize = sample
-                        BitmapFactory.decodeByteArray(data, 0, data.size, options)
+                        BitmapFactory.decodeByteArray(data, 0, data.size, options)?.also { bitmap ->
+                            runCatching {
+                                val tmp = File.createTempFile("cover-", ".tmp", cache)
+                                try {
+                                    tmp.outputStream().use { check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) }
+                                    tmp.renameTo(target)
+                                } finally { tmp.delete() }
+                            }
+                        }
                     }
                 }.getOrNull()
             }
