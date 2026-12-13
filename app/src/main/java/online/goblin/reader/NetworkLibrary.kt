@@ -1,6 +1,12 @@
 package online.goblin.reader
 
 import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -22,6 +28,7 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
     var user by remember { mutableStateOf(prefs.getString("user", "").orEmpty()) }
     var domain by remember { mutableStateOf(prefs.getString("domain", "WORKGROUP").orEmpty()) }
     var connectedDomain by remember { mutableStateOf("WORKGROUP") }
+    var revealPassword by remember { mutableStateOf(false) }
     var password by remember { mutableStateOf("") }
     var entries by remember { mutableStateOf(emptyList<RemoteEntry>()) }
     var stack by remember { mutableStateOf(emptyList<String>()) }
@@ -32,6 +39,26 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
     var connectedPassword by remember { mutableStateOf("") }
     var downloaded by remember { mutableStateOf(emptyMap<String, String>()) }
     val scope = rememberCoroutineScope()
+    val systemPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            busy = true
+            scope.launch {
+                try {
+                    var count = 0
+                    for (uri in uris) {
+                        withContext(Dispatchers.IO) {
+                            context.contentResolver.openInputStream(uri)?.use { Books.import(it, directory) }
+                                ?: error("Cannot open selected file")
+                        }
+                        count++
+                    }
+                    status = "$count books imported for offline reading"
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { status = "Import failed: " + e.javaClass.simpleName }
+                finally { busy = false; onImported() }
+            }
+        }
+    }
     fun browse(url: String, nextStack: List<String>, username: String, secret: String, workgroup: String) {
         busy = true
         scope.launch {
@@ -56,14 +83,16 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
             OutlinedTextField(path, { path = it }, label = { Text("Share/folder path") }, placeholder = { Text("Books/EPUB") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(domain, { domain = it }, label = { Text("Domain / Workgroup") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(user, { user = it }, label = { Text("Username (optional)") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(password, { password = it }, label = { Text("Password (not saved)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(password, { password = it }, label = { Text("Password (not saved)") }, visualTransformation = if (revealPassword) VisualTransformation.None else PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false), trailingIcon = { TextButton(onClick = { revealPassword = !revealPassword }) { Text(if (revealPassword) "Hide" else "Show") } }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
             Button(enabled = !busy, onClick = {
                 try {
                     val url = SmbBackend.root(host.trim(), path)
                     prefs.edit().putString("host", host.trim()).putString("path", path).putString("user", user).putString("domain", domain.trim()).apply()
+                    require(password.isNotEmpty()) { "Enter your SMB password" }
                     browse(url, listOf(url), user.trim(), password, domain.trim())
                 } catch (e: Exception) { status = e.message ?: "Invalid server path" }
             }) { Text("Connect") }
+            OutlinedButton(enabled = !busy, onClick = { systemPicker.launch(arrayOf("application/epub+zip", "application/octet-stream")) }) { Text("Import via Android storage") }
             Text(status)
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (stack.size > 1) TextButton(enabled = !busy, onClick = { browse(stack[stack.lastIndex - 1], stack.dropLast(1), connectedUser, connectedPassword, connectedDomain) }) { Text("Up one folder") }
