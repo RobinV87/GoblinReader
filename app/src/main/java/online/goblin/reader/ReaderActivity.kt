@@ -3,6 +3,11 @@ package online.goblin.reader
 import android.content.res.Configuration
 import android.os.Bundle
 import android.view.View
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -44,6 +49,21 @@ class ReaderActivity : FragmentActivity() {
     private var navigator: EpubNavigatorFragment? = null
     private lateinit var container: FrameLayout
     private lateinit var status: TextView
+    private lateinit var root: LinearLayout
+    private lateinit var controls: LinearLayout
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+    private fun applyChrome() {
+        val theme = prefs.getInt("theme", 0).coerceIn(0, 2)
+        val bg = Color.parseColor(listOf("#FAFAF8", "#171717", "#F4ECD8")[theme])
+        val fg = Color.parseColor(listOf("#252525", "#E8E8E8", "#403322")[theme])
+        root.setBackgroundColor(bg)
+        status.setTextColor(fg)
+        for (i in 0 until controls.childCount) (controls.getChildAt(i) as? Button)?.apply {
+            setTextColor(fg)
+            background = GradientDrawable().apply { setColor(Color.TRANSPARENT); cornerRadius = dp(12).toFloat() }
+        }
+        WindowInsetsControllerCompat(window, root).apply { isAppearanceLightStatusBars = theme != 1; isAppearanceLightNavigationBars = theme != 1 }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // The navigator requires a publication-backed factory, which is created asynchronously.
@@ -51,20 +71,27 @@ class ReaderActivity : FragmentActivity() {
         super.onCreate(null)
         id = intent.getStringExtra("book_id").orEmpty()
         if (!id.matches(Regex("[a-f0-9]{64}"))) { finish(); return }
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val controls = LinearLayout(this)
+        root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        controls = LinearLayout(this).apply { setPadding(dp(8), dp(4), dp(8), dp(4)) }
         fun button(label: String, action: () -> Unit) {
-            controls.addView(Button(this).apply { text = label; setOnClickListener { action() } })
+            controls.addView(Button(this).apply { text = label; isAllCaps = false; textSize = 14f; elevation = 0f; minHeight = dp(48); setOnClickListener { action() } }, LinearLayout.LayoutParams(0, dp(48), 1f))
         }
         button("Library") { finish() }
         button("Contents") { showContents() }
         button("Settings") { showSettings() }
         root.addView(controls)
-        status = TextView(this).apply { text = "Opening book…" }
+        status = TextView(this).apply { text = "Opening book…"; textSize = 13f; setPadding(dp(16), dp(4), dp(16), dp(8)); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
         root.addView(status)
         container = FrameLayout(this).apply { id = View.generateViewId() }
         root.addView(container, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+        ViewCompat.requestApplyInsets(root)
+        applyChrome()
         lifecycleScope.launch {
             try {
                 val http = DefaultHttpClient()
@@ -124,7 +151,7 @@ class ReaderActivity : FragmentActivity() {
             layout.addView(Button(this).apply {
                 fun update() { text = "$label: ${names[prefs.getInt(key, 0).coerceIn(names.indices)]}" }
                 update()
-                setOnClickListener { prefs.edit().putInt(key, (prefs.getInt(key, 0) + 1) % names.size).apply(); update(); navigator?.submitPreferences(preferences()) }
+                setOnClickListener { prefs.edit().putInt(key, (prefs.getInt(key, 0) + 1) % names.size).apply(); update(); navigator?.submitPreferences(preferences()); applyChrome() }
             })
         }
         fun slider(label: String, key: String, default: Int, min: Int, max: Int) {
@@ -136,7 +163,7 @@ class ReaderActivity : FragmentActivity() {
                 caption.text = "$label: ${progress + min}"
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
-                        if (fromUser) { prefs.edit().putInt(key, value + min).apply(); caption.text = "$label: ${value + min}"; navigator?.submitPreferences(preferences()) }
+                        if (fromUser) { prefs.edit().putInt(key, value + min).apply(); caption.text = "$label: ${value + min}"; navigator?.submitPreferences(preferences()); applyChrome() }
                     }
                     override fun onStartTrackingTouch(bar: SeekBar) {}
                     override fun onStopTrackingTouch(bar: SeekBar) {}
@@ -147,7 +174,7 @@ class ReaderActivity : FragmentActivity() {
         choice("Font", "font", listOf("Serif", "Sans serif", "OpenDyslexic"))
         layout.addView(Button(this).apply {
             fun update() { text = "Two pages in landscape: ${if (prefs.getBoolean("two_pages", false)) "On" else "Off"}" }
-            update(); setOnClickListener { prefs.edit().putBoolean("two_pages", !prefs.getBoolean("two_pages", false)).apply(); update(); navigator?.submitPreferences(preferences()) }
+            update(); setOnClickListener { prefs.edit().putBoolean("two_pages", !prefs.getBoolean("two_pages", false)).apply(); update(); navigator?.submitPreferences(preferences()); applyChrome() }
         })
         slider("Font size %", "zoom", 100, 70, 220)
         slider("Margins", "margin", 20, 8, 48)
