@@ -214,20 +214,20 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFFA8C88C), background = Color(0xFF141715), surface = Color(0xFF202620))) {
                 Scaffold(bottomBar = {
                     NavigationBar {
-                        listOf("Home", "Library", "Settings").forEachIndexed { index, label ->
-                            NavigationBarItem(selected = tab == index, onClick = { tab = index }, icon = { Text(listOf("⌂", "▥", "⚙")[index]) }, label = { Text(label) })
+                        listOf("Home", "Library", "Settings", "Network").forEachIndexed { index, label ->
+                            NavigationBarItem(selected = tab == index, onClick = { tab = index }, icon = { Text(listOf("⌂", "▥", "⚙", "⇄")[index]) }, label = { Text(label) })
                         }
                     }
                 }) { padding ->
                     Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(listOf("Home", "Library", "Settings")[tab], style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
+                            Text(listOf("Home", "Library", "Settings", "Network")[tab], style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
                             TextButton(enabled = !busy, onClick = { picker.launch(arrayOf("application/epub+zip", "application/octet-stream")) }) { Text("Import EPUB") }
                         }
                         if (update != null) TextButton(onClick = { tab = 2 }) { Text("GoblinReader update available") }
                         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                         if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
-                        if (tab != 2) OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp), singleLine = true, placeholder = { Text("Search titles or authors") })
+                        if (tab < 2) OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp), singleLine = true, placeholder = { Text("Search titles or authors") })
                         when (tab) {
                             0 -> LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                                 if (query.isBlank() && last != null) item {
@@ -262,6 +262,7 @@ class MainActivity : ComponentActivity() {
                             1 -> LazyVerticalGrid(columns = GridCells.Adaptive(116.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                                 gridItems(filtered, key = { it.id }) { book -> BookTile(book, progress(book), Modifier.fillMaxWidth()) { open(book) } }
                             }
+                            3 -> NetworkLibrary(this@MainActivity, directory) { refresh() }
                             else -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Text("GoblinReader", style = MaterialTheme.typography.titleLarge)
                                 Text("Local library · ${library.size} books")
