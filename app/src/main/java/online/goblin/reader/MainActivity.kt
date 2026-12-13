@@ -4,6 +4,8 @@ import android.content.Intent
 import android.os.Bundle
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -263,7 +265,7 @@ class MainActivity : ComponentActivity() {
                                 gridItems(filtered, key = { it.id }) { book -> BookTile(book, progress(book), Modifier.fillMaxWidth()) { open(book) } }
                             }
                             3 -> NetworkLibrary(this@MainActivity, directory) { refresh() }
-                            else -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            else -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Text("GoblinReader", style = MaterialTheme.typography.titleLarge)
                                 Text("Local library · ${library.size} books")
                                 Text("Reading preferences are available inside each book.")
@@ -273,7 +275,6 @@ class MainActivity : ComponentActivity() {
                                 TextButton(onClick = { scope.launch { checkUpdate() } }) { Text("Check for updates") }
                                 update?.let { release ->
                                     Text(release.optString("tag_name"), style = MaterialTheme.typography.titleMedium)
-                                    Text(release.optString("body").take(4000), maxLines = 12)
                                     Button(enabled = !busy, onClick = {
                                         if (!packageManager.canRequestPackageInstalls()) {
                                             startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, android.net.Uri.parse("package:" + packageName)))
@@ -294,6 +295,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
                                     }) { Text("Download update") }
+                                    Text(release.optString("body").take(4000), maxLines = 12)
                                     TextButton(onClick = { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/RobinV87/GoblinReader/releases/latest"))) }) { Text("Open release page") }
                                 }
                             }
