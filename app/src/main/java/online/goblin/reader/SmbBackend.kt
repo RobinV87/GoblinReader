@@ -36,7 +36,7 @@ internal object SmbBackend {
                     (session.connectShare(parts[1]) as DiskShare).use { share ->
                         return block(share, parts.drop(2).joinToString("\\"))
                     }
-                } finally { secret.fill('\\u0000') }
+                } finally { secret.fill(0.toChar()) }
             }
         }
     }
