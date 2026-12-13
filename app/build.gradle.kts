@@ -8,6 +8,7 @@ android {
  kotlinOptions { jvmTarget = "17" }
 }
 dependencies {
+ if (providers.gradleProperty("goblinEnginePilot").orNull == "true") implementation("com.goblinengine:goblinengine-android:0.3.2")
  coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
  implementation("androidx.activity:activity-compose:1.9.3")
  implementation("androidx.compose.material3:material3:1.3.1")
