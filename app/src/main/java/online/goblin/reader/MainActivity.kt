@@ -62,8 +62,36 @@ class MainActivity : ComponentActivity() {
                 getSharedPreferences("reader", MODE_PRIVATE).edit().putString("last", book.id).apply()
                 startActivity(Intent(this@MainActivity, ReaderActivity::class.java).putExtra("book_id", book.id))
             }
+            var update by remember { mutableStateOf<JSONObject?>(null) }
+            var updateStatus by remember { mutableStateOf("Checking for updates…") }
+            suspend fun checkUpdate() {
+                updateStatus = "Checking for updates…"
+                try {
+                    val release = withContext(Dispatchers.IO) {
+                        val connection = java.net.URL("https://api.github.com/repos/RobinV87/GoblinReader/releases/latest").openConnection() as java.net.HttpURLConnection
+                        connection.connectTimeout = 8000
+                        connection.readTimeout = 8000
+                        try {
+                            if (connection.responseCode == 404) null
+                            else {
+                                check(connection.responseCode == 200) { "GitHub unavailable" }
+                                JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                            }
+                        } finally { connection.disconnect() }
+                    }
+                    val installed = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+                    fun parts(v: String) = Regex("[0-9]+").findAll(v).map { it.value.toIntOrNull() ?: 0 }.toList()
+                    val a = parts(release?.optString("tag_name").orEmpty())
+                    val b = parts(installed)
+                    val diff = (0 until maxOf(a.size, b.size)).map { a.getOrElse(it) { 0 }.compareTo(b.getOrElse(it) { 0 }) }.firstOrNull { it != 0 } ?: 0
+                    update = release?.takeIf { diff > 0 }
+                    updateStatus = if (release == null) "No published release yet" else if (update != null) "Update available" else "Up to date"
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { updateStatus = "Could not check for updates" }
+            }
             LaunchedEffect(Unit) {
                 refresh()
+                checkUpdate()
 
             }
             val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -101,6 +129,7 @@ class MainActivity : ComponentActivity() {
                             Text(listOf("Home", "Library", "Settings")[tab], style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
                             TextButton(enabled = !busy, onClick = { picker.launch(arrayOf("application/epub+zip", "application/octet-stream")) }) { Text("Import EPUB") }
                         }
+                        if (update != null) TextButton(onClick = { tab = 2 }) { Text("GoblinReader update available") }
                         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                         if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
                         if (tab != 2) OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp), singleLine = true, placeholder = { Text("Search titles or authors") })
@@ -142,7 +171,13 @@ class MainActivity : ComponentActivity() {
                                 Text("GoblinReader", style = MaterialTheme.typography.titleLarge)
                                 Text("Local library · ${library.size} books")
                                 Text("Reading preferences are available inside each book.")
-                                Text("Updates and GoblinEngine integration are planned.")
+                                Text(updateStatus)
+                                TextButton(onClick = { scope.launch { checkUpdate() } }) { Text("Check for updates") }
+                                update?.let { release ->
+                                    Text(release.optString("tag_name"), style = MaterialTheme.typography.titleMedium)
+                                    Text(release.optString("body").take(4000), maxLines = 12)
+                                    Button(onClick = { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/RobinV87/GoblinReader/releases/latest"))) }) { Text("Download update") }
+                                }
                             }
                         }
                     }
