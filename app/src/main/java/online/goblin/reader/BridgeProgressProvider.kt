@@ -1,0 +1,30 @@
+package online.goblin.reader
+
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.database.Cursor
+import android.net.Uri
+import android.os.Bundle
+import org.json.JSONObject
+import java.io.File
+
+class BridgeProgressProvider : ContentProvider() {
+    override fun onCreate() = true
+    override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
+        if (callingPackage != "com.bookgoblin") throw SecurityException("Untrusted caller")
+        val ctx = context ?: return Bundle()
+        val id = arg.orEmpty()
+        if (method != "progress.v1" || !id.matches(Regex("[a-f0-9]{64}")) ||
+            !File(ctx.filesDir, "books/$id.epub").isFile) return Bundle()
+        val raw = ctx.getSharedPreferences("reader", 0).getString("locator:$id", null) ?: return Bundle()
+        val fraction = runCatching { JSONObject(raw).getJSONObject("locations").getDouble("totalProgression") }.getOrNull()
+            ?: return Bundle()
+        if (!fraction.isFinite() || fraction !in 0.0..1.0) return Bundle()
+        return Bundle().apply { putDouble("fraction", fraction); putString("fileId", id) }
+    }
+    override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
+    override fun getType(uri: Uri): String? = null
+    override fun insert(uri: Uri, values: ContentValues?): Uri? = throw UnsupportedOperationException()
+    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = throw UnsupportedOperationException()
+    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = throw UnsupportedOperationException()
+}
