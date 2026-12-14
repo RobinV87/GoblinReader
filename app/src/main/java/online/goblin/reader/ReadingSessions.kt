@@ -1,0 +1,55 @@
+package online.goblin.reader
+
+import android.content.Context
+import android.os.SystemClock
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+internal class ReadingSessions(context: Context, private val id: String) {
+    private val prefs = context.getSharedPreferences("reading_sessions", Context.MODE_PRIVATE)
+    private var start = 0L
+    private var last = 0L
+    private var active = 0L
+    private var first: Double? = null
+    private var latest: Double? = null
+    private var resumed = false
+    private var ready = false
+    private var event = ""
+    fun resume() { resumed = true; if (ready) begin() }
+    private fun begin() {
+        if (start != 0L) return
+        start = System.currentTimeMillis()
+        last = SystemClock.elapsedRealtime()
+        event = UUID.randomUUID().toString()
+        active = 0
+        first = latest
+    }
+    fun locator(value: Double?) {
+        if (value == null || !value.isFinite() || value !in 0.0..1.0) return
+        if (!ready) { ready = true; latest = value; if (resumed) begin(); return }
+        if (value == latest) return
+        if (resumed && start != 0L) {
+            val now = SystemClock.elapsedRealtime()
+            active += (now - last).coerceIn(0L, 120000L)
+            last = now
+        }
+        latest = value
+    }
+    fun pause() {
+        resumed = false
+        if (start == 0L) return
+        if (active >= 1000) {
+            val row = JSONObject().put("id", event).put("started", start)
+                .put("seconds", active / 1000).put("delta", ((latest ?: 0.0) - (first ?: 0.0)).coerceIn(0.0, 1.0))
+            synchronized(ReadingSessions::class.java) {
+                val old = runCatching { JSONArray(prefs.getString(id, "[]")) }.getOrElse { JSONArray() }
+                val next = JSONArray()
+                for (i in (old.length() - 499).coerceAtLeast(0) until old.length()) next.put(old.getJSONObject(i))
+                next.put(row)
+                prefs.edit().putString(id, next.toString()).apply()
+            }
+        }
+        start = 0L
+    }
+}
