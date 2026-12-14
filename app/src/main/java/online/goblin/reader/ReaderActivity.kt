@@ -45,6 +45,7 @@ import org.readium.r2.streamer.parser.DefaultPublicationParser
 class ReaderActivity : FragmentActivity() {
     private val prefs by lazy { getSharedPreferences("reader", MODE_PRIVATE) }
     private lateinit var id: String
+    private var sessions: ReadingSessions? = null
     private var publication: ReadiumPublication? = null
     private var navigator: EpubNavigatorFragment? = null
     private lateinit var container: FrameLayout
@@ -71,6 +72,7 @@ class ReaderActivity : FragmentActivity() {
         super.onCreate(null)
         id = intent.getStringExtra("book_id").orEmpty()
         if (!id.matches(Regex("[a-f0-9]{64}"))) { finish(); return }
+        sessions = ReadingSessions(this, id)
         root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         controls = LinearLayout(this).apply { setPadding(dp(8), dp(4), dp(8), dp(4)) }
         fun button(label: String, action: () -> Unit) {
@@ -112,6 +114,7 @@ class ReaderActivity : FragmentActivity() {
                 status.text = book.metadata.title ?: "Reading"
                 nav.currentLocator.collect { locator ->
                     prefs.edit().putString("locator:$id", locator.toJSON().toString()).apply()
+                    sessions?.locator(runCatching { locator.toJSON().getJSONObject("locations").getDouble("totalProgression") }.getOrNull())
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -181,6 +184,9 @@ class ReaderActivity : FragmentActivity() {
         slider("Line spacing %", "spacing", 150, 110, 200)
         AlertDialog.Builder(this).setTitle("Reading settings").setView(layout).setPositiveButton("Done", null).show()
     }
+
+    override fun onResume() { super.onResume(); sessions?.resume() }
+    override fun onPause() { sessions?.pause(); super.onPause() }
 
     override fun onDestroy() {
         navigator?.let { supportFragmentManager.commitNow(allowStateLoss = true) { remove(it) } }

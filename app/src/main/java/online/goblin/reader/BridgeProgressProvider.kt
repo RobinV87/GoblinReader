@@ -14,8 +14,13 @@ class BridgeProgressProvider : ContentProvider() {
         if (callingPackage != "com.bookgoblin") throw SecurityException("Untrusted caller")
         val ctx = context ?: return Bundle()
         val id = arg.orEmpty()
-        if (method != "progress.v1" || !id.matches(Regex("[a-f0-9]{64}")) ||
+        if (!id.matches(Regex("[a-f0-9]{64}")) ||
             !File(ctx.filesDir, "books/$id.epub").isFile) return Bundle()
+        if (method == "sessions.v1") return Bundle().apply {
+            putString("fileId", id)
+            putString("sessions", ctx.getSharedPreferences("reading_sessions", 0).getString(id, "[]"))
+        }
+        if (method != "progress.v1") return Bundle()
         val raw = ctx.getSharedPreferences("reader", 0).getString("locator:$id", null) ?: return Bundle()
         val fraction = runCatching { JSONObject(raw).getJSONObject("locations").getDouble("totalProgression") }.getOrNull()
             ?: return Bundle()
