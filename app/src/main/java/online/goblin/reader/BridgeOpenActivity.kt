@@ -14,7 +14,9 @@ class BridgeOpenActivity : Activity() {
         val version = runCatching { intent.getIntExtra("com.goblinengine.bridge.VERSION", -1) }.getOrDefault(-1)
         if (intent.action != "com.goblinengine.bridge.OPEN_BOOK" || version != 1 ||
             !id.matches(Regex("[a-f0-9]{64}")) || !File(filesDir, "books/$id.epub").isFile) {
-            finish()
+            AlertDialog.Builder(this).setTitle("Cannot open linked book")
+                .setMessage("The request is invalid or the exact EPUB is not in your GoblinReader library. Import it first or change the link.")
+                .setPositiveButton("OK") { _, _ -> finish() }.setOnCancelListener { finish() }.show()
             return
         }
         AlertDialog.Builder(this)
