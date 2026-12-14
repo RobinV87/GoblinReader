@@ -7,7 +7,7 @@ import java.util.zip.ZipFile
 import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Element
 
-data class Publication(val id: String, val title: String, val spine: List<String>, val author: String = "", val coverPath: String? = null)
+data class Publication(val id: String, val title: String, val spine: List<String>, val author: String = "", val coverPath: String? = null, val identifiers: List<String> = emptyList())
 object Books {
     const val LIMIT = 128L * 1024 * 1024
     fun copyBounded(input: InputStream, output: OutputStream, limit: Long = LIMIT) {
@@ -83,7 +83,8 @@ object Books {
                 (coverId != null && it.getAttribute("id") == coverId)
         }?.let { runCatching { resolve(opf, it.getAttribute("href")) }.getOrNull() }
         Publication(id, packageDoc.elements("title").firstOrNull()?.textContent ?: "Untitled", spine,
-            packageDoc.elements("creator").joinToString(", ") { it.textContent }, cover)
+            packageDoc.elements("creator").joinToString(", ") { it.textContent }, cover,
+            packageDoc.elements("identifier").map { it.textContent }.take(32))
     }
     fun import(input: InputStream, directory: File): Publication {
         directory.mkdirs()
