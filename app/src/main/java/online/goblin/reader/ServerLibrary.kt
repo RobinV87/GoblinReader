@@ -1,0 +1,151 @@
+package online.goblin.reader
+
+import android.content.Context
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+
+internal class KavitaClient(raw: String) {
+    private val base = raw.trim().trimEnd('/')
+    private var token = ""
+    init {
+        val uri = java.net.URI(base)
+        require(uri.scheme == "https" || uri.scheme == "http") { "Use an HTTP or HTTPS server URL" }
+        require(uri.host != null && uri.userInfo == null && uri.query == null && uri.fragment == null) { "Invalid server URL" }
+    }
+    private fun <T> request(path: String, body: JSONObject? = null, read: (java.io.InputStream) -> T): T {
+        val c = URL(base + "/api/" + path).openConnection() as HttpURLConnection
+        c.instanceFollowRedirects = false
+        c.connectTimeout = 10000
+        c.readTimeout = 30000
+        if (token.isNotEmpty()) c.setRequestProperty("Authorization", "Bearer " + token)
+        try {
+            if (body != null) {
+                c.requestMethod = "POST"
+                c.doOutput = true
+                c.setRequestProperty("Content-Type", "application/json")
+                c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            }
+            check(c.responseCode in 200..299) { "Kavita HTTP " + c.responseCode }
+            return c.inputStream.use(read)
+        } finally { c.disconnect() }
+    }
+    private fun json(path: String, body: JSONObject? = null): String = request(path, body) {
+        val out = java.io.ByteArrayOutputStream()
+        Books.copyBounded(it, out, 16L * 1024 * 1024)
+        out.toString("UTF-8")
+    }
+    fun login(user: String, password: String) {
+        token = JSONObject(json("Account/login", JSONObject().put("username", user).put("password", password))).getString("token")
+    }
+    fun libraries() = JSONArray(json("Library/libraries"))
+    fun series(id: Int) = JSONArray(json("Series?libraryId=" + id, JSONObject()))
+    fun volumes(id: Int) = JSONArray(json("Series/volumes?seriesId=" + id))
+    fun download(id: Int, directory: File) = request("Download/chapter?chapterId=" + id) { Books.import(it, directory, allowComic = true) }
+}
+
+private data class KavitaRow(val id: Int, val title: String, val kind: String)
+private fun JSONArray.rows(kind: String): List<KavitaRow> = (0 until length()).mapNotNull { i ->
+    val o = optJSONObject(i) ?: return@mapNotNull null
+    val id = o.optInt("id", -1)
+    if (id < 0) null else KavitaRow(id, o.optString("name").ifBlank { o.optString("title").ifBlank { o.optString("number").ifBlank { "Item " + id } } }, kind)
+}
+
+@Composable
+fun ServerLibrary(context: Context, directory: File, imported: suspend () -> Unit, open: (Publication) -> Unit) {
+    var mode by remember { mutableStateOf("Kavita") }
+    Column(Modifier.fillMaxSize()) {
+        Row { listOf("Kavita", "SMB").forEach { label -> TextButton(onClick = { mode = label }) { Text(if (mode == label) "• " + label else label) } } }
+        Box(Modifier.weight(1f)) {
+            if (mode == "SMB") NetworkLibrary(context, directory, imported)
+            else KavitaLibrary(context, directory, imported, open)
+        }
+    }
+}
+
+@Composable
+private fun KavitaLibrary(context: Context, directory: File, imported: suspend () -> Unit, open: (Publication) -> Unit) {
+    val prefs = remember { context.getSharedPreferences("kavita_connection", Context.MODE_PRIVATE) }
+    var url by remember { mutableStateOf(prefs.getString("url", "").orEmpty()) }
+    var user by remember { mutableStateOf(prefs.getString("user", "").orEmpty()) }
+    var password by remember { mutableStateOf("") }
+    var client by remember { mutableStateOf<KavitaClient?>(null) }
+    var rows by remember { mutableStateOf(emptyList<KavitaRow>()) }
+    var history by remember { mutableStateOf(emptyList<List<KavitaRow>>()) }
+    var query by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("Connect to your Kavita server") }
+    val scope = rememberCoroutineScope()
+    fun run(block: suspend () -> Unit) {
+        busy = true
+        scope.launch {
+            try { block() }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { status = e.message ?: "Kavita request failed" }
+            finally { busy = false }
+        }
+    }
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            if (client == null) {
+                OutlinedTextField(url, { url = it }, label = { Text("Server URL") }, placeholder = { Text("http://192.168.1.10:5000") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(user, { user = it }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(password, { password = it }, label = { Text("Password (not saved)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                Text("Use HTTPS when possible. HTTP sends credentials unencrypted.")
+                Button(enabled = !busy, onClick = { run {
+                    val connected = withContext(Dispatchers.IO) { KavitaClient(url).also { it.login(user, password) } }
+                    val result = withContext(Dispatchers.IO) { connected.libraries().rows("Library") }
+                    client = connected; rows = result; history = emptyList(); password = ""
+                    prefs.edit().putString("url", url).putString("user", user).apply()
+                    status = "Connected · " + rows.size + " libraries"
+                } }) { Text("Connect") }
+            } else {
+                Row {
+                    TextButton(enabled = !busy, onClick = { client = null; rows = emptyList(); history = emptyList(); status = "Disconnected" }) { Text("Disconnect") }
+                    TextButton(enabled = !busy && history.isNotEmpty(), onClick = { rows = history.last(); history = history.dropLast(1); query = "" }) { Text("Back") }
+                }
+                OutlinedTextField(query, { query = it }, label = { Text("Filter current list") }, modifier = Modifier.fillMaxWidth())
+            }
+            Text(status)
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        items(rows.filter { it.title.contains(query, true) }) { row ->
+            Card(Modifier.fillMaxWidth()) {
+                Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f)) { Text(row.title); Text(row.kind, style = MaterialTheme.typography.labelSmall) }
+                    Button(enabled = !busy, onClick = { run {
+                        val api = client ?: error("Not connected")
+                        if (row.kind == "Chapter") {
+                            status = "Downloading " + row.title
+                            val book = withContext(Dispatchers.IO) { api.download(row.id, directory) }
+                            if (book.comic) context.getSharedPreferences("reader", Context.MODE_PRIVATE).edit().putString("comicTitle:" + book.id, row.title).apply()
+                            imported()
+                            status = "Available offline"
+                            open(if (book.comic) book.copy(title = row.title) else book)
+                        } else {
+                            val next = withContext(Dispatchers.IO) {
+                                if (row.kind == "Library") api.series(row.id).rows("Series")
+                                else {
+                                    val volumes = api.volumes(row.id)
+                                    (0 until volumes.length()).flatMap { i -> volumes.optJSONObject(i)?.optJSONArray("chapters")?.rows("Chapter").orEmpty() }
+                                }
+                            }
+                            history = history + listOf(rows); rows = next; query = ""; status = row.title + " · " + rows.size + " items"
+                        }
+                    } }) { Text(if (row.kind == "Chapter") "Download & read" else "Browse") }
+                }
+            }
+        }
+    }
+}
