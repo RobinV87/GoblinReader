@@ -96,9 +96,14 @@ object Books {
     }
     fun import(input: InputStream, directory: File, allowComic: Boolean = false): Publication {
         directory.mkdirs()
-        val tmp = File.createTempFile("import-", ".tmp", directory)
+        var tmp = File.createTempFile("import-", ".tmp", directory)
         try {
             input.use { source -> tmp.outputStream().use { copyBounded(source, it) } }
+            if (allowComic && RarComic.version(tmp) != 0) {
+                val converted = File.createTempFile("comic-", ".tmp", directory)
+                try { RarComic.convert(tmp, converted); tmp.delete(); tmp = converted }
+                catch (e: Exception) { converted.delete(); throw e }
+            }
             val digest = MessageDigest.getInstance("SHA-256")
             tmp.inputStream().use { stream ->
                 val buffer = ByteArray(16384)
