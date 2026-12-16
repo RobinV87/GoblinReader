@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -154,7 +155,7 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
                                 if (multi) zoom = (zoom * event.calculateZoom()).coerceIn(1f, 5f)
                                 if (zoom > 1f || widthFit) {
                                     val limitX = size.width * (zoom - 1f) / 2f
-                                    val limitY = size.height * (zoom - 1f) / 2f + if (widthFit) size.height else 0
+                                    val limitY = size.height * (zoom - 1f) / 2f + if (widthFit) size.height.toFloat() else 0f
                                     offset = Offset((offset.x + pan.x).coerceIn(-limitX, limitX), (offset.y + pan.y).coerceIn(-limitY, limitY))
                                 } else offset = Offset.Zero
                                 event.changes.forEach { it.consume() }
