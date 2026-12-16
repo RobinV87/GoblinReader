@@ -239,7 +239,7 @@ class MainActivity : ComponentActivity() {
                     Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(listOf("Home", "Library", "Settings", "Network")[tab], style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
-                            TextButton(enabled = !busy, onClick = { picker.launch(arrayOf("application/epub+zip", "application/octet-stream", "application/zip", "application/vnd.comicbook+zip", "application/vnd.comicbook-rar", "application/x-cbr", "application/x-rar-compressed", "application/vnd.rar")) }) { Text("Import book / comic") }
+                            TextButton(enabled = !busy, onClick = { picker.launch(arrayOf("*/*")) }) { Text("Import book / comic") }
                         }
                         if (update != null) TextButton(onClick = { tab = 2 }) { Text("GoblinReader update available") }
                         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
