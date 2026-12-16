@@ -7,7 +7,7 @@ import java.util.zip.ZipFile
 import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Element
 
-data class Publication(val id: String, val title: String, val spine: List<String>, val author: String = "", val coverPath: String? = null, val identifiers: List<String> = emptyList())
+data class Publication(val id: String, val title: String, val spine: List<String>, val author: String = "", val coverPath: String? = null, val identifiers: List<String> = emptyList(), val comic: Boolean = false)
 object Books {
     const val LIMIT = 128L * 1024 * 1024
     fun copyBounded(input: InputStream, output: OutputStream, limit: Long = LIMIT) {
@@ -65,7 +65,15 @@ object Books {
             )) { "Unsupported encrypted EPUB resource: $path" }
         }
     }
-    fun inspect(file: File, id: String): Publication = ZipFile(file).use { zip ->
+    fun inspect(file: File, id: String): Publication {
+        if (file.extension == "cbz") return inspectComic(file, id)
+        return inspectEpub(file, id)
+    }
+    private fun inspectComic(file: File, id: String, title: String = "Comic " + id.take(8)): Publication {
+        val pages = ComicArchive.pages(file)
+        return Publication(id, title, pages, coverPath = pages.first(), comic = true)
+    }
+    private fun inspectEpub(file: File, id: String): Publication = ZipFile(file).use { zip ->
         require(zip.size() <= 10000) { "Too many archive entries" }
         validateProtection(zip)
         val mime = zip.getEntry("mimetype") ?: error("Not an EPUB")
@@ -86,7 +94,7 @@ object Books {
             packageDoc.elements("creator").joinToString(", ") { it.textContent }, cover,
             packageDoc.elements("identifier").map { it.textContent }.take(32))
     }
-    fun import(input: InputStream, directory: File): Publication {
+    fun import(input: InputStream, directory: File, allowComic: Boolean = false): Publication {
         directory.mkdirs()
         val tmp = File.createTempFile("import-", ".tmp", directory)
         try {
@@ -97,8 +105,9 @@ object Books {
                 while (true) { val n = stream.read(buffer); if (n < 0) break; digest.update(buffer, 0, n) }
             }
             val id = digest.digest().joinToString("") { "%02x".format(it) }
-            val book = inspect(tmp, id)
-            val target = File(directory, "$id.epub")
+            val isEpub = ZipFile(tmp).use { it.getEntry("mimetype") != null || it.getEntry("META-INF/container.xml") != null }
+            val book = if (allowComic && !isEpub) inspectComic(tmp, id) else inspectEpub(tmp, id)
+            val target = File(directory, "$id." + if (book.comic) "cbz" else "epub")
             if (!target.exists()) check(tmp.renameTo(target)) { "Unable to save book" }
             return book
         } finally { tmp.delete() }

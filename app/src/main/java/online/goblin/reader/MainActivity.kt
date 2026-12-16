@@ -41,6 +41,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             var library by remember { mutableStateOf<List<Publication>>(emptyList()) }
+            var comicBook by remember { mutableStateOf<Publication?>(null) }
             var error by remember { mutableStateOf("") }
             var busy by remember { mutableStateOf(false) }
             val scope = rememberCoroutineScope()
@@ -55,14 +56,14 @@ class MainActivity : ComponentActivity() {
             }
             suspend fun refresh() {
                 library = withContext(Dispatchers.IO) {
-                    directory.listFiles().orEmpty().filter { it.name.matches(Regex("[a-f0-9]{64}\\.epub")) }
-                        .mapNotNull { runCatching { Books.inspect(it, it.nameWithoutExtension) }.getOrNull() }
+                    directory.listFiles().orEmpty().filter { it.name.matches(Regex("[a-f0-9]{64}\\.(epub|cbz)")) }
+                        .mapNotNull { runCatching { Books.inspect(it, it.nameWithoutExtension).let { book -> if (book.comic) book.copy(title = prefs.getString("comicTitle:${book.id}", book.title) ?: book.title) else book } }.getOrNull() }
                         .sortedBy { it.title.lowercase() }
                 }
             }
             fun open(book: Publication) {
                 getSharedPreferences("reader", MODE_PRIVATE).edit().putString("last", book.id).apply()
-                startActivity(Intent(this@MainActivity, ReaderActivity::class.java).putExtra("book_id", book.id))
+                if (book.comic) comicBook = book else startActivity(Intent(this@MainActivity, ReaderActivity::class.java).putExtra("book_id", book.id))
             }
             var update by remember { mutableStateOf<JSONObject?>(null) }
             var updateStatus by remember { mutableStateOf("Checking for updates…") }
@@ -111,7 +112,7 @@ class MainActivity : ComponentActivity() {
                                         put("readingSessions", SessionBackup.export(this@MainActivity))
                                     }.toString().toByteArray(Charsets.UTF_8))
                                     zip.closeEntry()
-                                    directory.listFiles().orEmpty().filter { it.name.matches(Regex("[a-f0-9]{64}\\.epub")) }.forEach { file ->
+                                    directory.listFiles().orEmpty().filter { it.name.matches(Regex("[a-f0-9]{64}\\.(epub|cbz)")) }.forEach { file ->
                                         zip.putNextEntry(java.util.zip.ZipEntry("books/" + file.name))
                                         file.inputStream().use { it.copyTo(zip) }
                                         zip.closeEntry()
@@ -144,7 +145,7 @@ class MainActivity : ComponentActivity() {
                                                 Books.copyBounded(zip, bytes, 16L * 1024 * 1024)
                                                 metadata = JSONObject(bytes.toString("UTF-8"))
                                             } else {
-                                                check(entry.name.matches(Regex("books/[a-f0-9]{64}\\.epub"))) { "Unexpected backup entry" }
+                                                check(entry.name.matches(Regex("books/[a-f0-9]{64}\\.(epub|cbz)"))) { "Unexpected backup entry" }
                                                 val file = File(staging, entry.name.substringAfter('/'))
                                                 file.outputStream().use { Books.copyBounded(zip, it, minOf(512L * 1024 * 1024, 8L * 1024 * 1024 * 1024 - total)) }
                                                 total += file.length()
@@ -168,6 +169,8 @@ class MainActivity : ComponentActivity() {
                                         val value = values.get(key)
                                         when {
                                             key.matches(Regex("locator:[a-f0-9]{64}")) && value is String -> { JSONObject(value); editor.putString(key, value) }
+                                            key.matches(Regex("comicTitle:[a-f0-9]{64}")) && value is String -> editor.putString(key, value)
+                                            key.matches(Regex("comicPage:[a-f0-9]{64}")) && value is Int && value >= 0 -> editor.putInt(key, value)
                                             key == "last" && value is String && value.matches(Regex("[a-f0-9]{64}")) -> editor.putString(key, value)
                                             key == "two_pages" && value is Boolean -> editor.putBoolean(key, value)
                                             (key in listOf("theme", "font", "zoom", "spacing", "margin") || key.matches(Regex("[a-f0-9]{64}"))) && value is Int -> editor.putInt(key, value)
@@ -200,10 +203,16 @@ class MainActivity : ComponentActivity() {
                     scope.launch {
                         try {
                             val book = withContext(Dispatchers.IO) {
-                                Books.import(contentResolver.openInputStream(uri) ?: error("Cannot open file"), directory)
+                                Books.import(contentResolver.openInputStream(uri) ?: error("Cannot open file"), directory, allowComic = true).let { imported ->
+                                    if (!imported.comic) imported else {
+                                        val name = contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }?.substringBeforeLast('.') ?: imported.title
+                                        prefs.edit().putString("comicTitle:${imported.id}", name).apply()
+                                        imported.copy(title = name)
+                                    }
+                                }
                             }
                             refresh(); error = ""; open(book)
-                        } catch (e: Exception) { error = e.message ?: "Invalid EPUB" }
+                        } catch (e: Exception) { error = e.message ?: "Invalid book or comic" }
                         finally { busy = false }
                     }
                 }
@@ -211,13 +220,16 @@ class MainActivity : ComponentActivity() {
             val last = remember(revision, library) { library.firstOrNull { it.id == prefs.getString("last", null) } }
             val filtered = library.filter { it.title.contains(query, true) || it.author.contains(query, true) }
             fun progress(book: Publication): Float? {
+                if (book.comic) return (prefs.getInt("comicPage:${book.id}", 0) + 1).toFloat() / book.spine.size
                 return runCatching {
                     val locations = JSONObject(prefs.getString("locator:${book.id}", null) ?: return null).getJSONObject("locations")
                     locations.getDouble("totalProgression").toFloat().coerceIn(0f, 1f)
                 }.getOrNull()
             }
             MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFFA8C88C), background = Color(0xFF141715), surface = Color(0xFF202620))) {
-                Scaffold(bottomBar = {
+                val activeComic = comicBook
+                if (activeComic != null) ComicReader(File(directory, "${activeComic.id}.cbz"), activeComic, prefs.getInt("comicPage:${activeComic.id}", 0), { prefs.edit().putInt("comicPage:${activeComic.id}", it).apply() }, { comicBook = null })
+                else Scaffold(bottomBar = {
                     NavigationBar {
                         listOf("Home", "Library", "Settings", "Network").forEachIndexed { index, label ->
                             NavigationBarItem(selected = tab == index, onClick = { tab = index }, icon = { Text(listOf("⌂", "▥", "⚙", "⇄")[index]) }, label = { Text(label) })
@@ -227,7 +239,7 @@ class MainActivity : ComponentActivity() {
                     Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(listOf("Home", "Library", "Settings", "Network")[tab], style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
-                            TextButton(enabled = !busy, onClick = { picker.launch(arrayOf("application/epub+zip", "application/octet-stream")) }) { Text("Import EPUB") }
+                            TextButton(enabled = !busy, onClick = { picker.launch(arrayOf("application/epub+zip", "application/octet-stream", "application/zip", "application/vnd.comicbook+zip")) }) { Text("Import book / comic") }
                         }
                         if (update != null) TextButton(onClick = { tab = 2 }) { Text("GoblinReader update available") }
                         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -259,7 +271,7 @@ class MainActivity : ComponentActivity() {
                                 if (query.isBlank()) item {
                                     Text("Recently added", style = MaterialTheme.typography.titleLarge)
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
-                                        items(library.sortedByDescending { File(directory, "${it.id}.epub").lastModified() }.take(12), key = { it.id }) { book -> BookTile(book, progress(book), Modifier.width(116.dp)) { open(book) } }
+                                        items(library.sortedByDescending { File(directory, it.id + if (it.comic) ".cbz" else ".epub").lastModified() }.take(12), key = { it.id }) { book -> BookTile(book, progress(book), Modifier.width(116.dp)) { open(book) } }
                                     }
                                 }
                                 if (filtered.isEmpty()) item { Text("No books found. Import an EPUB to begin.") }
@@ -322,7 +334,7 @@ class MainActivity : ComponentActivity() {
                         BitmapFactory.decodeFile(target.absolutePath)?.let { return@withContext it }
                         target.delete()
                     }
-                    ZipFile(File(directory, "${book.id}.epub")).use { zip ->
+                    ZipFile(File(directory, book.id + if (book.comic) ".cbz" else ".epub")).use { zip ->
                         val entry = zip.getEntry(path) ?: return@use null
                         val bytes = ByteArrayOutputStream()
                         zip.getInputStream(entry).use { Books.copyBounded(it, bytes, 8L * 1024 * 1024) }
