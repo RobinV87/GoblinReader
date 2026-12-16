@@ -3,6 +3,8 @@ package online.goblin.reader
 import android.content.res.Configuration
 import android.os.Bundle
 import android.view.View
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import androidx.core.view.ViewCompat
@@ -52,6 +54,57 @@ class ReaderActivity : FragmentActivity() {
     private lateinit var status: TextView
     private lateinit var root: LinearLayout
     private lateinit var controls: LinearLayout
+    private var focused = false
+    private var centerTap = false
+    private var downX = 0f
+    private var downY = 0f
+    private var downTime = 0L
+
+    private fun setFocused(value: Boolean) {
+        focused = value
+        controls.visibility = if (value) View.GONE else View.VISIBLE
+        status.visibility = if (value) View.GONE else View.VISIBLE
+        WindowInsetsControllerCompat(window, root).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (value) hide(WindowInsetsCompat.Type.systemBars()) else show(WindowInsetsCompat.Type.systemBars())
+        }
+        ViewCompat.requestApplyInsets(root)
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (!::container.isInitialized || navigator == null) return super.dispatchTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val location = IntArray(2)
+                container.getLocationOnScreen(location)
+                val x = event.rawX - location[0]
+                val y = event.rawY - location[1]
+                centerTap = x >= container.width * 0.30f && x <= container.width * 0.70f &&
+                    y >= container.height * 0.25f && y <= container.height * 0.75f
+                downX = event.rawX
+                downY = event.rawY
+                downTime = event.eventTime
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val slop = ViewConfiguration.get(this).scaledTouchSlop
+                if (kotlin.math.abs(event.rawX - downX) > slop || kotlin.math.abs(event.rawY - downY) > slop) centerTap = false
+            }
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> centerTap = false
+            MotionEvent.ACTION_UP -> {
+                val toggle = centerTap && event.eventTime - downTime < ViewConfiguration.getLongPressTimeout()
+                centerTap = false
+                if (toggle) {
+                    val cancel = MotionEvent.obtain(event)
+                    cancel.action = MotionEvent.ACTION_CANCEL
+                    try { super.dispatchTouchEvent(cancel) } finally { cancel.recycle() }
+                    setFocused(!focused)
+                    return true
+                }
+            }
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     private fun applyChrome() {
         val theme = prefs.getInt("theme", 0).coerceIn(0, 2)
@@ -94,6 +147,9 @@ class ReaderActivity : FragmentActivity() {
         }
         ViewCompat.requestApplyInsets(root)
         applyChrome()
+        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() { if (focused) setFocused(false) else finish() }
+        })
         lifecycleScope.launch {
             try {
                 val http = DefaultHttpClient()
