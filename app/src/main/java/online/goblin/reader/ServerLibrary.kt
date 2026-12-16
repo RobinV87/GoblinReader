@@ -27,6 +27,7 @@ internal fun isPrivateIpv4(host: String): Boolean {
 internal class KavitaClient(raw: String) {
     private val base = raw.trim().trimEnd('/')
     private var token = ""
+    private var authKey = ""
     init {
         val uri = java.net.URI(base)
         require(uri.scheme == "https" || uri.scheme == "http") { "Use an HTTP or HTTPS server URL" }
@@ -39,6 +40,7 @@ internal class KavitaClient(raw: String) {
         c.connectTimeout = 10000
         c.readTimeout = 30000
         if (token.isNotEmpty()) c.setRequestProperty("Authorization", "Bearer " + token)
+        if (authKey.isNotEmpty()) c.setRequestProperty("x-api-key", authKey)
         try {
             if (body != null) {
                 c.requestMethod = "POST"
@@ -46,7 +48,7 @@ internal class KavitaClient(raw: String) {
                 c.setRequestProperty("Content-Type", "application/json")
                 c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             }
-            check(c.responseCode in 200..299) { "Kavita HTTP " + c.responseCode }
+            check(c.responseCode in 200..299) { "Kavita " + path.substringBefore('?') + ": HTTP " + c.responseCode }
             return c.inputStream.use(read)
         } finally { c.disconnect() }
     }
@@ -57,6 +59,13 @@ internal class KavitaClient(raw: String) {
     }
     fun login(user: String, password: String) {
         token = JSONObject(json("Account/login", JSONObject().put("username", user).put("password", password))).getString("token")
+    }
+    fun loginKey(key: String) {
+        require(key.isNotBlank()) { "Enter your Kavita auth key" }
+        authKey = key.trim()
+        val encoded = java.net.URLEncoder.encode(authKey, "UTF-8")
+        token = JSONObject(json("Plugin/authenticate?apiKey=" + encoded + "&pluginName=GoblinReader", JSONObject())).getString("token")
+        require(token.isNotBlank()) { "Kavita returned an empty token" }
     }
     fun libraries() = JSONArray(json("Library/libraries"))
     fun series(id: Int) = JSONArray(json("Series?libraryId=" + id, JSONObject()))
@@ -89,6 +98,8 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
     var url by remember { mutableStateOf(prefs.getString("url", "").orEmpty()) }
     var user by remember { mutableStateOf(prefs.getString("user", "").orEmpty()) }
     var password by remember { mutableStateOf("") }
+    var useKey by remember { mutableStateOf(true) }
+    var key by remember { mutableStateOf("") }
     var client by remember { mutableStateOf<KavitaClient?>(null) }
     var rows by remember { mutableStateOf(emptyList<KavitaRow>()) }
     var history by remember { mutableStateOf(emptyList<List<KavitaRow>>()) }
@@ -109,13 +120,17 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
         item {
             if (client == null) {
                 OutlinedTextField(url, { url = it }, label = { Text("Server URL") }, placeholder = { Text("http://192.168.1.10:5000") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row { TextButton(onClick = { useKey = true }) { Text(if (useKey) "• Auth key" else "Auth key") }; TextButton(onClick = { useKey = false }) { Text(if (!useKey) "• Password" else "Password") } }
+                if (useKey) OutlinedTextField(key, { key = it }, label = { Text("Kavita auth key (not saved)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                else {
                 OutlinedTextField(user, { user = it }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(password, { password = it }, label = { Text("Password (not saved)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
                 Text("HTTP is allowed for private IPv4 servers only. Credentials travel unencrypted; use a trusted network or HTTPS.")
                 Button(enabled = !busy, onClick = { run {
-                    val connected = withContext(Dispatchers.IO) { KavitaClient(url).also { it.login(user, password) } }
+                    val connected = withContext(Dispatchers.IO) { KavitaClient(url).also { if (useKey) it.loginKey(key) else it.login(user.trim(), password) } }
                     val result = withContext(Dispatchers.IO) { connected.libraries().rows("Library") }
-                    client = connected; rows = result; history = emptyList(); password = ""
+                    client = connected; rows = result; history = emptyList(); password = ""; key = ""
                     prefs.edit().putString("url", url).putString("user", user).apply()
                     status = "Connected · " + rows.size + " libraries"
                 } }) { Text("Connect") }
