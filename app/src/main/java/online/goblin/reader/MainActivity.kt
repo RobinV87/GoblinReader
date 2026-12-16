@@ -108,6 +108,7 @@ class MainActivity : ComponentActivity() {
                                     zip.write(JSONObject().apply {
                                         put("version", 1)
                                         put("preferences", JSONObject(prefs.all))
+                                        put("readingSessions", SessionBackup.export(this@MainActivity))
                                     }.toString().toByteArray(Charsets.UTF_8))
                                     zip.closeEntry()
                                     directory.listFiles().orEmpty().filter { it.name.matches(Regex("[a-f0-9]{64}\\.epub")) }.forEach { file ->
@@ -172,6 +173,7 @@ class MainActivity : ComponentActivity() {
                                             (key in listOf("theme", "font", "zoom", "spacing", "margin") || key.matches(Regex("[a-f0-9]{64}"))) && value is Int -> editor.putInt(key, value)
                                         }
                                     }
+                                    val sessionRows = SessionBackup.validate(manifest.optJSONObject("readingSessions"))
                                     directory.mkdirs()
                                     staging.listFiles().orEmpty().forEach { file ->
                                         val target = File(directory, file.name)
@@ -182,6 +184,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                     check(editor.commit()) { "Cannot save reading preferences" }
+                                    SessionBackup.merge(this@MainActivity, sessionRows)
                                 } finally { staging.deleteRecursively() }
                             }
                             refresh()
