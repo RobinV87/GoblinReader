@@ -41,6 +41,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             var library by remember { mutableStateOf<List<Publication>>(emptyList()) }
+            var removeBook by remember { mutableStateOf<Publication?>(null) }
             var comicBook by remember { mutableStateOf<Publication?>(null) }
             var error by remember { mutableStateOf("") }
             var busy by remember { mutableStateOf(false) }
@@ -227,6 +228,7 @@ class MainActivity : ComponentActivity() {
                 }.getOrNull()
             }
             MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFFA8C88C), background = Color(0xFF141715), surface = Color(0xFF202620))) {
+                removeBook?.let { book -> AlertDialog(onDismissRequest = { removeBook = null }, title = { Text("Remove publication?") }, text = { Text("Remove " + book.title + " from this device? Server and original files are untouched. Reading progress is retained.") }, confirmButton = { TextButton(onClick = { removeBook = null; scope.launch { try { withContext(Dispatchers.IO) { val file = File(directory, book.id + if (book.comic) ".cbz" else ".epub"); check(!file.exists() || file.delete()) { "Cannot remove publication" }; File(cacheDir, "epub-covers-v1/" + book.id + ".png").delete() }; refresh() } catch (e: Exception) { error = e.message ?: "Removal failed" } } }) { Text("Remove") } }, dismissButton = { TextButton(onClick = { removeBook = null }) { Text("Cancel") } }) }
                 val activeComic = comicBook
                 if (activeComic != null) ComicReader(File(directory, "${activeComic.id}.cbz"), activeComic, prefs.getInt("comicPage:${activeComic.id}", 0), { prefs.edit().putInt("comicPage:${activeComic.id}", it).apply() }, { comicBook = null })
                 else Scaffold(bottomBar = {
@@ -277,9 +279,9 @@ class MainActivity : ComponentActivity() {
                                 if (filtered.isEmpty()) item { Text("No books found. Import an EPUB to begin.") }
                             }
                             1 -> LazyVerticalGrid(columns = GridCells.Adaptive(116.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                                gridItems(filtered, key = { it.id }) { book -> BookTile(book, progress(book), Modifier.fillMaxWidth()) { open(book) } }
+                                gridItems(filtered, key = { it.id }) { book -> BookTile(book, progress(book), Modifier.fillMaxWidth(), { removeBook = book }) { open(book) } }
                             }
-                            3 -> NetworkLibrary(this@MainActivity, directory) { refresh() }
+                            3 -> ServerLibrary(this@MainActivity, directory, { refresh() }, { open(it) })
                             else -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Text("GoblinReader", style = MaterialTheme.typography.titleLarge)
                                 Text("Local library · ${library.size} books")
@@ -366,11 +368,12 @@ class MainActivity : ComponentActivity() {
         }
     }
     @Composable
-    private fun BookTile(book: Publication, progress: Float?, modifier: Modifier, open: () -> Unit) {
+    private fun BookTile(book: Publication, progress: Float?, modifier: Modifier, remove: (() -> Unit)? = null, open: () -> Unit) {
         Column(modifier.clickable(onClick = open)) {
             Cover(book, Modifier.fillMaxWidth())
             Text(book.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
             if (book.author.isNotBlank()) Text(book.author, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+            if (remove != null) TextButton(onClick = remove) { Text("Remove") }
             if (progress != null) Text("${(progress * 100).toInt()}% read", style = MaterialTheme.typography.labelSmall)
         }
     }
