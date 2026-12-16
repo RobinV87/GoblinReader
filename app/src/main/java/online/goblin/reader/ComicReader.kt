@@ -16,6 +16,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -32,6 +34,22 @@ import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+private fun comicPaperFilter(mode: String, contrast: Float): ColorFilter? {
+    if (mode == "Original" && contrast == 1f) return null
+    val sat = when (mode) { "Carta" -> 0f; "Kaleido" -> 0.45f; else -> 1f }
+    val gain = contrast * if (mode == "Kaleido") 0.82f else if (mode == "Carta") 0.92f else 1f
+    val shift = 128f * (1f - gain)
+    val r = (1f-sat)*0.213f*gain
+    val g = (1f-sat)*0.715f*gain
+    val b = (1f-sat)*0.072f*gain
+    val d = sat*gain
+    return ColorFilter.colorMatrix(ColorMatrix(floatArrayOf(
+        r+d,g,b,0f,shift, r,g+d,b,0f,shift,
+        r,g,b+d,0f,shift - (if (mode == "Kaleido") 5f else 0f),
+        0f,0f,0f,1f,0f
+    )))
+}
+
 private class ComicCache(private val file: File, private val book: Publication) {
     private val cache = object : LruCache<String, Bitmap>(48 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
@@ -43,7 +61,7 @@ private class ComicCache(private val file: File, private val book: Publication) 
 }
 
 @Composable
-private fun ComicImage(cache: ComicCache, index: Int, modifier: Modifier, side: Int = 3072, fit: ContentScale = ContentScale.Fit, natural: Boolean = false) {
+private fun ComicImage(cache: ComicCache, index: Int, modifier: Modifier, side: Int = 3072, fit: ContentScale = ContentScale.Fit, natural: Boolean = false, paper: String = "Original", contrast: Float = 1f) {
     var failed by remember(index, side) { mutableStateOf(false) }
     val image by produceState<Bitmap?>(null, cache, index, side) {
         value = null
@@ -53,7 +71,7 @@ private fun ComicImage(cache: ComicCache, index: Int, modifier: Modifier, side: 
     }
     val bitmap = image
     if (bitmap != null) Image(bitmap.asImageBitmap(), "Page " + (index + 1),
-        if (natural) modifier.aspectRatio(bitmap.width.toFloat() / bitmap.height) else modifier, contentScale = fit)
+        if (natural) modifier.aspectRatio(bitmap.width.toFloat() / bitmap.height) else modifier, contentScale = fit, colorFilter = comicPaperFilter(paper, contrast))
     else Box(if (natural) modifier.height(240.dp) else modifier, contentAlignment = Alignment.Center) {
         if (failed) Text("Cannot read page", color = Color.White) else CircularProgressIndicator()
     }
@@ -68,6 +86,8 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
     var page by remember(book.id) { mutableIntStateOf(initialPage.coerceIn(0, book.spine.lastIndex)) }
     var layout by remember(book.id) { mutableStateOf(prefs.getString(prefix + "layout", "Auto") ?: "Auto") }
     var rtl by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "rtl", false)) }
+    var paper by remember(book.id) { mutableStateOf(prefs.getString(prefix + "paper", "Original") ?: "Original") }
+    var contrast by remember(book.id) { mutableFloatStateOf(prefs.getFloat(prefix + "contrast", 1f).coerceIn(0.7f, 1.4f)) }
     var widthFit by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "width", false)) }
     var taps by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "taps", true)) }
     var swipes by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "swipes", true)) }
@@ -94,9 +114,10 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
             if (controls) controller.show(WindowInsetsCompat.Type.systemBars()) else controller.hide(WindowInsetsCompat.Type.systemBars())
         }
     }
-    LaunchedEffect(layout, rtl, widthFit, taps, swipes, brightness, marks) {
+    LaunchedEffect(layout, rtl, widthFit, taps, swipes, brightness, marks, paper, contrast) {
         prefs.edit().putString(prefix + "layout", layout).putBoolean(prefix + "rtl", rtl)
             .putBoolean(prefix + "width", widthFit).putBoolean(prefix + "taps", taps)
+            .putString(prefix + "paper", paper).putFloat(prefix + "contrast", contrast)
             .putBoolean(prefix + "swipes", swipes).putFloat(prefix + "brightness", brightness)
             .putStringSet(prefix + "marks", marks.map { it.toString() }.toSet()).apply()
         window?.let { it.attributes = it.attributes.apply { screenBrightness = brightness } }
@@ -125,7 +146,7 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
             LazyColumn(state = state, modifier = Modifier.fillMaxSize().pointerInput(Unit) {
                 detectTapGestures(onTap = { controls = !controls })
             }) {
-                items(book.spine.size) { i -> ComicImage(cache, i, Modifier.fillMaxWidth(), side = 2048, fit = ContentScale.FillWidth, natural = true) }
+                items(book.spine.size) { i -> ComicImage(cache, i, Modifier.fillMaxWidth(), side = 2048, fit = ContentScale.FillWidth, natural = true, paper = paper, contrast = contrast) }
             }
         } else {
             Box(Modifier.fillMaxSize().clipToBounds()
@@ -168,7 +189,7 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
                 }, contentAlignment = Alignment.Center) {
                 Row(Modifier.fillMaxSize().graphicsLayer(scaleX = zoom, scaleY = zoom, translationX = offset.x, translationY = offset.y)) {
                     val indices = (page until page + count).toList().let { if (rtl) it.reversed() else it }
-                    indices.forEach { i -> ComicImage(cache, i, Modifier.weight(1f).fillMaxHeight(), fit = if (widthFit) ContentScale.FillWidth else ContentScale.Fit) }
+                    indices.forEach { i -> ComicImage(cache, i, Modifier.weight(1f).fillMaxHeight(), fit = if (widthFit) ContentScale.FillWidth else ContentScale.Fit, paper = paper, contrast = contrast) }
                 }
             }
         }
@@ -207,6 +228,10 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
                 Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(rtl, { rtl = it }); Text("Right-to-left manga") }
                 Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(taps, { taps = it }); Text("Tap zones") }
                 Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(swipes, { swipes = it }); Text("Swipe navigation") }
+                Text("GoblinPaper")
+                listOf("Original", "Carta", "Kaleido").forEach { mode -> Row(verticalAlignment = Alignment.CenterVertically) { RadioButton(paper == mode, { paper = mode }); Text(mode) } }
+                Text("Contrast")
+                Slider(value = contrast, onValueChange = { contrast = it }, valueRange = 0.7f..1.4f)
                 Text("Brightness")
                 Slider(value = if (brightness < 0) 0.5f else brightness, onValueChange = { brightness = it }, valueRange = 0.05f..1f)
                 TextButton(onClick = { brightness = -1f }) { Text("System brightness") }

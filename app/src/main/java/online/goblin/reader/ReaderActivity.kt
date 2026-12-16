@@ -107,7 +107,10 @@ class ReaderActivity : FragmentActivity() {
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     private fun applyChrome() {
-        val theme = prefs.getInt("theme", 0).coerceIn(0, 2)
+        val paper = prefs.getInt("theme", 0).coerceIn(0, 6)
+        val theme = listOf(0,1,2,0,2,1,2)[paper]
+        root.foreground = android.graphics.drawable.ColorDrawable(Color.parseColor(listOf("#00000000","#00000000","#00000000","#20A0A095","#18B99B65","#126E7869","#10C3A06B")[paper]))
+        window.attributes = window.attributes.apply { screenBrightness = prefs.getInt("paperBrightness", -1).let { if (it < 0) -1f else it / 100f } }
         val bg = Color.parseColor(listOf("#FAFAF8", "#171717", "#F4ECD8")[theme])
         val fg = Color.parseColor(listOf("#252525", "#E8E8E8", "#403322")[theme])
         root.setBackgroundColor(bg)
@@ -192,7 +195,7 @@ class ReaderActivity : FragmentActivity() {
             fontSize = prefs.getInt("zoom", 100) / 100.0,
             lineHeight = prefs.getInt("spacing", 150) / 100.0,
             pageMargins = prefs.getInt("margin", 20) / 20.0,
-            theme = listOf(Theme.LIGHT, Theme.DARK, Theme.SEPIA)[prefs.getInt("theme", 0).coerceIn(0, 2)]
+            theme = listOf(Theme.LIGHT, Theme.DARK, Theme.SEPIA, Theme.LIGHT, Theme.SEPIA, Theme.DARK, Theme.SEPIA)[prefs.getInt("theme", 0).coerceIn(0, 6)]
         )
     }
 
@@ -229,7 +232,9 @@ class ReaderActivity : FragmentActivity() {
                 })
             })
         }
-        choice("Theme", "theme", listOf("Light", "Dark", "Sepia"))
+        choice("Theme", "theme", listOf("Light", "Dark", "Sepia", "E Ink Carta", "Warm Paper", "E Ink Night", "Classic Paperback"))
+        slider("Screen brightness %", "paperBrightness", 50, 1, 100)
+        layout.addView(Button(this).apply { text = "Use system brightness"; setOnClickListener { prefs.edit().remove("paperBrightness").apply(); applyChrome() } })
         choice("Font", "font", listOf("Serif", "Sans serif", "OpenDyslexic"))
         layout.addView(Button(this).apply {
             fun update() { text = "Two pages in landscape: ${if (prefs.getBoolean("two_pages", false)) "On" else "Off"}" }
