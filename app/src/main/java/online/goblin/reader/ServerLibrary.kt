@@ -16,6 +16,14 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
+internal fun isPrivateIpv4(host: String): Boolean {
+    val parts = host.split('.')
+    if (parts.size != 4 || parts.any { it.isEmpty() || it.length > 3 || it.any { c -> c !in '0'..'9' } || (it.length > 1 && it.startsWith("0")) }) return false
+    val octets = parts.map { it.toIntOrNull() ?: return false }
+    if (octets.any { it !in 0..255 }) return false
+    return octets[0] == 10 || (octets[0] == 172 && octets[1] in 16..31) || (octets[0] == 192 && octets[1] == 168)
+}
+
 internal class KavitaClient(raw: String) {
     private val base = raw.trim().trimEnd('/')
     private var token = ""
@@ -23,6 +31,7 @@ internal class KavitaClient(raw: String) {
         val uri = java.net.URI(base)
         require(uri.scheme == "https" || uri.scheme == "http") { "Use an HTTP or HTTPS server URL" }
         require(uri.host != null && uri.userInfo == null && uri.query == null && uri.fragment == null) { "Invalid server URL" }
+        require(uri.scheme != "http" || isPrivateIpv4(uri.host)) { "HTTP requires a private IPv4 address; use HTTPS for other servers" }
     }
     private fun <T> request(path: String, body: JSONObject? = null, read: (java.io.InputStream) -> T): T {
         val c = URL(base + "/api/" + path).openConnection() as HttpURLConnection
@@ -102,7 +111,7 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
                 OutlinedTextField(url, { url = it }, label = { Text("Server URL") }, placeholder = { Text("http://192.168.1.10:5000") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(user, { user = it }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(password, { password = it }, label = { Text("Password (not saved)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
-                Text("Use HTTPS when possible. HTTP sends credentials unencrypted.")
+                Text("HTTP is allowed for private IPv4 servers only. Credentials travel unencrypted; use a trusted network or HTTPS.")
                 Button(enabled = !busy, onClick = { run {
                     val connected = withContext(Dispatchers.IO) { KavitaClient(url).also { it.login(user, password) } }
                     val result = withContext(Dispatchers.IO) { connected.libraries().rows("Library") }
