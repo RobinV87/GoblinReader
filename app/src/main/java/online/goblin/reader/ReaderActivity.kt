@@ -52,6 +52,57 @@ class ReaderActivity : FragmentActivity() {
     private lateinit var status: TextView
     private lateinit var root: LinearLayout
     private lateinit var controls: LinearLayout
+    private lateinit var footer: TextView
+    private var currentLocation: Locator? = null
+    private var immersive = false
+    private val marks by lazy { ReaderMarks(prefs, id) }
+    private fun toggleImmersive() {
+        immersive = !immersive
+        controls.visibility = if (immersive) View.GONE else View.VISIBLE
+        status.visibility = if (immersive) View.GONE else View.VISIBLE
+        footer.contentDescription = if (immersive) "Show reading controls" else "Hide reading controls"
+        val controller = WindowInsetsControllerCompat(window, root)
+        if (immersive) {
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else controller.show(WindowInsetsCompat.Type.systemBars())
+    }
+    private fun saveMark() {
+        val location = currentLocation ?: return
+        val input = android.widget.EditText(this).apply { hint = "Optional note"; maxLines = 4 }
+        AlertDialog.Builder(this).setTitle("Bookmark this location").setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                runCatching { marks.add(location.toJSON(), input.text.toString()) }
+                    .onSuccess { android.widget.Toast.makeText(this, "Bookmark saved", android.widget.Toast.LENGTH_SHORT).show() }
+                    .onFailure { android.widget.Toast.makeText(this, it.message ?: "Cannot save bookmark", android.widget.Toast.LENGTH_LONG).show() }
+            }.setNegativeButton("Cancel", null).show()
+    }
+    private fun showMarks() {
+        val rows = marks.list()
+        if (rows.isEmpty()) {
+            AlertDialog.Builder(this).setMessage("No bookmarks yet. Hold the footer to save your place.").setPositiveButton("Close", null).show()
+            return
+        }
+        AlertDialog.Builder(this).setTitle("Bookmarks & notes")
+            .setItems(rows.map { row ->
+                val location = row.getJSONObject("locator")
+                val progress = location.optJSONObject("locations")?.optDouble("totalProgression")
+                val label = if (progress != null && progress.isFinite()) "${(progress * 100).toInt()}%" else location.optString("title", "Saved location")
+                label + " · " + row.optString("note").ifBlank { "Bookmark" }
+            }.toTypedArray()) { _, index ->
+                val row = rows[index]
+                AlertDialog.Builder(this).setTitle("Saved location").setMessage(row.optString("note").ifBlank { "Bookmark" })
+                    .setPositiveButton("Go to") { _, _ -> Locator.fromJSON(row.getJSONObject("locator"))?.let { navigator?.go(it) } }
+                    .setNeutralButton("Edit note") { _, _ ->
+                        val input = android.widget.EditText(this).apply { setText(row.optString("note")); maxLines = 4 }
+                        AlertDialog.Builder(this).setTitle("Edit note").setView(input)
+                            .setPositiveButton("Save") { _, _ -> marks.update(row.getString("id"), input.text.toString()) }
+                            .setNegativeButton("Cancel", null).show()
+                    }.setNegativeButton("Delete") { _, _ ->
+                        AlertDialog.Builder(this).setMessage("Delete this bookmark?").setPositiveButton("Delete") { _, _ -> marks.remove(row.getString("id")) }.setNegativeButton("Cancel", null).show()
+                    }.show()
+            }.setNegativeButton("Close", null).show()
+    }
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     private fun applyChrome() {
         val theme = prefs.getInt("theme", 0).coerceIn(0, 2)
@@ -59,6 +110,7 @@ class ReaderActivity : FragmentActivity() {
         val fg = Color.parseColor(listOf("#252525", "#E8E8E8", "#403322")[theme])
         root.setBackgroundColor(bg)
         status.setTextColor(fg)
+        footer.setTextColor(fg)
         for (i in 0 until controls.childCount) (controls.getChildAt(i) as? Button)?.apply {
             setTextColor(fg)
             background = GradientDrawable().apply { setColor(Color.TRANSPARENT); cornerRadius = dp(12).toFloat() }
@@ -81,11 +133,24 @@ class ReaderActivity : FragmentActivity() {
         button("Library") { finish() }
         button("Contents") { showContents() }
         button("Settings") { showSettings() }
+        button("Marks") { showMarks() }
         root.addView(controls)
         status = TextView(this).apply { text = "Opening book…"; textSize = 13f; setPadding(dp(16), dp(4), dp(16), dp(8)); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
         root.addView(status)
         container = FrameLayout(this).apply { id = View.generateViewId() }
         root.addView(container, LinearLayout.LayoutParams(-1, 0, 1f))
+        footer = TextView(this).apply {
+            text = "Reading · Tap for focus mode"
+            textSize = 12f
+            gravity = android.view.Gravity.CENTER
+            setPadding(dp(8), dp(10), dp(8), dp(10))
+            setOnClickListener { toggleImmersive() }
+            setOnLongClickListener { saveMark(); true }
+        }
+        root.addView(footer)
+        status.setOnClickListener { saveMark() }
+        status.contentDescription = "Book title. Tap to add bookmark"
+
         setContentView(root)
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
@@ -113,6 +178,9 @@ class ReaderActivity : FragmentActivity() {
                 nav.addInputListener(DirectionalNavigationAdapter(nav))
                 status.text = book.metadata.title ?: "Reading"
                 nav.currentLocator.collect { locator ->
+                    currentLocation = locator
+                    val fraction = locator.toJSON().optJSONObject("locations")?.optDouble("totalProgression")
+                    footer.text = if (fraction != null && fraction.isFinite()) String.format(java.util.Locale.getDefault(), "%.1f%% · Focus · Hold to bookmark", fraction * 100) else "Focus · Hold to bookmark"
                     prefs.edit().putString("locator:$id", locator.toJSON().toString()).apply()
                     sessions?.locator(runCatching { locator.toJSON().getJSONObject("locations").getDouble("totalProgression") }.getOrNull())
                 }

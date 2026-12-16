@@ -164,8 +164,16 @@ class MainActivity : ComponentActivity() {
                                     val values = manifest.getJSONObject("preferences")
                                     val editor = prefs.edit()
                                     for (key in values.keys()) {
-                                        if (prefs.contains(key)) continue
                                         val value = values.get(key)
+                                        if (key.matches(Regex("marks:[a-f0-9]{64}")) && value is String) {
+                                            val incoming = ReaderMarks.validated(value)
+                                            val existing = ReaderMarks.validated(prefs.getString(key, "[]") ?: "[]")
+                                            val merged = org.json.JSONArray((existing + incoming).distinctBy { it.getString("id") }.take(500)).toString()
+                                            check(merged.toByteArray(Charsets.UTF_8).size <= 512 * 1024) { "Bookmark storage limit reached" }
+                                            editor.putString(key, merged)
+                                            continue
+                                        }
+                                        if (prefs.contains(key)) continue
                                         when {
                                             key.matches(Regex("locator:[a-f0-9]{64}")) && value is String -> { JSONObject(value); editor.putString(key, value) }
                                             key == "last" && value is String && value.matches(Regex("[a-f0-9]{64}")) -> editor.putString(key, value)
