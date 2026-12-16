@@ -185,6 +185,17 @@ class ReaderActivity : FragmentActivity() {
         AlertDialog.Builder(this).setTitle("Reading settings").setView(layout).setPositiveButton("Done", null).show()
     }
 
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        sessions?.interaction()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) sessions?.resume()
+        else if (!hasFocus) sessions?.pause()
+    }
+
     override fun onResume() { super.onResume(); sessions?.resume() }
     override fun onPause() { sessions?.pause(); super.onPause() }
 
