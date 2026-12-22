@@ -26,6 +26,7 @@ import org.json.JSONObject
 import org.readium.r2.navigator.epub.EpubNavigatorFactory
 import org.readium.r2.navigator.epub.EpubNavigatorFragment
 import org.readium.r2.navigator.epub.EpubPreferences
+import org.readium.r2.navigator.preferences.Color as ReadiumColor
 import org.readium.r2.navigator.preferences.ColumnCount
 import org.readium.r2.navigator.preferences.FontFamily
 import org.readium.r2.navigator.preferences.Spread
@@ -107,19 +108,18 @@ class ReaderActivity : FragmentActivity() {
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     private fun applyChrome() {
-        val paper = prefs.getInt("theme", 0).coerceIn(0, 6)
-        val theme = listOf(0,1,2,0,2,1,2)[paper]
-        root.foreground = android.graphics.drawable.ColorDrawable(Color.parseColor(listOf("#00000000","#00000000","#00000000","#20A0A095","#18B99B65","#126E7869","#10C3A06B")[paper]))
+        val theme = ReaderThemes[prefs.getInt("theme", 0)]
+        root.foreground = android.graphics.drawable.ColorDrawable(theme.overlayColor)
         window.attributes = window.attributes.apply { screenBrightness = prefs.getInt("paperBrightness", -1).let { if (it < 0) -1f else it / 100f } }
-        val bg = Color.parseColor(listOf("#FAFAF8", "#171717", "#F4ECD8")[theme])
-        val fg = Color.parseColor(listOf("#252525", "#E8E8E8", "#403322")[theme])
+        val bg = theme.chromeBackgroundColor
+        val fg = theme.chromeForegroundColor
         root.setBackgroundColor(bg)
         status.setTextColor(fg)
         for (i in 0 until controls.childCount) (controls.getChildAt(i) as? Button)?.apply {
             setTextColor(fg)
             background = GradientDrawable().apply { setColor(Color.TRANSPARENT); cornerRadius = dp(12).toFloat() }
         }
-        WindowInsetsControllerCompat(window, root).apply { isAppearanceLightStatusBars = theme != 1; isAppearanceLightNavigationBars = theme != 1 }
+        WindowInsetsControllerCompat(window, root).apply { isAppearanceLightStatusBars = !theme.darkChrome; isAppearanceLightNavigationBars = !theme.darkChrome }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -186,6 +186,7 @@ class ReaderActivity : FragmentActivity() {
     private fun preferences(): EpubPreferences {
         val twoPages = prefs.getBoolean("two_pages", false) && resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val families = listOf(FontFamily.SERIF, FontFamily.SANS_SERIF, FontFamily.OPEN_DYSLEXIC)
+        val theme = ReaderThemes[prefs.getInt("theme", 0)]
         return EpubPreferences(
             scroll = false,
             publisherStyles = false,
@@ -195,7 +196,13 @@ class ReaderActivity : FragmentActivity() {
             fontSize = prefs.getInt("zoom", 100) / 100.0,
             lineHeight = prefs.getInt("spacing", 150) / 100.0,
             pageMargins = prefs.getInt("margin", 20) / 20.0,
-            theme = listOf(Theme.LIGHT, Theme.DARK, Theme.SEPIA, Theme.LIGHT, Theme.SEPIA, Theme.DARK, Theme.SEPIA)[prefs.getInt("theme", 0).coerceIn(0, 6)]
+            backgroundColor = theme.pageColor?.let(::ReadiumColor),
+            textColor = theme.textColor?.let(::ReadiumColor),
+            theme = when (theme.kind) {
+                ReaderThemeKind.LIGHT -> Theme.LIGHT
+                ReaderThemeKind.DARK -> Theme.DARK
+                ReaderThemeKind.SEPIA -> Theme.SEPIA
+            }
         )
     }
 
@@ -232,7 +239,7 @@ class ReaderActivity : FragmentActivity() {
                 })
             })
         }
-        choice("Theme", "theme", listOf("Light", "Dark", "Sepia", "E Ink Carta", "Warm Paper", "E Ink Night", "Classic Paperback"))
+        choice("Theme", "theme", ReaderThemes.labels)
         slider("Screen brightness %", "paperBrightness", 50, 1, 100)
         layout.addView(Button(this).apply { text = "Use system brightness"; setOnClickListener { prefs.edit().remove("paperBrightness").apply(); applyChrome() } })
         choice("Font", "font", listOf("Serif", "Sans serif", "OpenDyslexic"))
