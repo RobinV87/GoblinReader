@@ -30,6 +30,7 @@ import org.readium.r2.navigator.preferences.Color as ReadiumColor
 import org.readium.r2.navigator.preferences.ColumnCount
 import org.readium.r2.navigator.preferences.FontFamily
 import org.readium.r2.navigator.preferences.Spread
+import org.readium.r2.navigator.preferences.Theme
 import org.readium.r2.navigator.util.DirectionalNavigationAdapter
 import org.readium.r2.shared.ExperimentalReadiumApi
 import org.readium.r2.shared.publication.Link
@@ -197,7 +198,11 @@ class ReaderActivity : FragmentActivity() {
             pageMargins = prefs.getInt("margin", 20) / 20.0,
             backgroundColor = theme.pageColor?.let(::ReadiumColor),
             textColor = theme.textColor?.let(::ReadiumColor),
-            theme = theme.readiumTheme
+            theme = when (theme.kind) {
+                ReaderThemeKind.LIGHT -> Theme.LIGHT
+                ReaderThemeKind.DARK -> Theme.DARK
+                ReaderThemeKind.SEPIA -> Theme.SEPIA
+            }
         )
     }
 

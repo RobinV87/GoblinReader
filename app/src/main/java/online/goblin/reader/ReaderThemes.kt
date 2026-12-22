@@ -1,7 +1,5 @@
 package online.goblin.reader
 
-import org.readium.r2.navigator.preferences.Theme
-
 /**
  * Reader appearance options in persisted-preference order.
  *
@@ -9,9 +7,11 @@ import org.readium.r2.navigator.preferences.Theme
  * reordered: existing installs and backups store the selected index.
  * Paper Mode themes are appended so those saved choices keep their meaning.
  */
+internal enum class ReaderThemeKind { LIGHT, DARK, SEPIA }
+
 internal data class ReaderThemeOption(
     val label: String,
-    val readiumTheme: Theme,
+    val kind: ReaderThemeKind,
     val chromeBackgroundColor: Int,
     val chromeForegroundColor: Int,
     val overlayColor: Int,
@@ -24,14 +24,14 @@ internal object ReaderThemes {
     val options: List<ReaderThemeOption> = listOf(
         ReaderThemeOption(
             label = "Light",
-            readiumTheme = Theme.LIGHT,
+            kind = ReaderThemeKind.LIGHT,
             chromeBackgroundColor = 0xFFFAFAF8.toInt(),
             chromeForegroundColor = 0xFF252525.toInt(),
             overlayColor = 0x00000000,
         ),
         ReaderThemeOption(
             label = "Dark",
-            readiumTheme = Theme.DARK,
+            kind = ReaderThemeKind.DARK,
             chromeBackgroundColor = 0xFF171717.toInt(),
             chromeForegroundColor = 0xFFE8E8E8.toInt(),
             overlayColor = 0x00000000,
@@ -39,28 +39,28 @@ internal object ReaderThemes {
         ),
         ReaderThemeOption(
             label = "Sepia",
-            readiumTheme = Theme.SEPIA,
+            kind = ReaderThemeKind.SEPIA,
             chromeBackgroundColor = 0xFFF4ECD8.toInt(),
             chromeForegroundColor = 0xFF403322.toInt(),
             overlayColor = 0x00000000,
         ),
         ReaderThemeOption(
             label = "E Ink Carta",
-            readiumTheme = Theme.LIGHT,
+            kind = ReaderThemeKind.LIGHT,
             chromeBackgroundColor = 0xFFFAFAF8.toInt(),
             chromeForegroundColor = 0xFF252525.toInt(),
             overlayColor = 0x20A0A095,
         ),
         ReaderThemeOption(
             label = "Warm Paper",
-            readiumTheme = Theme.SEPIA,
+            kind = ReaderThemeKind.SEPIA,
             chromeBackgroundColor = 0xFFF4ECD8.toInt(),
             chromeForegroundColor = 0xFF403322.toInt(),
             overlayColor = 0x18B99B65,
         ),
         ReaderThemeOption(
             label = "E Ink Night",
-            readiumTheme = Theme.DARK,
+            kind = ReaderThemeKind.DARK,
             chromeBackgroundColor = 0xFF171717.toInt(),
             chromeForegroundColor = 0xFFE8E8E8.toInt(),
             overlayColor = 0x126E7869,
@@ -68,14 +68,14 @@ internal object ReaderThemes {
         ),
         ReaderThemeOption(
             label = "Classic Paperback",
-            readiumTheme = Theme.SEPIA,
+            kind = ReaderThemeKind.SEPIA,
             chromeBackgroundColor = 0xFFF4ECD8.toInt(),
             chromeForegroundColor = 0xFF403322.toInt(),
             overlayColor = 0x10C3A06B,
         ),
         ReaderThemeOption(
             label = "Paper",
-            readiumTheme = Theme.LIGHT,
+            kind = ReaderThemeKind.LIGHT,
             chromeBackgroundColor = 0xFFF3EEE3.toInt(),
             chromeForegroundColor = 0xFF24221E.toInt(),
             overlayColor = 0x00000000,
@@ -84,7 +84,7 @@ internal object ReaderThemes {
         ),
         ReaderThemeOption(
             label = "Old Paper",
-            readiumTheme = Theme.SEPIA,
+            kind = ReaderThemeKind.SEPIA,
             chromeBackgroundColor = 0xFFEAD9B8.toInt(),
             chromeForegroundColor = 0xFF332719.toInt(),
             overlayColor = 0x00000000,
@@ -93,7 +93,7 @@ internal object ReaderThemes {
         ),
         ReaderThemeOption(
             label = "Night Ink",
-            readiumTheme = Theme.DARK,
+            kind = ReaderThemeKind.DARK,
             chromeBackgroundColor = 0xFF191817.toInt(),
             chromeForegroundColor = 0xFFD8D0C2.toInt(),
             overlayColor = 0x00000000,
