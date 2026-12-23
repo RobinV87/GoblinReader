@@ -104,14 +104,16 @@ class MainActivity : ComponentActivity() {
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) {
+                                val manifestBytes = JSONObject().apply {
+                                    put("version", 1)
+                                    put("preferences", JSONObject(prefs.all))
+                                    put("readingSessions", SessionBackup.export(this@MainActivity))
+                                }.toString().toByteArray(Charsets.UTF_8)
+                                check(manifestBytes.size <= 16 * 1024 * 1024) { "Backup metadata exceeds the supported size; no backup was written" }
                                 val output = contentResolver.openOutputStream(uri, "wt") ?: error("Cannot open backup")
                                 java.util.zip.ZipOutputStream(output).use { zip ->
                                     zip.putNextEntry(java.util.zip.ZipEntry("reader.json"))
-                                    zip.write(JSONObject().apply {
-                                        put("version", 1)
-                                        put("preferences", JSONObject(prefs.all))
-                                        put("readingSessions", SessionBackup.export(this@MainActivity))
-                                    }.toString().toByteArray(Charsets.UTF_8))
+                                    zip.write(manifestBytes)
                                     zip.closeEntry()
                                     directory.listFiles().orEmpty().filter { it.name.matches(Regex("[a-f0-9]{64}\\.(epub|cbz)")) }.forEach { file ->
                                         zip.putNextEntry(java.util.zip.ZipEntry("books/" + file.name))
@@ -166,8 +168,14 @@ class MainActivity : ComponentActivity() {
                                     val values = manifest.getJSONObject("preferences")
                                     val editor = prefs.edit()
                                     for (key in values.keys()) {
-                                        if (prefs.contains(key)) continue
                                         val value = values.get(key)
+                                        if (ReaderMarks.isKey(key)) {
+                                            require(value is String) { "Invalid notes in backup" }
+                                            val merged = ReaderMarks.mergedBackup(prefs.getString(key, "[]") ?: "[]", value)
+                                            editor.putString(key, merged)
+                                            continue
+                                        }
+                                        if (prefs.contains(key)) continue
                                         when {
                                             key.matches(Regex("locator:[a-f0-9]{64}")) && value is String -> { JSONObject(value); editor.putString(key, value) }
                                             key.matches(Regex("comicTitle:[a-f0-9]{64}")) && value is String -> editor.putString(key, value)

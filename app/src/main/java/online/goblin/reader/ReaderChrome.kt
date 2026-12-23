@@ -27,6 +27,7 @@ internal enum class ReaderTool(val label: String, val accessibilityLabel: String
     CONTENTS("Contents", "Table of contents"),
     SEARCH("Search", "Search in book"),
     CODEX("Codex", "Living Codex"),
+    NOTES("Notes", "Bookmarks and notes"),
     SETTINGS("Settings", "Reading settings"),
 }
 
@@ -84,6 +85,10 @@ internal class ReaderToolIcon(
                     15f, 18f, 21f, 18f, 21f, 3f, 15f, 3f, 12f, 5f, 12f, 21f)
                 line(6f, 8f, 9f, 8f); line(6f, 12f, 9f, 12f)
                 line(15f, 8f, 18f, 8f); line(15f, 12f, 18f, 12f)
+            }
+            ReaderTool.NOTES -> {
+                line(6f, 3f, 18f, 3f, 18f, 21f, 12f, 16f, 6f, 21f, 6f, 3f)
+                line(9f, 8f, 15f, 8f); line(9f, 11f, 15f, 11f)
             }
             ReaderTool.SETTINGS -> {
                 line(3f, 6f, 21f, 6f); line(3f, 12f, 21f, 12f); line(3f, 18f, 21f, 18f)
