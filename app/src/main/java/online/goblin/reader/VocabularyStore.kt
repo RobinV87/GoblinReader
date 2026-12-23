@@ -52,8 +52,8 @@ internal object VocabularyRules {
         if (existing == null) return (rows + incoming) to incoming
         val updated = existing.copy(
             target = existing.target.ifBlank { incoming.target },
-            definition = (listOf(existing.definition, incoming.definition).filter { it.isNotBlank() }.distinct()
-                .joinToString("\n\n")).take(MAX_TEXT),
+            definition = (existing.definition.split("\n\n") + incoming.definition.split("\n\n"))
+                .filter { it.isNotBlank() }.distinct().joinToString("\n\n"),
             translation = existing.translation.ifBlank { incoming.translation },
             modified = maxOf(incoming.modified, existing.modified + 1))
         return rows.map { if (it.id == existing.id) updated else it } to updated
