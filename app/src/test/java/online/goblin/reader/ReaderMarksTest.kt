@@ -106,4 +106,36 @@ class ReaderMarksTest {
         assertTrue(HighlightPalette.choices.all { it.light != it.dark })
     }
 
+
+    @Test fun removingHighlightPreservesAttachedNoteAndDoesNotRestoreColorFromBackup() {
+        val original = note("Keep this thought").copy(kind = MarkRules.HIGHLIGHT, color = "purple")
+        val removed = MarkRules.unhighlight(original, 10L)
+        assertEquals(MarkRules.NOTE, removed.kind)
+        assertEquals(original.id, removed.id)
+        assertEquals(original.note, removed.note)
+        assertEquals(original.locator, removed.locator)
+        assertFalse(removed.deleted)
+        assertEquals(listOf(removed), MarkRules.merge(listOf(removed), listOf(original)))
+        assertEquals(listOf(removed), MarkRules.merge(listOf(original), listOf(removed)))
+        val empty = original.copy(title = "", note = "")
+        val tombstone = MarkRules.unhighlight(empty, 10L)
+        assertTrue(tombstone.deleted)
+        assertTrue(MarkRules.merge(listOf(tombstone), listOf(empty)).single().deleted)
+    }
+
+    @Test fun unhighlightMatchesSelectedSubphraseButNotSameWordsElsewhere() {
+        fun range(href: String, before: String, quote: String, after: String): JSONObject =
+            JSONObject().put("href", href).put("type", "application/xhtml+xml").put("text",
+                JSONObject().put("before", before).put("highlight", quote).put("after", after))
+        val exact = range("chapter.xhtml", "Carl looked at ", "the moon", " and sighed.")
+        val other = range("chapter.xhtml", "She pointed at ", "the moon", " and laughed.")
+        val saved = note().copy(kind = MarkRules.HIGHLIGHT, locator = exact.toString())
+        val repeated = saved.copy(id = "550e8400-e29b-41d4-a716-446655440001", locator = other.toString())
+        assertEquals(listOf(saved), MarkRules.matchingHighlights(listOf(saved, repeated), exact))
+        assertEquals(listOf(saved), MarkRules.matchingHighlights(listOf(saved, repeated),
+            range("chapter.xhtml", "Carl looked at the ", "moon", " and sighed.")))
+        assertTrue(MarkRules.matchingHighlights(listOf(saved), range("other.xhtml", "Carl looked at ", "the moon", " and sighed.")).isEmpty())
+        assertTrue(MarkRules.matchingHighlights(listOf(saved), other).isEmpty())
+    }
+
 }
