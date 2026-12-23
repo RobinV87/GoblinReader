@@ -32,6 +32,9 @@ import androidx.fragment.app.commitNow
 import androidx.lifecycle.lifecycleScope
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -79,6 +82,13 @@ class ReaderActivity : FragmentActivity() {
     private var indexedLocators: Map<Int, Locator> = emptyMap()
     private var premiseSources: List<PremiseSource> = emptyList()
     private var resourceDescriptors: List<ResourceDescriptor> = emptyList()
+    private val brainStore by lazy { BookBrainStore(this) }
+    private var brainData: BookBrainData? = null
+    private var brainDeferred: Deferred<BookBrainData>? = null
+    private var brainJob: Job? = null
+    private var brainStatusText: String = "Book Brain not indexed yet"
+    private val brainSummaryProvider: BookBrainSummaryProvider =
+        DeterministicBookBrainSummaryProvider
     private var focused = false
     private var centerTap = false
     private var downX = 0f
@@ -170,6 +180,7 @@ class ReaderActivity : FragmentActivity() {
         button("Library") { finish() }
         button("Contents") { showContents() }
         button("Search") { showSearch() }
+        button("Brain") { showBookBrain() }
         button("Settings") { showSettings() }
         root.addView(controls)
         returnBar = LinearLayout(this).apply {
@@ -243,6 +254,20 @@ class ReaderActivity : FragmentActivity() {
                 navigator = nav
                 nav.addInputListener(DirectionalNavigationAdapter(nav))
                 status.text = book.metadata.title ?: "Reading"
+                brainJob = lifecycleScope.launch {
+                    runCatching { ensureBrainIndex() }
+                        .onSuccess {
+                            brainStatusText = "Book Brain ready · ${it.entities.size} entities"
+                            if (status.text == (book.metadata.title ?: "Reading")) {
+                                status.text = "${book.metadata.title ?: "Reading"} · Book Brain ready"
+                            }
+                        }
+                        .onFailure { error ->
+                            if (error !is CancellationException) {
+                                brainStatusText = "Book Brain indexing failed: ${error.message ?: "unknown error"}"
+                            }
+                        }
+                }
                 nav.currentLocator.collect { locator ->
                     currentLocator = locator
                     prefs.edit().putString("locator:$id", locator.toJSON().toString()).apply()
@@ -328,7 +353,104 @@ class ReaderActivity : FragmentActivity() {
         }
 
     private suspend fun ensureIndex(): List<IndexedTextElement> {
-        indexedElements?.let { return it }
+        ensureBrainIndex()
+        return indexedElements ?: error("Book Brain index unavailable")
+    }
+
+    private suspend fun ensureBrainIndex(forceRebuild: Boolean = false): BookBrainData {
+        brainData?.takeIf { !forceRebuild }?.let { return it }
+        if (!forceRebuild) {
+            brainDeferred?.let { return it.await() }
+        }
+        val deferred = lifecycleScope.async(Dispatchers.Default) {
+            val bookFile = File(filesDir, "books/$id.epub")
+            val fileHash = withContext(Dispatchers.IO) { brainStore.fileHash(bookFile) }
+            if (!forceRebuild) {
+                val stored = withContext(Dispatchers.IO) { brainStore.load(id, fileHash) }
+                if (stored != null) {
+                    indexedElements = stored.elements
+                    indexedLocators = stored.locators.mapValues { (_, json) ->
+                        Locator.fromJSON(JSONObject(json))
+                    }
+                    premiseSources = stored.premiseSources
+                    resourceDescriptors = stored.descriptors
+                    val storedData = stored.data
+                    if (storedData != null) {
+                        brainData = storedData
+                        brainStatusText = "Book Brain ready · ${storedData.entities.size} entities"
+                        return@async storedData
+                    }
+                    brainStatusText = "Book Brain resuming from extracted text…"
+                    val resumed = BookBrain.build(
+                        bookKey = id,
+                        fileHash = fileHash,
+                        elements = stored.elements,
+                        descriptors = stored.descriptors,
+                        premiseSources = stored.premiseSources,
+                    ) { progress, label ->
+                        brainStatusText = "Book Brain $label · $progress%"
+                        brainStore.setStatus(id, fileHash, "building", progress)
+                    }
+                    withContext(Dispatchers.IO) { brainStore.saveBrain(resumed) }
+                    brainData = resumed
+                    indexedElements = resumed.elements
+                    premiseSources = resumed.premiseSources
+                    brainStatusText = "Book Brain ready · ${resumed.entities.size} entities"
+                    return@async resumed
+                }
+            }
+            brainStatusText = "Book Brain extracting book text…"
+            brainStore.setStatus(id, fileHash, "extracting", 5)
+            val extracted = extractIndex()
+            val structured = BookBrain.structureElements(extracted.first, extracted.third.second)
+            val genuinePremise = extracted.third.first.filter {
+                it.type != PremiseSourceType.METADATA_TITLE_AUTHOR
+            }
+            withContext(Dispatchers.IO) {
+                brainStore.saveExtracted(
+                    bookKey = id,
+                    fileHash = fileHash,
+                    elements = structured,
+                    locatorJson = extracted.second.mapValues { it.value.toJSON().toString() },
+                    descriptors = extracted.third.second,
+                    premiseSources = genuinePremise,
+                )
+            }
+            brainStatusText = "Book Brain reading characters, places and facts…"
+            val built = BookBrain.build(
+                bookKey = id,
+                fileHash = fileHash,
+                elements = structured,
+                descriptors = extracted.third.second,
+                premiseSources = genuinePremise,
+            ) { progress, label ->
+                brainStatusText = "Book Brain $label · $progress%"
+                brainStore.setStatus(id, fileHash, "building", progress)
+            }
+            withContext(Dispatchers.IO) { brainStore.saveBrain(built) }
+            brainData = built
+            indexedElements = built.elements
+            indexedLocators = extracted.second
+            premiseSources = built.premiseSources
+            resourceDescriptors = built.descriptors
+            brainStatusText = "Book Brain ready · ${built.entities.size} entities"
+            built
+        }
+        brainDeferred = deferred
+        return try {
+            deferred.await()
+        } catch (e: CancellationException) {
+            brainStatusText = "Book Brain indexing cancelled; it will resume from extracted text"
+            throw e
+        } catch (e: Exception) {
+            brainDeferred = null
+            brainStatusText = "Book Brain indexing failed: ${e.message ?: "unknown error"}"
+            throw e
+        }
+    }
+
+    private suspend fun extractIndex():
+        Triple<List<IndexedTextElement>, Map<Int, Locator>, Pair<List<PremiseSource>, List<ResourceDescriptor>>> {
         val book = publication ?: error("Book is still opening")
         val built = withContext(Dispatchers.Default) {
             val content = book.content() ?: error("This EPUB does not expose searchable text")
@@ -388,9 +510,12 @@ class ReaderActivity : FragmentActivity() {
                     is Content.VideoElement -> "video accessibility text"
                     else -> "text"
                 }
-                if (element is Content.TextElement &&
-                    element.role is Content.TextElement.Role.Heading && text.length <= 160
-                ) {
+                val headingKind = if (role == "heading") {
+                    BookBrain.headingKind(text, role)
+                } else {
+                    HeadingKind.OTHER
+                }
+                if (headingKind == HeadingKind.STRUCTURAL && text.length <= 160) {
                     currentHeading = text
                     headingResourceIndex = resourceIndex
                 }
@@ -420,6 +545,8 @@ class ReaderActivity : FragmentActivity() {
                     role = role,
                     resourceTitle = descriptor?.title.orEmpty(),
                     rels = descriptor?.rels.orEmpty(),
+                    sectionTitle = chapter,
+                    headingKind = headingKind.name,
                 )
                 locators[ordinal] = element.locator.copy(title = chapter)
             }
@@ -455,17 +582,6 @@ class ReaderActivity : FragmentActivity() {
                     series.name + position
                 }.filter { it.isNotBlank() }.joinToString(", ").takeIf { it.isNotBlank() },
             )
-            val authors = metadata.authors.map { it.name }
-                .filter { it.isNotBlank() }
-                .joinToString(", ")
-            addMetadata(
-                PremiseSourceType.METADATA_TITLE_AUTHOR,
-                "Title / author metadata",
-                listOfNotNull(
-                    metadata.title,
-                    authors.takeIf { it.isNotBlank() }?.let { "by $it" },
-                ).joinToString(" ").takeIf { it.isNotBlank() },
-            )
             elements.filter { it.resourceIndex in premiseResourceIndexes }.forEach { element ->
                 val descriptor = descriptors.getOrNull(element.resourceIndex)
                 val type = descriptor?.let { ReaderSearch.premiseSourceTypeFor(it) }
@@ -481,11 +597,7 @@ class ReaderActivity : FragmentActivity() {
             }
             Triple(elements, locators, sources to descriptors)
         }
-        indexedElements = built.first
-        indexedLocators = built.second
-        premiseSources = built.third.first
-        resourceDescriptors = built.third.second
-        return built.first
+        return built
     }
 
     private fun cleanMetadataText(text: String?): String = text.orEmpty()
@@ -580,6 +692,53 @@ class ReaderActivity : FragmentActivity() {
                 ),
             ),
         )
+    }
+
+    private fun jumpToEvidence(evidence: BrainEvidence) {
+        val ordinal = evidence.elementOrdinal ?: return
+        val base = indexedLocators[ordinal] ?: return
+        val element = indexedElements?.firstOrNull { it.ordinal == ordinal }
+        if (returnLocator == null) {
+            returnLocator = currentLocator
+            if (!focused) returnBar.visibility = View.VISIBLE
+        }
+        navigator?.go(
+            base.copy(
+                title = evidence.chapter,
+                text = Locator.Text(
+                    before = element?.text?.substring(
+                        maxOf(0, evidence.start - 80),
+                        evidence.start.coerceIn(0, element.text.length),
+                    ).orEmpty(),
+                    highlight = element?.text?.substring(
+                        evidence.start.coerceIn(0, element.text.length),
+                        evidence.end.coerceIn(0, element.text.length),
+                    ).orEmpty().ifBlank { evidence.text.take(120) },
+                    after = element?.text?.substring(
+                        evidence.end.coerceIn(0, element.text.length),
+                        minOf(element.text.length, evidence.end + 80),
+                    ).orEmpty(),
+                ),
+            ),
+        )
+    }
+
+    private fun evidenceButton(
+        label: String,
+        evidence: BrainEvidence,
+        dismiss: () -> Unit,
+    ): Button = Button(this).apply {
+        text = "$label\n${evidence.chapter}\n${evidence.text}"
+        isAllCaps = false
+        gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+        minHeight = dp(56)
+        isEnabled = evidence.elementOrdinal != null &&
+            indexedLocators.containsKey(evidence.elementOrdinal)
+        setOnClickListener {
+            dismiss()
+            jumpToEvidence(evidence)
+        }
     }
 
     private fun goBackToReadingPosition() {
@@ -791,6 +950,8 @@ class ReaderActivity : FragmentActivity() {
         if (prefill.isNotBlank()) runSearch()
     }
 
+    private fun showBookBrain() {}
+    private fun renderBrainCard(layout: LinearLayout, dialog: AlertDialog, card: BrainCard, anchorLocator: Locator?, cutoff: ReadingCutoff?, wholeBook: Boolean) {}
     private fun showContext(
         query: String,
         anchorLocator: Locator? = currentLocator,
@@ -818,6 +979,17 @@ class ReaderActivity : FragmentActivity() {
             try {
                 val elements = ensureIndex()
                 val cutoff = preservedCutoff ?: currentCutoff(elements, anchorLocator, selectedText)
+                val brain = brainData
+                if (brain != null) {
+                    val overrides = withContext(Dispatchers.IO) { brainStore.overrides(id) }
+                    val brainCard = withContext(Dispatchers.Default) {
+                        BookBrain.card(brain, query, cutoff, wholeBook, overrides)
+                    }
+                    if (brainCard.entity != null) {
+                        renderBrainCard(layout, dialog, brainCard, anchorLocator, cutoff, wholeBook)
+                        return@launch
+                    }
+                }
                 val summary = withContext(Dispatchers.Default) {
                     ReaderSearch.context(
                         elements = elements,
@@ -1148,6 +1320,8 @@ class ReaderActivity : FragmentActivity() {
     override fun onPause() { sessions?.pause(); super.onPause() }
 
     override fun onDestroy() {
+        brainJob?.cancel()
+        brainDeferred?.cancel()
         navigator?.let { supportFragmentManager.commitNow(allowStateLoss = true) { remove(it) } }
         publication?.close()
         super.onDestroy()
