@@ -424,7 +424,16 @@ class ReaderActivity : FragmentActivity() {
                 check(!book.isRestricted) { "This EPUB is protected and cannot be opened" }
                 val saved = prefs.getString("locator:$id", null)?.let { runCatching { Locator.fromJSON(JSONObject(it)) }.getOrNull() }
                 val legacyChapter = prefs.getInt(id, 0).coerceIn(0, book.readingOrder.lastIndex.coerceAtLeast(0))
-                val initial = saved ?: book.readingOrder.getOrNull(legacyChapter)?.let { book.locatorFromLink(it) }
+                val resume = saved ?: book.readingOrder.getOrNull(legacyChapter)?.let { book.locatorFromLink(it) }
+                val requested = if (savedInstanceState == null) intent.getStringExtra("vocabulary_locator")
+                    ?.takeIf { it.length <= 64000 }?.let { raw -> runCatching { Locator.fromJSON(JSONObject(raw)) }.getOrNull() }
+                    ?.takeIf { loc -> book.readingOrder.any { it.url().toString().substringBefore('#') == loc.href.toString().substringBefore('#') } }
+                    else null
+                val initial = requested ?: resume
+                if (requested != null && resume != null && requested != resume) {
+                    returnLocator = resume
+                    if (!focused) returnBar.visibility = View.VISIBLE
+                }
                 currentLocator = initial
                 updateReaderProgress(initial)
                 supportFragmentManager.fragmentFactory = EpubNavigatorFactory(book).createFragmentFactory(
@@ -557,8 +566,8 @@ class ReaderActivity : FragmentActivity() {
                             } else showHighlightPicker(range!!, selectedText)
                         }
                         MENU_NOTE -> showMarkEditor(MarkRules.NOTE, anchor, selectedText)
-                        MENU_DICTIONARY -> showLexicon(selectedText)
-                        MENU_TRANSLATE -> showTranslation(selectedText)
+                        MENU_DICTIONARY -> showLexicon(selectedText, anchor)
+                        MENU_TRANSLATE -> showTranslation(selectedText, anchor)
                         MENU_CONTEXT -> showContext(selectedText, anchor, selectedText)
                         MENU_SEARCH -> showSearch(selectedText, anchor, selectedText)
                         MENU_COPY -> {
@@ -2572,7 +2581,37 @@ class ReaderActivity : FragmentActivity() {
             layout.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         }
 
-    private fun showLexicon(selected: String) {
+    private fun openVocabulary() {
+        startActivity(Intent(this, VocabularyActivity::class.java))
+    }
+
+    private fun saveVocabulary(selected: String, anchor: Locator?, source: String, target: String = "",
+                               definition: String = "", translation: String = "") {
+        if (anchor?.text?.highlight.isNullOrBlank()) {
+            Toast.makeText(this, "Select a passage in the book first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val loc = anchor ?: return
+        if (selected.length > VocabularyRules.MAX_TEXT || definition.length > VocabularyRules.MAX_TEXT ||
+            translation.length > VocabularyRules.MAX_TEXT) {
+            Toast.makeText(this, "Selection is too long to save. Choose a shorter passage.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val now = System.currentTimeMillis()
+        val entry = VocabularyEntry(java.util.UUID.randomUUID().toString(), selected.trim(), source, target,
+            definition, translation, bookId = id,
+            bookTitle = (publication?.metadata?.title ?: "Untitled book").take(VocabularyRules.MAX_TEXT),
+            locator = loc.toJSON().toString(), created = now, modified = now)
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) { VocabularyStore(prefs).add(entry) }
+                Toast.makeText(this@ReaderActivity, "Saved to My vocabulary", Toast.LENGTH_SHORT).show()
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { Toast.makeText(this@ReaderActivity, e.message ?: "Unable to save vocabulary", Toast.LENGTH_LONG).show() }
+        }
+    }
+
+    private fun showLexicon(selected: String, anchor: Locator? = currentLocator) {
         val layout = lexiconLayout()
         layout.addView(dialogText(selected.take(160), 22f, bold = true))
         layout.addView(codexText("English dictionary · WordNet 3.0", 13f, muted = true))
@@ -2601,17 +2640,21 @@ class ReaderActivity : FragmentActivity() {
                     body.removeAllViews()
                     if (results.isEmpty()) {
                         body.addView(codexText("No matching entry. Try selecting a single word, or translate the passage instead."))
-                        lexiconAction(body, "Translate selection") { dialog.dismiss(); showTranslation(selected) }
+                        lexiconAction(body, "Translate selection") { dialog.dismiss(); showTranslation(selected, anchor) }
                     } else {
                         results.groupBy { it.partOfSpeech }.forEach { (part, entries) ->
                             codexSection(body, when (part) { "adj" -> "Adjective"; "adv" -> "Adverb"; else -> part.replaceFirstChar { it.uppercase() } })
                             entries.forEachIndexed { index, definition ->
                                 body.addView(codexText("${index + 1}. ${definition.gloss}", 15f))
                                 body.addView(codexText(definition.lemma, 12f, muted = true))
+                                lexiconAction(body, "Save this meaning") {
+                                    saveVocabulary(selected, anchor, "en", definition = definition.partOfSpeech + ": " + definition.gloss)
+                                }
                             }
                         }
                     }
                     body.addView(codexText("WordNet 3.0 · © 2006 Princeton University · Offline", 12f, muted = true))
+                    lexiconAction(body, "My vocabulary") { dialog.dismiss(); openVocabulary() }
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) {
                     if (dialog.isShowing) {
@@ -2639,7 +2682,7 @@ class ReaderActivity : FragmentActivity() {
             .setNegativeButton("Cancel", null).show()
     }
 
-    private fun showTranslation(selected: String) {
+    private fun showTranslation(selected: String, anchor: Locator? = currentLocator) {
         val layout = lexiconLayout()
         val supported = translationLanguages()
         var source = prefs.getString("lexicon.source", "en")?.takeIf { it in supported } ?: "en"
@@ -2685,6 +2728,8 @@ class ReaderActivity : FragmentActivity() {
                     codexSection(output, languageName(to))
                     output.addView(codexText(result, 17f))
                     output.addView(codexText("Translated on device · Google ML Kit · Literary nuance may vary", 12f, muted = true))
+                    lexiconAction(output, "Save to vocabulary") { saveVocabulary(selected, anchor, from, to, translation = result) }
+                    lexiconAction(output, "My vocabulary") { dialog.dismiss(); openVocabulary() }
                     lexiconAction(output, "Copy translation") {
                         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Translation", result))
                     }
@@ -2722,6 +2767,7 @@ class ReaderActivity : FragmentActivity() {
         fun refresh() {
             job?.cancel()
             layout.removeAllViews()
+            lexiconAction(layout, "My vocabulary · all books") { dialog.dismiss(); openVocabulary() }
             val dictionary = lexicon()
             layout.addView(dialogText("English dictionary", 18f, bold = true))
             layout.addView(codexText(if (dictionary.installed()) "Installed · WordNet 3.0" else "Not installed · optional 11 MB download"))
@@ -2953,6 +2999,10 @@ class ReaderActivity : FragmentActivity() {
         slider("Font size %", "zoom", 100, 70, 220)
         slider("Margins", "margin", 20, 8, 48)
         slider("Line spacing %", "spacing", 150, 110, 200)
+        layout.addView(Button(this).apply {
+            text = "My vocabulary"
+            setOnClickListener { settingsDialog?.dismiss(); openVocabulary() }
+        })
         layout.addView(Button(this).apply {
             text = "Goblin Lexicon · dictionaries and translation"
             setOnClickListener {

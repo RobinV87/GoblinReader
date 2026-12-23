@@ -169,6 +169,11 @@ class MainActivity : ComponentActivity() {
                                     val editor = prefs.edit()
                                     for (key in values.keys()) {
                                         val value = values.get(key)
+                                        if (key == VocabularyRules.KEY) {
+                                            require(value is String) { "Invalid vocabulary in backup" }
+                                            editor.putString(key, VocabularyRules.mergeBackup(prefs.getString(key, "[]") ?: "[]", value))
+                                            continue
+                                        }
                                         if (ReaderMarks.isKey(key)) {
                                             require(value is String) { "Invalid notes in backup" }
                                             val merged = ReaderMarks.mergedBackup(prefs.getString(key, "[]") ?: "[]", value)
@@ -281,6 +286,7 @@ class MainActivity : ComponentActivity() {
                                         items(filtered, key = { it.id }) { book -> BookTile(book, progress(book), Modifier.width(116.dp)) { open(book) } }
                                     }
                                     TextButton(onClick = { tab = 1 }) { Text("See all books") }
+                                    TextButton(onClick = { startActivity(Intent(this@MainActivity, VocabularyActivity::class.java)) }) { Text("My vocabulary") }
                                 }
                                 if (query.isBlank()) item {
                                     Text("Recently added", style = MaterialTheme.typography.titleLarge)
@@ -298,6 +304,7 @@ class MainActivity : ComponentActivity() {
                                 Text("GoblinReader", style = MaterialTheme.typography.titleLarge)
                                 Text("Local library · ${library.size} books")
                                 Text("Reading preferences are available inside each book.")
+                                OutlinedButton(onClick = { startActivity(Intent(this@MainActivity, VocabularyActivity::class.java)) }) { Text("My vocabulary") }
                                 Button(enabled = !busy, onClick = { backupPicker.launch("GoblinReader-backup.zip") }) { Text("Export library backup") }
                                 OutlinedButton(enabled = !busy, onClick = { restorePicker.launch(arrayOf("application/zip", "application/octet-stream")) }) { Text("Restore library backup") }
                                 Text("Installed version: " + packageManager.getPackageInfo(packageName, 0).versionName.orEmpty())
