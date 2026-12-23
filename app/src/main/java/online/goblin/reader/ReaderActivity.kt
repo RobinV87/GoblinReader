@@ -39,6 +39,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import org.readium.r2.navigator.Decoration
+import org.readium.r2.navigator.DecorableNavigator
 import org.readium.r2.navigator.epub.EpubNavigatorFactory
 import org.readium.r2.navigator.epub.EpubNavigatorFragment
 import org.readium.r2.navigator.epub.EpubPreferences
@@ -81,6 +83,7 @@ class ReaderActivity : FragmentActivity() {
     private lateinit var toolbarRule: View
     private lateinit var returnBar: LinearLayout
     private lateinit var readingProgress: android.widget.ProgressBar
+    private var highlightJob: Job? = null
     private var markDraft: Bundle? = null
     private var currentLocator: Locator? = null
     private var returnLocator: Locator? = null
@@ -379,6 +382,14 @@ class ReaderActivity : FragmentActivity() {
                 val nav = supportFragmentManager.findFragmentByTag("navigator") as EpubNavigatorFragment
                 navigator = nav
                 nav.addInputListener(DirectionalNavigationAdapter(nav))
+                nav.addDecorationListener(HIGHLIGHT_GROUP, object : DecorableNavigator.Listener {
+                    override fun onDecorationActivated(event: DecorableNavigator.OnActivatedEvent): Boolean {
+                        val mark = runCatching { marks().list().firstOrNull { it.id == event.decoration.id && !it.deleted } }.getOrNull() ?: return false
+                        showMarkEditor(MarkRules.HIGHLIGHT, existing = mark)
+                        return true
+                    }
+                })
+                refreshHighlights()
                 status.text = book.metadata.title ?: "Reading"
                 brainJob = lifecycleScope.launch {
                     runCatching { ensureBrainIndex() }
@@ -433,7 +444,9 @@ class ReaderActivity : FragmentActivity() {
                     .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
                 menu.add(0, MENU_NOTE, 5, "Add note")
                     .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
-                menu.add(0, MENU_SHARE, 6, "Share")
+                menu.add(0, MENU_HIGHLIGHT, 6, "Highlight")
+                    .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                menu.add(0, MENU_SHARE, 7, "Share")
                     .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
                 return true
             }
@@ -441,7 +454,7 @@ class ReaderActivity : FragmentActivity() {
             override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = false
 
             override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-                if (item.itemId !in listOf(MENU_CONTEXT, MENU_SEARCH, MENU_COPY, MENU_SHARE, MENU_DICTIONARY, MENU_TRANSLATE, MENU_NOTE)) {
+                if (item.itemId !in listOf(MENU_CONTEXT, MENU_SEARCH, MENU_COPY, MENU_SHARE, MENU_DICTIONARY, MENU_TRANSLATE, MENU_NOTE, MENU_HIGHLIGHT)) {
                     return false
                 }
                 lifecycleScope.launch {
@@ -458,6 +471,12 @@ class ReaderActivity : FragmentActivity() {
                         return@launch
                     }
                     when (item.itemId) {
+                        MENU_HIGHLIGHT -> {
+                            val range = selection?.locator ?: pendingAnchor
+                            if (range?.text?.highlight.isNullOrBlank()) {
+                                Toast.makeText(this@ReaderActivity, "Select a text passage to highlight", Toast.LENGTH_SHORT).show()
+                            } else showHighlightPicker(range!!, selectedText)
+                        }
                         MENU_NOTE -> showMarkEditor(MarkRules.NOTE, anchor, selectedText)
                         MENU_DICTIONARY -> showLexicon(selectedText)
                         MENU_TRANSLATE -> showTranslation(selectedText)
@@ -1917,6 +1936,71 @@ class ReaderActivity : FragmentActivity() {
 
     private fun marks() = ReaderMarks(prefs, id)
 
+    private fun refreshHighlights() {
+        val nav = navigator ?: return
+        highlightJob?.cancel()
+        highlightJob = lifecycleScope.launch {
+            try {
+                val dark = brainTheme().darkChrome
+                val decorations = withContext(Dispatchers.IO) {
+                    marks().list().filter { it.kind == MarkRules.HIGHLIGHT && !it.deleted }.mapNotNull { mark ->
+                        val locator = Locator.fromJSON(JSONObject(mark.locator)) ?: return@mapNotNull null
+                        Decoration(mark.id, locator, Decoration.Style.Highlight(HighlightPalette.tint(mark.color, dark)))
+                    }
+                }
+                if (nav.supportsDecorationStyle(Decoration.Style.Highlight::class)) {
+                    nav.applyDecorations(decorations, HIGHLIGHT_GROUP)
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                Toast.makeText(this@ReaderActivity, "Unable to display highlights: " + (e.message ?: "unknown error"), Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun highlightSwatch(choice: HighlightPalette.Choice, chosen: Boolean): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(HighlightPalette.tint(choice.id, brainTheme().darkChrome))
+            cornerRadius = dp(8).toFloat()
+            setStroke(dp(if (chosen) 3 else 1), brainTheme().chromeForegroundColor)
+        }
+
+    private fun showHighlightPicker(anchor: Locator, selected: String) {
+        val layout = lexiconLayout()
+        layout.addView(codexText(selected.take(300), 16f))
+        val dialog = lexiconDialog("Highlight passage", layout)
+        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        layout.addView(grid)
+        for (pair in HighlightPalette.choices.chunked(2)) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            grid.addView(row)
+            for (choice in pair) {
+                val item = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = brainSurface()
+                    setPadding(dp(10), dp(12), dp(10), dp(12))
+                    isClickable = true
+                    isFocusable = true
+                    contentDescription = "Highlight " + choice.label
+                    setOnClickListener {
+                        try {
+                            marks().add(MarkRules.HIGHLIGHT, anchor.toJSON(), "", "", selected.take(MarkRules.MAX_EXCERPT), choice.id)
+                            refreshHighlights()
+                            dialog.dismiss()
+                        } catch (e: Exception) {
+                            Toast.makeText(this@ReaderActivity, e.message ?: "Unable to save highlight", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+                item.addView(View(this).apply { background = highlightSwatch(choice, false) }, LinearLayout.LayoutParams(dp(20), dp(20)))
+                item.addView(codexText("  " + choice.label, 14f))
+                row.addView(item, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) })
+            }
+        }
+        styleBrainContent(layout)
+    }
+
     private fun restoreMarkDraft(draft: Bundle) {
         try {
             val kind = draft.getString("kind") ?: return
@@ -1924,7 +2008,7 @@ class ReaderActivity : FragmentActivity() {
             val existingId = draft.getString("id")
             val existing = existingId?.let { id -> marks().list().firstOrNull { it.id == id && !it.deleted } }
             showMarkEditor(kind, locator, draft.getString("excerpt").orEmpty(), existing,
-                draft.getBoolean("returnToList"), draft.getString("title"), draft.getString("note"))
+                draft.getBoolean("returnToList"), draft.getString("title"), draft.getString("note"), draft.getString("color"))
         } catch (e: Exception) {
             Toast.makeText(this, e.message ?: "Unable to reopen note draft", Toast.LENGTH_LONG).show()
         }
@@ -1941,7 +2025,7 @@ class ReaderActivity : FragmentActivity() {
 
     private fun markHeading(mark: ReaderMark): String =
         mark.title.ifBlank {
-            if (mark.kind == MarkRules.BOOKMARK) "Bookmark" else mark.note.lineSequence().firstOrNull()
+            if (mark.kind == MarkRules.BOOKMARK) "Bookmark" else if (mark.kind == MarkRules.HIGHLIGHT && mark.note.isBlank()) "Highlight" else mark.note.lineSequence().firstOrNull()
                 ?.take(70)?.ifBlank { "Note" } ?: "Note"
         }
 
@@ -1973,7 +2057,7 @@ class ReaderActivity : FragmentActivity() {
         layout.addView(filters)
         val results = lexiconLayout().apply { setPadding(0, dp(8), 0, 0) }
         layout.addView(results)
-        val dialog = lexiconDialog("Bookmarks & notes", layout)
+        val dialog = lexiconDialog("Reading journal", layout)
         var kind = initialKind
         var visibleCount = 30
         fun refresh() {
@@ -1988,7 +2072,10 @@ class ReaderActivity : FragmentActivity() {
                         setPadding(dp(12), dp(10), dp(12), dp(10))
                     }
                     card.addView(dialogText(markHeading(mark), 17f, bold = true))
-                    card.addView(codexText((if (mark.kind == MarkRules.BOOKMARK) "Bookmark" else "Note") +
+                    if (mark.kind == MarkRules.HIGHLIGHT) {
+                        card.addView(View(this).apply { background = highlightSwatch(HighlightPalette.choices.first { it.id == mark.color }, false) }, LinearLayout.LayoutParams(dp(44), dp(8)))
+                    }
+                    card.addView(codexText((when (mark.kind) { MarkRules.BOOKMARK -> "Bookmark"; MarkRules.HIGHLIGHT -> HighlightPalette.label(mark.color) + " highlight"; else -> "Note" }) +
                         " · " + markLocation(mark), 12f, muted = true))
                     if (mark.excerpt.isNotBlank()) card.addView(codexText("“${mark.excerpt.take(180)}”", 13f, muted = true))
                     if (mark.note.isNotBlank()) card.addView(codexText(mark.note.take(240), 15f))
@@ -2011,7 +2098,7 @@ class ReaderActivity : FragmentActivity() {
             }
             styleBrainContent(layout)
         }
-        for ((label, type) in listOf("All" to null, "Bookmarks" to MarkRules.BOOKMARK, "Notes" to MarkRules.NOTE)) {
+        for ((label, type) in listOf("All" to null, "Marks" to MarkRules.BOOKMARK, "Notes" to MarkRules.NOTE, "Highlights" to MarkRules.HIGHLIGHT)) {
             filters.addView(Button(this).apply {
                 text = label; isSelected = kind == type
                 setOnClickListener {
@@ -2048,6 +2135,7 @@ class ReaderActivity : FragmentActivity() {
         returnToList: Boolean = false,
         draftTitle: String? = null,
         draftNote: String? = null,
+        draftColor: String? = null,
     ) {
         val locator = existing?.let { JSONObject(it.locator) } ?: anchor?.toJSON()
         if (locator == null) {
@@ -2076,6 +2164,20 @@ class ReaderActivity : FragmentActivity() {
             filters = arrayOf(android.text.InputFilter.LengthFilter(MarkRules.MAX_NOTE))
             setText(draftNote ?: existing?.note.orEmpty())
         }
+        var color = draftColor ?: existing?.color ?: "yellow"
+        var colorButton: Button? = null
+        if (kind == MarkRules.HIGHLIGHT) {
+            colorButton = lexiconAction(layout, "Colour: " + HighlightPalette.label(color)) {
+                val choices = HighlightPalette.choices
+                AlertDialog.Builder(this).setTitle("Highlight colour")
+                    .setSingleChoiceItems(choices.map { it.label }.toTypedArray(), choices.indexOfFirst { it.id == color }) { picker, index ->
+                        color = choices[index].id
+                        colorButton?.text = "Colour: " + choices[index].label
+                        markDraft?.putString("color", color)
+                        picker.dismiss()
+                    }.setNegativeButton("Cancel", null).show()
+            }
+        }
         layout.addView(title)
         layout.addView(note)
         val count = codexText("${note.length()} / ${MarkRules.MAX_NOTE} characters", 12f, muted = true)
@@ -2088,6 +2190,7 @@ class ReaderActivity : FragmentActivity() {
                 putString("title", title.text.toString())
                 putString("note", note.text.toString())
                 putString("excerpt", excerpt)
+                putString("color", color)
                 putBoolean("returnToList", returnToList)
             }
         }
@@ -2103,7 +2206,7 @@ class ReaderActivity : FragmentActivity() {
         note.addTextChangedListener(watcher)
         rememberDraft()
         val dialog = AlertDialog.Builder(this)
-            .setCustomTitle(brainDialogTitle(if (existing != null) "Edit entry" else if (kind == MarkRules.NOTE) "New note" else "New bookmark"))
+            .setCustomTitle(brainDialogTitle(if (kind == MarkRules.HIGHLIGHT) "Edit highlight" else if (existing != null) "Edit entry" else if (kind == MarkRules.NOTE) "New note" else "New bookmark"))
             .setView(ScrollView(this).apply { addView(layout) })
             .setPositiveButton("Save", null).setNegativeButton("Cancel", null).create()
         var completed = false
@@ -2127,9 +2230,9 @@ class ReaderActivity : FragmentActivity() {
             }
             lexiconAction(layout, "Delete entry") {
                 AlertDialog.Builder(this).setTitle("Delete saved entry?")
-                    .setMessage("This removes the bookmark or note, not the book.")
+                    .setMessage("This removes the saved entry, not the book.")
                     .setNegativeButton("Keep", null).setPositiveButton("Delete") { _, _ ->
-                        try { marks().remove(existing.id); closeEditor() }
+                        try { marks().remove(existing.id); if (kind == MarkRules.HIGHLIGHT) refreshHighlights(); closeEditor() }
                         catch (e: Exception) { Toast.makeText(this, e.message ?: "Delete failed", Toast.LENGTH_LONG).show() }
                     }.show()
             }
@@ -2146,8 +2249,9 @@ class ReaderActivity : FragmentActivity() {
                     return@setOnClickListener
                 }
                 try {
-                    if (existing == null) marks().add(kind, locator, heading, body, excerpt)
-                    else marks().update(existing.id, heading, body)
+                    if (existing == null) marks().add(kind, locator, heading, body, excerpt, color)
+                    else marks().update(existing.id, heading, body, color)
+                    if (kind == MarkRules.HIGHLIGHT) refreshHighlights()
                     Toast.makeText(this@ReaderActivity, "Saved", Toast.LENGTH_SHORT).show()
                     closeEditor()
                 } catch (e: Exception) {
@@ -2157,7 +2261,7 @@ class ReaderActivity : FragmentActivity() {
         }
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
             if (completed) return@setOnClickListener
-            val changed = title.text.toString() != existing?.title.orEmpty() || note.text.toString() != existing?.note.orEmpty()
+            val changed = title.text.toString() != existing?.title.orEmpty() || note.text.toString() != existing?.note.orEmpty() || (kind == MarkRules.HIGHLIGHT && color != (existing?.color ?: "yellow"))
             if (!changed) closeEditor()
             else AlertDialog.Builder(this).setTitle("Discard unsaved changes?")
                 .setNegativeButton("Keep editing", null)
@@ -2411,7 +2515,7 @@ class ReaderActivity : FragmentActivity() {
             layout.addView(Button(this).apply {
                 fun update() { text = "$label: ${names[prefs.getInt(key, 0).coerceIn(names.indices)]}" }
                 update()
-                setOnClickListener { prefs.edit().putInt(key, (prefs.getInt(key, 0) + 1) % names.size).apply(); update(); navigator?.submitPreferences(preferences()); applyChrome(); if (key == "theme") refreshSettingsTheme() }
+                setOnClickListener { prefs.edit().putInt(key, (prefs.getInt(key, 0) + 1) % names.size).apply(); update(); navigator?.submitPreferences(preferences()); applyChrome(); if (key == "theme") { refreshSettingsTheme(); refreshHighlights() } }
             })
         }
         fun slider(label: String, key: String, default: Int, min: Int, max: Int) {
@@ -2472,6 +2576,7 @@ class ReaderActivity : FragmentActivity() {
     override fun onPause() { sessions?.pause(); super.onPause() }
 
     override fun onDestroy() {
+        highlightJob?.cancel()
         brainJob?.cancel()
         brainDeferred?.cancel()
         fullBrainDeferred?.cancel()
@@ -2488,5 +2593,7 @@ class ReaderActivity : FragmentActivity() {
         const val MENU_DICTIONARY = 7105
         const val MENU_TRANSLATE = 7106
         const val MENU_NOTE = 7107
+        const val MENU_HIGHLIGHT = 7108
+        const val HIGHLIGHT_GROUP = "reader-highlights"
     }
 }
