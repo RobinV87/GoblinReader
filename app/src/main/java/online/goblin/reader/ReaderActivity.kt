@@ -961,6 +961,79 @@ class ReaderActivity : FragmentActivity() {
         if (prefill.isNotBlank()) runSearch()
     }
 
+    private fun brainTheme() = ReaderThemes[prefs.getInt("theme", 0)]
+
+    private fun brainAccent(): Int = if (brainTheme().darkChrome) 0xFFA8D6A0.toInt() else 0xFF38653D.toInt()
+
+    private fun brainSurface(selected: Boolean = false): GradientDrawable {
+        val theme = brainTheme()
+        val tint = if (selected) brainAccent() else theme.chromeForegroundColor
+        val surface = androidx.core.graphics.ColorUtils.blendARGB(
+            theme.chromeBackgroundColor, tint, if (selected) 0.20f else 0.07f,
+        )
+        return GradientDrawable().apply {
+            setColor(surface)
+            cornerRadius = dp(12).toFloat()
+            setStroke(dp(1), androidx.core.graphics.ColorUtils.blendARGB(
+                theme.chromeBackgroundColor, tint, if (selected) 0.65f else 0.14f,
+            ))
+        }
+    }
+
+    private fun styleBrainContent(view: View) {
+        val theme = brainTheme()
+        when (view) {
+            is Button -> {
+                view.setTextColor(theme.chromeForegroundColor)
+                view.textSize = 14f
+                view.isAllCaps = false
+                view.minWidth = 0
+                view.minimumWidth = 0
+                view.minimumHeight = dp(44)
+                view.minHeight = dp(44)
+                view.setPadding(dp(12), dp(10), dp(12), dp(10))
+                view.elevation = 0f
+                view.stateListAnimator = null
+                view.backgroundTintList = null
+                view.background = android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(
+                        androidx.core.graphics.ColorUtils.setAlphaComponent(brainAccent(), 40),
+                    ),
+                    brainSurface(view.isSelected), null,
+                )
+                view.alpha = if (view.isEnabled) 1f else 0.65f
+            }
+            is EditText -> {
+                view.setTextColor(theme.chromeForegroundColor)
+                view.setHintTextColor(androidx.core.graphics.ColorUtils.blendARGB(
+                    theme.chromeForegroundColor, theme.chromeBackgroundColor, 0.38f,
+                ))
+                view.textSize = 15f
+                view.background = brainSurface()
+                view.setPadding(dp(14), dp(12), dp(14), dp(12))
+            }
+            is TextView -> view.setTextColor(theme.chromeForegroundColor)
+        }
+        if (view is android.view.ViewGroup) {
+            for (i in 0 until view.childCount) styleBrainContent(view.getChildAt(i))
+        }
+    }
+
+    private fun brainDialogTitle(title: String): TextView = dialogText(title, 23f, bold = true).apply {
+        setTextColor(brainTheme().chromeForegroundColor)
+        setPadding(dp(22), dp(20), dp(22), dp(8))
+    }
+
+    private fun showBrainDialog(dialog: AlertDialog, layout: LinearLayout) {
+        dialog.show()
+        dialog.window?.setBackgroundDrawable(GradientDrawable().apply {
+            setColor(brainTheme().chromeBackgroundColor)
+            cornerRadius = dp(22).toFloat()
+        })
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(brainAccent())
+        styleBrainContent(layout)
+    }
+
     private fun showBookBrain() {
         if (publication == null || navigator == null) {
             Toast.makeText(this, "Book is still opening", Toast.LENGTH_SHORT).show()
@@ -972,7 +1045,7 @@ class ReaderActivity : FragmentActivity() {
         }
         val statusText = dialogText(brainStatusText, 13f)
         val searchInput = EditText(this).apply {
-            hint = "Search known characters, places, organisations…"
+            hint = "Search your book…"
             isSingleLine = true
         }
         val filterRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -982,15 +1055,20 @@ class ReaderActivity : FragmentActivity() {
         layout.addView(filterRow)
         layout.addView(results)
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Book Brain")
+            .setCustomTitle(brainDialogTitle("Book Brain"))
             .setView(ScrollView(this).apply { addView(layout) })
             .setNegativeButton("Close", null)
             .create()
-        dialog.show()
+        showBrainDialog(dialog, layout)
 
         var selectedType: BrainEntityType? = null
-        fun refresh() {
-            lifecycleScope.launch {
+        var refreshJob: Job? = null
+        fun refresh(debounce: Boolean = false) {
+            refreshJob?.cancel()
+            val query = searchInput.text.toString()
+            val type = selectedType
+            refreshJob = lifecycleScope.launch {
+                if (debounce) kotlinx.coroutines.delay(180)
                 try {
                     statusText.text = brainStatusText
                     val brain = ensureBrainIndex()
@@ -1000,11 +1078,12 @@ class ReaderActivity : FragmentActivity() {
                     val entries = withContext(Dispatchers.Default) {
                         BookBrain.browser(
                             brain, cutoff,
-                            query = searchInput.text.toString(),
-                            type = selectedType,
+                            query = query,
+                            type = type,
                             overrides = overrides,
                         )
                     }
+                    if (!dialog.isShowing) return@launch
                     statusText.text = "Spoiler-safe up to ${cutoff?.label ?: "current page"} · " +
                         "${entries.size} known entit${if (entries.size == 1) "y" else "ies"}"
                     results.removeAllViews()
@@ -1050,33 +1129,46 @@ class ReaderActivity : FragmentActivity() {
                                 }
                             }
                         }
-                    }, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(12) })
+                    }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     statusText.text = e.message ?: "Book Brain unavailable"
+                } finally {
+                    if (dialog.isShowing) styleBrainContent(layout)
                 }
             }
         }
         listOf<Pair<String, BrainEntityType?>>(
             "All" to null,
-            "Characters" to BrainEntityType.CHARACTER,
+            "Cast" to BrainEntityType.CHARACTER,
             "Places" to BrainEntityType.PLACE,
-            "Orgs" to BrainEntityType.ORGANISATION,
+            "Groups" to BrainEntityType.ORGANISATION,
         ).forEach { (label, type) ->
             filterRow.addView(Button(this).apply {
                 text = label
                 isAllCaps = false
+                isSelected = type == selectedType
+                gravity = Gravity.CENTER
                 setOnClickListener {
                     selectedType = type
+                    for (i in 0 until filterRow.childCount) filterRow.getChildAt(i).isSelected = filterRow.getChildAt(i) === this
+                    styleBrainContent(filterRow)
                     refresh()
                 }
-            }, LinearLayout.LayoutParams(0, dp(48), 1f))
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(2), dp(8), dp(2), dp(8)) })
         }
         searchInput.setOnEditorActionListener { _, _, _ ->
             refresh()
             true
         }
+        searchInput.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { refresh(debounce = true) }
+            override fun afterTextChanged(s: android.text.Editable?) = Unit
+        })
+        dialog.setOnDismissListener { refreshJob?.cancel() }
+        styleBrainContent(layout)
         refresh()
     }
 
@@ -1193,10 +1285,9 @@ class ReaderActivity : FragmentActivity() {
         val entity = card.entity ?: return
         layout.removeAllViews()
         layout.addView(dialogText(entity.name, 21f, bold = true))
-        val confidence = (entity.confidence * 100).toInt()
         layout.addView(
             dialogText(
-                "${entity.type.label} · $confidence% confidence · " +
+                "${entity.type.label} · " +
                     "${card.mentionCount} mention${if (card.mentionCount == 1) "" else "s"} " +
                     if (wholeBook) "in the whole book" else "up to here",
                 13f,
@@ -1245,7 +1336,7 @@ class ReaderActivity : FragmentActivity() {
             if (card.factBullets.isEmpty()) {
                 layout.addView(
                     dialogText(
-                        "No explicit fact extracted yet; the strongest evidence is below.",
+                        "No clear description yet. Read the relevant passages below.",
                         13f,
                     ),
                 )
@@ -1268,10 +1359,10 @@ class ReaderActivity : FragmentActivity() {
                 }
             }
             if (card.relationships.isNotEmpty()) {
-                layout.addView(dialogText("Key relationships", 17f, bold = true))
+                layout.addView(dialogText("Connections", 17f, bold = true))
                 card.relationships.forEach { relationship ->
                     layout.addView(Button(this@ReaderActivity).apply {
-                        text = "${relationship.name} · ${relationship.label}"
+                        text = "${relationship.name}\n${relationship.label}"
                         isAllCaps = false
                         gravity = Gravity.START or Gravity.CENTER_VERTICAL
                         setOnClickListener {
@@ -1284,25 +1375,26 @@ class ReaderActivity : FragmentActivity() {
                                 wholeBook = wholeBook,
                             )
                         }
-                    }, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(6) })
+                    }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
                 }
             }
             card.firstIntroduced?.let { evidence ->
                 layout.addView(dialogText("First introduced", 16f, bold = true))
-                layout.addView(evidenceButton(evidence.label, evidence) { dialog.dismiss() })
+                layout.addView(evidenceButton("Read passage", evidence) { dialog.dismiss() })
             }
-            card.latestDevelopment?.takeIf { it != card.firstIntroduced }?.let { evidence ->
+            card.latestDevelopment?.takeIf { it.text != card.firstIntroduced?.text }?.let { evidence ->
                 layout.addView(dialogText("Latest development", 16f, bold = true))
                 layout.addView(evidenceButton(evidence.label, evidence) { dialog.dismiss() })
             }
             val extraEvidence = card.evidencePassages.filterNot {
-                it == card.firstIntroduced || it == card.latestDevelopment
+                it.text == card.firstIntroduced?.text || it.text == card.latestDevelopment?.text ||
+                    card.factBullets.any { pair -> pair.second.text == it.text }
             }
             if (extraEvidence.isNotEmpty()) {
                 layout.addView(dialogText("Evidence", 16f, bold = true))
                 extraEvidence.forEach { evidence ->
                     layout.addView(
-                        evidenceButton(evidence.label, evidence) { dialog.dismiss() },
+                        evidenceButton("Read passage", evidence) { dialog.dismiss() },
                         LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) },
                     )
                 }
@@ -1316,7 +1408,7 @@ class ReaderActivity : FragmentActivity() {
                 dialog.dismiss()
                 showBrainEntityEditor(entity, anchorLocator, cutoff, wholeBook)
             }
-        }, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(12) })
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
         card.narrowerQuerySuggestion?.let { suggestion ->
             layout.addView(Button(this@ReaderActivity).apply {
                 text = "Try '$suggestion'"
@@ -1328,7 +1420,7 @@ class ReaderActivity : FragmentActivity() {
                         preservedCutoff = cutoff, wholeBook = wholeBook,
                     )
                 }
-            }, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(8) })
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         }
         if (!wholeBook) {
             layout.addView(Button(this@ReaderActivity).apply {
@@ -1341,8 +1433,9 @@ class ReaderActivity : FragmentActivity() {
                         preservedCutoff = cutoff, wholeBook = true,
                     )
                 }
-            }, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(8) })
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         }
+        styleBrainContent(layout)
     }
 
     private fun showContext(
@@ -1363,11 +1456,11 @@ class ReaderActivity : FragmentActivity() {
         val loadingText = dialogText("Preparing local book text…")
         layout.addView(loadingText)
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Who / What is this?")
+            .setCustomTitle(brainDialogTitle("Who / what is this?"))
             .setView(ScrollView(this).apply { addView(layout) })
             .setNegativeButton("Close", null)
             .create()
-        dialog.show()
+        showBrainDialog(dialog, layout)
 
         val lookupJob = lifecycleScope.launch {
             try {
@@ -1416,7 +1509,7 @@ class ReaderActivity : FragmentActivity() {
                                 wholeBook = true,
                             )
                         }
-                    }, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(12) })
+                    }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
                 }
 
                 fun narrowerButton() {
@@ -1434,7 +1527,7 @@ class ReaderActivity : FragmentActivity() {
                                 wholeBook = wholeBook,
                             )
                         }
-                    }, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(12) })
+                    }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
                 }
 
                 if (summary.knowledge == ContextKnowledge.UNKNOWN_YET) {
@@ -1629,6 +1722,8 @@ class ReaderActivity : FragmentActivity() {
             } catch (e: Exception) {
                 layout.removeAllViews()
                 layout.addView(dialogText(e.message ?: "Context lookup failed"))
+            } finally {
+                if (dialog.isShowing) styleBrainContent(layout)
             }
         }
         dialog.setOnDismissListener { lookupJob.cancel() }
