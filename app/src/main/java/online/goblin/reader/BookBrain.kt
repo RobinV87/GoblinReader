@@ -705,7 +705,7 @@ internal object BookBrain {
             compareByDescending<Map.Entry<String, Int>> { entry ->
                 val tokens = normalize(entry.key).split(' ').filter { it !in TITLES }
                 var score = entry.value * 2 + tokens.size * 4
-                if (Regex("""[a-z][A-Z]""").containsMatchIn(entry.key)) score += 4
+                if (Regex("""[a-z][A-Z]""").containsMatchIn(entry.key)) score += 16
                 if (normalize(entry.key).split(' ').firstOrNull() in TITLES) score += 2
                 score
             }.thenByDescending { it.key.length },
@@ -1001,7 +1001,10 @@ internal object BookBrain {
             when (override.action) {
                 "rename" -> entities = entities.map {
                     if (it.id == override.entityId && override.value.isNotBlank()) {
-                        it.copy(name = override.value)
+                        it.copy(name = override.value, aliases = (it.aliases + BrainAlias(
+                            it.name, normalize(it.name), it.firstOrdinal, it.firstStart,
+                            explicit = true, premise = it.firstOrdinal < 0,
+                        )).distinctBy { alias -> alias.normalized })
                     } else it
                 }
                 "hide" -> entities = entities.map {
@@ -1078,6 +1081,16 @@ internal object BookBrain {
         return data.copy(entities = entities, mentions = mentions, facts = facts, edges = edges)
     }
 
+    // Derive identities, facts and relationship weights from the readable prefix,
+    // never from the full-book graph. Exclude unread partial paragraphs entirely.
+    private fun readablePrefix(data: BookBrainData, cutoff: ReadingCutoff?): BookBrainData {
+        val elements = if (cutoff == null) emptyList() else data.elements.filter {
+            it.ordinal < cutoff.elementOrdinal ||
+                (it.ordinal == cutoff.elementOrdinal && cutoff.charLimit >= it.text.length)
+        }
+        return build(data.bookKey, data.fileHash, elements, emptyList(), emptyList())
+    }
+
     fun resolveEntity(
         data: BookBrainData,
         query: String,
@@ -1085,7 +1098,7 @@ internal object BookBrain {
         wholeBook: Boolean,
         overrides: List<BrainOverride> = emptyList(),
     ): BrainEntity? {
-        val effective = applyOverrides(data, overrides)
+        val effective = applyOverrides(if (wholeBook) data else readablePrefix(data, cutoff), overrides)
         val normalized = normalize(query)
         val compactQuery = compact(query)
         val visibleEntities = effective.entities.filter { entity ->
@@ -1105,6 +1118,10 @@ internal object BookBrain {
                             revealed(alias.firstOrdinal, alias.firstStart, cutoff, false))
                 }
             } ?:
+            visibleEntities.singleOrNull { entity ->
+                val tokens = normalize(entity.name).split(' ')
+                tokens.firstOrNull() in TITLES && tokens.drop(1).joinToString(" ") == normalized
+            } ?:
             visibleEntities.filter {
                 normalize(it.name).startsWith(normalized) && normalized.length >= 4
             }.minByOrNull { it.name.length }
@@ -1117,8 +1134,8 @@ internal object BookBrain {
         wholeBook: Boolean = false,
         overrides: List<BrainOverride> = emptyList(),
     ): BrainCard {
-        val effective = applyOverrides(data, overrides)
-        val entity = resolveEntity(data, query, cutoff, wholeBook, overrides)
+        val effective = applyOverrides(if (wholeBook) data else readablePrefix(data, cutoff), overrides)
+        val entity = resolveEntity(effective, query, cutoff, true, emptyList())
         val narrower = ReaderSearch.narrowerQuerySuggestion(query)
         if (entity == null) {
             return BrainCard(
@@ -1255,7 +1272,7 @@ internal object BookBrain {
         type: BrainEntityType? = null,
         overrides: List<BrainOverride> = emptyList(),
     ): List<BrainBrowserEntry> {
-        val effective = applyOverrides(data, overrides)
+        val effective = applyOverrides(readablePrefix(data, cutoff), overrides)
         val normalizedQuery = normalize(query)
         return effective.entities.filter { entity ->
             !entity.hidden &&

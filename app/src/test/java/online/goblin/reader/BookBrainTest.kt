@@ -122,6 +122,20 @@ class BookBrainTest {
     }
 
     @Test
+    fun unreadSuffixCannotChangeSafeCardOrBrowser() {
+        val prefix = listOf(element(0, "Maia met Alan Grant. Alan Grant works for InGen."))
+        val future = prefix + element(1, "Alan Grant was the secret heir. Maia met Alan Grant again.")
+        val early = ReadingCutoff(0, prefix[0].text.length)
+        val a = BookBrain.build("b", "h", prefix, emptyList(), emptyList())
+        val b = BookBrain.build("b", "h", future, emptyList(), emptyList())
+        assertEquals(BookBrain.card(a, "Alan Grant", early), BookBrain.card(b, "Alan Grant", early))
+        assertEquals(BookBrain.browser(a, early), BookBrain.browser(b, early))
+        val partial = ReadingCutoff(0, 5)
+        assertTrue(BookBrain.browser(b, partial).isEmpty())
+        assertNull(BookBrain.resolveEntity(b, "Alan Grant", partial, false))
+    }
+
+    @Test
     fun documentHeadingDoesNotBecomeChapter() {
         val data = brain()
         val warning = data.elements.first { it.text.startsWith("WARNING") }
