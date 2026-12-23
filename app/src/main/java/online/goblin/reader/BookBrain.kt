@@ -604,13 +604,8 @@ internal object BookBrain {
             Regex("""[a-z][A-Z]""").containsMatchIn(name) ||
             (name.length >= 2 && name.all { it.isUpperCase() || it.isDigit() } && name.any { it.isLetter() })
         if (distinctive || tokens.size > 1 || forced) return true
-        // A lone capitalised word at sentence start may just be grammar.
-        val before = sentence.substring(0, offsetInSentence).trim()
-        if (before.isEmpty() || before.endsWith("\"") || before.endsWith("“")) {
-            val lower = sentence.lowercase(Locale.ROOT)
-            val cues = listOf(" said", " asked", " replied", " whispered", " shouted", " smiled", " nodded")
-            return cues.any { it in lower }
-        }
+        // Keep sentence-initial candidates provisionally. The grouping pass
+        // requires independent evidence before accepting ordinary single words.
         return true
     }
 
@@ -666,7 +661,11 @@ internal object BookBrain {
                     .containsMatchIn(it.sentence.text)
             }
             val definition = occurrences.any { explanatoryScore(it) >= 5 }
-            occurrences.any { it.forced } || occurrences.size >= 2 || distinctive ||
+            val independentMention = occurrences.any { span ->
+                val before = span.element.text.substring(span.sentence.start, span.start).trim()
+                before.any { it.isLetterOrDigit() }
+            }
+            occurrences.any { it.forced } || (occurrences.size >= 2 && independentMention) || distinctive ||
                 tokens.size > 1 || titlePattern || dialogue || definition
         }.keys.toMutableSet()
 
@@ -783,6 +782,8 @@ internal object BookBrain {
         if (span.element.role.contains("heading", ignoreCase = true)) score -= 6
         if (span.element.headingKind == HeadingKind.DOCUMENT.name) score -= 10
         if (Regex("""\b(is|was|are|were)\s+(a|an|the)\b""").containsMatchIn(lower)) score += 5
+        if (Regex("""\b${Regex.escape(span.name)}\s+(?:the|a|an)\s+(?:cat|dog|horse|bird|rabbit|pet|doctor|captain|king|queen|prince|princess|soldier|wizard|teacher|scientist|engineer)\b""",
+                RegexOption.IGNORE_CASE).containsMatchIn(sentence)) score += 6
         if (Regex(""",\s+(a|an|the)\s+[^,]{3,80},""").containsMatchIn(sentence)) score += 5
         if (Regex("""\b(founded|created|built|owned|operated|runs|ran|hired|works for|worked for|member of|located in|lives in|lived in|wife|husband|sister|brother|mother|father|daughter|son)\b""").containsMatchIn(lower)) score += 4
         if (Regex("""\b(said|asked|replied|whispered|shouted)\b""").containsMatchIn(lower)) score += 2
