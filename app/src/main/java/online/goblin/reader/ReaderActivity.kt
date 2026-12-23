@@ -255,7 +255,17 @@ class ReaderActivity : FragmentActivity() {
 
     private fun selectionActionModeCallback(): ActionMode.Callback =
         object : ActionMode.Callback {
+            private var pendingText: String = ""
+            private var pendingAnchor: Locator? = null
+
             override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                pendingText = ""
+                pendingAnchor = currentLocator
+                lifecycleScope.launch {
+                    val selection = navigator?.currentSelection()
+                    pendingText = selection?.locator?.text?.highlight?.trim().orEmpty()
+                    pendingAnchor = selection?.locator ?: pendingAnchor
+                }
                 menu.add(0, MENU_CONTEXT, 0, "Who / What is this?")
                     .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
                 menu.add(0, MENU_SEARCH, 1, "Search in book")
@@ -274,9 +284,11 @@ class ReaderActivity : FragmentActivity() {
                     return false
                 }
                 lifecycleScope.launch {
-                    val selection = navigator?.currentSelection()
-                    val selectedText = selection?.locator?.text?.highlight?.trim().orEmpty()
-                    val anchor = selection?.locator ?: currentLocator
+                    val selection = if (pendingText.isBlank()) navigator?.currentSelection() else null
+                    val selectedText = pendingText.ifBlank {
+                        selection?.locator?.text?.highlight?.trim().orEmpty()
+                    }
+                    val anchor = pendingAnchor ?: selection?.locator ?: currentLocator
                     mode.finish()
                     if (selectedText.isBlank()) {
                         Toast.makeText(
