@@ -254,6 +254,20 @@ class ReaderActivity : FragmentActivity() {
                 navigator = nav
                 nav.addInputListener(DirectionalNavigationAdapter(nav))
                 status.text = book.metadata.title ?: "Reading"
+                brainJob = lifecycleScope.launch {
+                    runCatching { ensureBrainIndex() }
+                        .onSuccess {
+                            brainStatusText = "Book Brain ready · ${it.entities.size} entities"
+                            if (status.text == (book.metadata.title ?: "Reading")) {
+                                status.text = "${book.metadata.title ?: "Reading"} · Book Brain ready"
+                            }
+                        }
+                        .onFailure { error ->
+                            if (error !is CancellationException) {
+                                brainStatusText = "Book Brain indexing failed: ${error.message ?: "unknown error"}"
+                            }
+                        }
+                }
                 nav.currentLocator.collect { locator ->
                     currentLocator = locator
                     prefs.edit().putString("locator:$id", locator.toJSON().toString()).apply()
@@ -355,9 +369,9 @@ class ReaderActivity : FragmentActivity() {
                 val stored = withContext(Dispatchers.IO) { brainStore.load(id, fileHash) }
                 if (stored != null) {
                     indexedElements = stored.elements
-                    indexedLocators = stored.locators.mapValues { (_, json) ->
-                        Locator.fromJSON(JSONObject(json))
-                    }
+                    indexedLocators = stored.locators.mapNotNull { (ordinal, json) ->
+                        Locator.fromJSON(JSONObject(json))?.let { ordinal to it }
+                    }.toMap()
                     premiseSources = stored.premiseSources
                     resourceDescriptors = stored.descriptors
                     val storedData = stored.data
