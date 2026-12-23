@@ -374,10 +374,11 @@ class ReaderActivity : FragmentActivity() {
                     }
                     premiseSources = stored.premiseSources
                     resourceDescriptors = stored.descriptors
-                    if (stored.data != null) {
-                        brainData = stored.data
-                        brainStatusText = "Book Brain ready · ${stored.data.entities.size} entities"
-                        return@async stored.data
+                    val storedData = stored.data
+                    if (storedData != null) {
+                        brainData = storedData
+                        brainStatusText = "Book Brain ready · ${storedData.entities.size} entities"
+                        return@async storedData
                     }
                     brainStatusText = "Book Brain resuming from extracted text…"
                     val resumed = BookBrain.build(

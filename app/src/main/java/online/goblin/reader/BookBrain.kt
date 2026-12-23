@@ -256,7 +256,7 @@ internal object BookBrain {
         val documentPatterns = listOf(
             Regex("""^(warning|error|alert|notice|message|command|search params|dna:|version search|system|computer|terminal|file|document|letter|memo|report|transcript|log)\b"""),
             Regex("""\b(command execution|search params|version search criteria|access denied|abort|aborted|parameters:|criteria:)\b"""),
-            Regex("""^[A-Z0-9 .:_/-]{8,}$"""),
+            Regex("""^[A-Z0-9 .:_/\-]{8,}$"""),
         )
         if (documentPatterns.any { it.containsMatchIn(lower) || it.containsMatchIn(clean) }) {
             return HeadingKind.DOCUMENT
