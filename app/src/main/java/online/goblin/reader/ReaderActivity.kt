@@ -1059,7 +1059,10 @@ class ReaderActivity : FragmentActivity() {
         val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         layout.addView(statusText)
         layout.addView(searchInput)
-        layout.addView(filterRow)
+        layout.addView(android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(filterRow)
+        })
         layout.addView(results)
         val dialog = AlertDialog.Builder(this)
             .setCustomTitle(brainDialogTitle("Living Codex"))
@@ -1151,6 +1154,11 @@ class ReaderActivity : FragmentActivity() {
             "Cast" to BrainEntityType.CHARACTER,
             "Places" to BrainEntityType.PLACE,
             "Groups" to BrainEntityType.ORGANISATION,
+            "Factions" to BrainEntityType.FACTION,
+            "Objects" to BrainEntityType.OBJECT,
+            "Species" to BrainEntityType.SPECIES,
+            "Concepts" to BrainEntityType.CONCEPT,
+            "Other" to BrainEntityType.UNKNOWN,
         ).forEach { (label, type) ->
             filterRow.addView(Button(this).apply {
                 text = label
@@ -1163,7 +1171,7 @@ class ReaderActivity : FragmentActivity() {
                     styleBrainContent(filterRow)
                     refresh()
                 }
-            }, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(2), dp(8), dp(2), dp(8)) })
+            }, LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(2), dp(8), dp(2), dp(8)) })
         }
         searchInput.setOnEditorActionListener { _, _, _ ->
             refresh()
