@@ -343,7 +343,98 @@ class ReaderActivity : FragmentActivity() {
         return indexedElements ?: error("Book Brain index unavailable")
     }
 
-    private suspend fun ensureBrainIndex(forceRebuild: Boolean = false): BookBrainData = TODO()
+    private suspend fun ensureBrainIndex(forceRebuild: Boolean = false): BookBrainData {
+        brainData?.takeIf { !forceRebuild }?.let { return it }
+        if (!forceRebuild) {
+            brainDeferred?.let { return it.await() }
+        }
+        val deferred = lifecycleScope.async(Dispatchers.Default) {
+            val bookFile = File(filesDir, "books/$id.epub")
+            val fileHash = withContext(Dispatchers.IO) { brainStore.fileHash(bookFile) }
+            if (!forceRebuild) {
+                val stored = withContext(Dispatchers.IO) { brainStore.load(id, fileHash) }
+                if (stored != null) {
+                    indexedElements = stored.elements
+                    indexedLocators = stored.locators.mapValues { (_, json) ->
+                        Locator.fromJSON(JSONObject(json))
+                    }
+                    premiseSources = stored.premiseSources
+                    resourceDescriptors = stored.descriptors
+                    val storedData = stored.data
+                    if (storedData != null) {
+                        brainData = storedData
+                        brainStatusText = "Book Brain ready · ${storedData.entities.size} entities"
+                        return@async storedData
+                    }
+                    brainStatusText = "Book Brain resuming from extracted text…"
+                    val resumed = BookBrain.build(
+                        bookKey = id,
+                        fileHash = fileHash,
+                        elements = stored.elements,
+                        descriptors = stored.descriptors,
+                        premiseSources = stored.premiseSources,
+                    ) { progress, label ->
+                        brainStatusText = "Book Brain $label · $progress%"
+                        brainStore.setStatus(id, fileHash, "building", progress)
+                    }
+                    withContext(Dispatchers.IO) { brainStore.saveBrain(resumed) }
+                    brainData = resumed
+                    indexedElements = resumed.elements
+                    premiseSources = resumed.premiseSources
+                    brainStatusText = "Book Brain ready · ${resumed.entities.size} entities"
+                    return@async resumed
+                }
+            }
+            brainStatusText = "Book Brain extracting book text…"
+            brainStore.setStatus(id, fileHash, "extracting", 5)
+            val extracted = extractIndex()
+            val structured = BookBrain.structureElements(extracted.first, extracted.third.second)
+            val genuinePremise = extracted.third.first.filter {
+                it.type != PremiseSourceType.METADATA_TITLE_AUTHOR
+            }
+            withContext(Dispatchers.IO) {
+                brainStore.saveExtracted(
+                    bookKey = id,
+                    fileHash = fileHash,
+                    elements = structured,
+                    locatorJson = extracted.second.mapValues { it.value.toJSON().toString() },
+                    descriptors = extracted.third.second,
+                    premiseSources = genuinePremise,
+                )
+            }
+            brainStatusText = "Book Brain reading characters, places and facts…"
+            val built = BookBrain.build(
+                bookKey = id,
+                fileHash = fileHash,
+                elements = structured,
+                descriptors = extracted.third.second,
+                premiseSources = genuinePremise,
+            ) { progress, label ->
+                brainStatusText = "Book Brain $label · $progress%"
+                brainStore.setStatus(id, fileHash, "building", progress)
+            }
+            withContext(Dispatchers.IO) { brainStore.saveBrain(built) }
+            brainData = built
+            indexedElements = built.elements
+            indexedLocators = extracted.second
+            premiseSources = built.premiseSources
+            resourceDescriptors = built.descriptors
+            brainStatusText = "Book Brain ready · ${built.entities.size} entities"
+            built
+        }
+        brainDeferred = deferred
+        return try {
+            deferred.await()
+        } catch (e: CancellationException) {
+            brainStatusText = "Book Brain indexing cancelled; it will resume from extracted text"
+            throw e
+        } catch (e: Exception) {
+            brainDeferred = null
+            brainStatusText = "Book Brain indexing failed: ${e.message ?: "unknown error"}"
+            throw e
+        }
+    }
+
     private suspend fun extractIndex():
         Triple<List<IndexedTextElement>, Map<Int, Locator>, Pair<List<PremiseSource>, List<ResourceDescriptor>>> {
         val book = publication ?: error("Book is still opening")
@@ -589,8 +680,53 @@ class ReaderActivity : FragmentActivity() {
         )
     }
 
-    private fun jumpToEvidence(evidence: BrainEvidence) {}
-    private fun evidenceButton(label:String, evidence:BrainEvidence, dismiss:()->Unit): Button = Button(this)
+    private fun jumpToEvidence(evidence: BrainEvidence) {
+        val ordinal = evidence.elementOrdinal ?: return
+        val base = indexedLocators[ordinal] ?: return
+        val element = indexedElements?.firstOrNull { it.ordinal == ordinal }
+        if (returnLocator == null) {
+            returnLocator = currentLocator
+            if (!focused) returnBar.visibility = View.VISIBLE
+        }
+        navigator?.go(
+            base.copy(
+                title = evidence.chapter,
+                text = Locator.Text(
+                    before = element?.text?.substring(
+                        maxOf(0, evidence.start - 80),
+                        evidence.start.coerceIn(0, element.text.length),
+                    ).orEmpty(),
+                    highlight = element?.text?.substring(
+                        evidence.start.coerceIn(0, element.text.length),
+                        evidence.end.coerceIn(0, element.text.length),
+                    ).orEmpty().ifBlank { evidence.text.take(120) },
+                    after = element?.text?.substring(
+                        evidence.end.coerceIn(0, element.text.length),
+                        minOf(element.text.length, evidence.end + 80),
+                    ).orEmpty(),
+                ),
+            ),
+        )
+    }
+
+    private fun evidenceButton(
+        label: String,
+        evidence: BrainEvidence,
+        dismiss: () -> Unit,
+    ): Button = Button(this).apply {
+        text = "$label\n${evidence.chapter}\n${evidence.text}"
+        isAllCaps = false
+        gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+        minHeight = dp(56)
+        isEnabled = evidence.elementOrdinal != null &&
+            indexedLocators.containsKey(evidence.elementOrdinal)
+        setOnClickListener {
+            dismiss()
+            jumpToEvidence(evidence)
+        }
+    }
+
     private fun goBackToReadingPosition() {
         val target = returnLocator ?: return
         returnLocator = null
@@ -800,8 +936,390 @@ class ReaderActivity : FragmentActivity() {
         if (prefill.isNotBlank()) runSearch()
     }
 
-    private fun showBookBrain() {}
-    private fun renderBrainCard(layout: LinearLayout, dialog: AlertDialog, card: BrainCard, anchorLocator: Locator?, cutoff: ReadingCutoff?, wholeBook: Boolean) {}
+    private fun showBookBrain() {
+        if (publication == null || navigator == null) {
+            Toast.makeText(this, "Book is still opening", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+        val statusText = dialogText(brainStatusText, 13f)
+        val searchInput = EditText(this).apply {
+            hint = "Search known characters, places, organisations…"
+            isSingleLine = true
+        }
+        val filterRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        layout.addView(statusText)
+        layout.addView(searchInput)
+        layout.addView(filterRow)
+        layout.addView(results)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Book Brain")
+            .setView(ScrollView(this).apply { addView(layout) })
+            .setNegativeButton("Close", null)
+            .create()
+        dialog.show()
+
+        var selectedType: BrainEntityType? = null
+        fun refresh() {
+            lifecycleScope.launch {
+                try {
+                    statusText.text = brainStatusText
+                    val brain = ensureBrainIndex()
+                    val elements = indexedElements.orEmpty()
+                    val cutoff = currentCutoff(elements, currentLocator, null)
+                    val overrides = withContext(Dispatchers.IO) { brainStore.overrides(id) }
+                    val entries = withContext(Dispatchers.Default) {
+                        BookBrain.browser(
+                            brain, cutoff,
+                            query = searchInput.text.toString(),
+                            type = selectedType,
+                            overrides = overrides,
+                        )
+                    }
+                    statusText.text = "Spoiler-safe up to ${cutoff?.label ?: "current page"} · " +
+                        "${entries.size} known entit${if (entries.size == 1) "y" else "ies"}"
+                    results.removeAllViews()
+                    if (entries.isEmpty()) {
+                        results.addView(dialogText("Nothing known here yet at this point in the book."))
+                    }
+                    entries.take(100).forEach { entry ->
+                        results.addView(Button(this@ReaderActivity).apply {
+                            text = buildString {
+                                append(entry.entity.name)
+                                append(" · ").append(entry.entity.type.label)
+                                append(" · ").append(entry.mentionCount).append(" mentions")
+                                append("\nFirst known: ").append(entry.firstChapter)
+                                entry.latestFact?.let { append("\n").append(it) }
+                            }
+                            isAllCaps = false
+                            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                            minHeight = dp(64)
+                            setOnClickListener {
+                                dialog.dismiss()
+                                showContext(
+                                    entry.entity.name, currentLocator,
+                                    selectedText = null, preservedCutoff = cutoff,
+                                )
+                            }
+                        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+                    }
+                    results.addView(Button(this@ReaderActivity).apply {
+                        text = "Rebuild Book Brain"
+                        isAllCaps = false
+                        setOnClickListener {
+                            isEnabled = false
+                            statusText.text = "Rebuilding Book Brain locally…"
+                            lifecycleScope.launch {
+                                try {
+                                    brainData = null
+                                    brainDeferred = null
+                                    ensureBrainIndex(forceRebuild = true)
+                                    refresh()
+                                } catch (e: Exception) {
+                                    statusText.text = e.message ?: "Book Brain rebuild failed"
+                                } finally {
+                                    isEnabled = true
+                                }
+                            }
+                        }
+                    }, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(12) })
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    statusText.text = e.message ?: "Book Brain unavailable"
+                }
+            }
+        }
+        listOf<Pair<String, BrainEntityType?>>(
+            "All" to null,
+            "Characters" to BrainEntityType.CHARACTER,
+            "Places" to BrainEntityType.PLACE,
+            "Orgs" to BrainEntityType.ORGANISATION,
+        ).forEach { (label, type) ->
+            filterRow.addView(Button(this).apply {
+                text = label
+                isAllCaps = false
+                setOnClickListener {
+                    selectedType = type
+                    refresh()
+                }
+            }, LinearLayout.LayoutParams(0, dp(48), 1f))
+        }
+        searchInput.setOnEditorActionListener { _, _, _ ->
+            refresh()
+            true
+        }
+        refresh()
+    }
+
+    private fun showBrainEntityEditor(
+        entity: BrainEntity,
+        anchorLocator: Locator?,
+        cutoff: ReadingCutoff?,
+        wholeBook: Boolean,
+    ) {
+        val actions = mutableListOf("Rename", "Hide entity")
+        if (entity.aliases.isNotEmpty()) actions += "Split an alias"
+        actions += "Merge into another entity"
+        AlertDialog.Builder(this)
+            .setTitle("Edit ${entity.name}")
+            .setItems(actions.toTypedArray()) { _, which ->
+                when (actions[which]) {
+                    "Rename" -> {
+                        val input = EditText(this).apply {
+                            setText(entity.name)
+                            setSelection(text.length)
+                            isSingleLine = true
+                        }
+                        AlertDialog.Builder(this)
+                            .setTitle("Rename entity")
+                            .setView(input)
+                            .setNegativeButton("Cancel", null)
+                            .setPositiveButton("Save") { _, _ ->
+                                val name = input.text.toString().trim()
+                                if (name.isNotBlank()) {
+                                    lifecycleScope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            brainStore.addOverride(
+                                                id, BrainOverride("rename", entity.id, value = name),
+                                            )
+                                        }
+                                        showContext(
+                                            name, anchorLocator, selectedText = null,
+                                            preservedCutoff = cutoff, wholeBook = wholeBook,
+                                        )
+                                    }
+                                }
+                            }
+                            .show()
+                    }
+                    "Hide entity" -> lifecycleScope.launch {
+                        withContext(Dispatchers.IO) {
+                            brainStore.addOverride(id, BrainOverride("hide", entity.id))
+                        }
+                        Toast.makeText(this@ReaderActivity, "Entity hidden", Toast.LENGTH_SHORT).show()
+                        showBookBrain()
+                    }
+                    "Split an alias" -> {
+                        val aliases = entity.aliases.map { it.name }.toTypedArray()
+                        AlertDialog.Builder(this)
+                            .setTitle("Split alias")
+                            .setItems(aliases) { _, aliasIndex ->
+                                val alias = aliases[aliasIndex]
+                                lifecycleScope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        brainStore.addOverride(
+                                            id, BrainOverride("split", entity.id, value = alias),
+                                        )
+                                    }
+                                    showContext(
+                                        alias, anchorLocator, selectedText = null,
+                                        preservedCutoff = cutoff, wholeBook = wholeBook,
+                                    )
+                                }
+                            }
+                            .show()
+                    }
+                    "Merge into another entity" -> lifecycleScope.launch {
+                        val brain = ensureBrainIndex()
+                        val overrides = withContext(Dispatchers.IO) { brainStore.overrides(id) }
+                        val candidates = BookBrain.browser(brain, cutoff, overrides = overrides)
+                            .filter { it.entity.id != entity.id }
+                            .take(50)
+                        val names = candidates.map { it.entity.name }.toTypedArray()
+                        AlertDialog.Builder(this@ReaderActivity)
+                            .setTitle("Merge ${entity.name} into")
+                            .setItems(names) { _, candidateIndex ->
+                                val target = candidates[candidateIndex].entity
+                                lifecycleScope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        brainStore.addOverride(
+                                            id,
+                                            BrainOverride("merge", entity.id, targetId = target.id),
+                                        )
+                                    }
+                                    showContext(
+                                        target.name, anchorLocator, selectedText = null,
+                                        preservedCutoff = cutoff, wholeBook = wholeBook,
+                                    )
+                                }
+                            }
+                            .show()
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private suspend fun renderBrainCard(
+        layout: LinearLayout,
+        dialog: AlertDialog,
+        card: BrainCard,
+        anchorLocator: Locator?,
+        cutoff: ReadingCutoff?,
+        wholeBook: Boolean,
+    ) {
+        val entity = card.entity ?: return
+        layout.removeAllViews()
+        layout.addView(dialogText(entity.name, 21f, bold = true))
+        val confidence = (entity.confidence * 100).toInt()
+        layout.addView(
+            dialogText(
+                "${entity.type.label} · $confidence% confidence · " +
+                    "${card.mentionCount} mention${if (card.mentionCount == 1) "" else "s"} " +
+                    if (wholeBook) "in the whole book" else "up to here",
+                13f,
+            ),
+        )
+        layout.addView(
+            dialogText(
+                if (wholeBook) {
+                    "Whole-book Book Brain: may reveal future events."
+                } else {
+                    "Spoiler shield on · up to ${cutoff?.label ?: "current page"}."
+                },
+                13f,
+            ),
+        )
+        if (card.aliases.isNotEmpty()) {
+            layout.addView(dialogText("Also known as: ${card.aliases.joinToString(", ")}.", 13f))
+        }
+
+        if (card.knowledge == ContextKnowledge.UNKNOWN_YET) {
+            layout.addView(dialogText("The book hasn't explained this yet.", 17f, bold = true))
+            layout.addView(
+                dialogText(
+                    "Book Brain knows the name, but the story and premise have not " +
+                        "revealed what it is by this point.",
+                ),
+            )
+        } else {
+            val summary = brainSummaryProvider.summarize(
+                BrainSummaryRequest(
+                    query = card.query,
+                    entity = entity,
+                    facts = card.factBullets.map { it.first },
+                    evidence = card.evidencePassages,
+                    cutoffLabel = cutoff?.label.orEmpty(),
+                    wholeBook = wholeBook,
+                ),
+            )
+            layout.addView(
+                dialogText(
+                    if (wholeBook) "What the book shows" else "What the book has shown so far",
+                    17f,
+                    bold = true,
+                ),
+            )
+            if (card.factBullets.isEmpty()) {
+                layout.addView(
+                    dialogText(
+                        "No explicit fact extracted yet; the strongest evidence is below.",
+                        13f,
+                    ),
+                )
+            } else {
+                card.factBullets.forEachIndexed { index, (fact, evidence) ->
+                    val bullet = summary.bullets.getOrNull(index) ?: fact.statement
+                    layout.addView(
+                        evidenceButton("• $bullet", evidence) { dialog.dismiss() },
+                        LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) },
+                    )
+                }
+            }
+            if (card.premiseFacts.isNotEmpty()) {
+                layout.addView(dialogText("Premise-safe context", 17f, bold = true))
+                card.premiseFacts.forEach { (fact, evidence) ->
+                    layout.addView(
+                        evidenceButton("• ${fact.statement}", evidence) { dialog.dismiss() },
+                        LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) },
+                    )
+                }
+            }
+            if (card.relationships.isNotEmpty()) {
+                layout.addView(dialogText("Key relationships", 17f, bold = true))
+                card.relationships.forEach { relationship ->
+                    layout.addView(Button(this@ReaderActivity).apply {
+                        text = "${relationship.name} · ${relationship.label}"
+                        isAllCaps = false
+                        gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                        setOnClickListener {
+                            dialog.dismiss()
+                            showContext(
+                                relationship.name,
+                                anchorLocator,
+                                selectedText = null,
+                                preservedCutoff = cutoff,
+                                wholeBook = wholeBook,
+                            )
+                        }
+                    }, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(6) })
+                }
+            }
+            card.firstIntroduced?.let { evidence ->
+                layout.addView(dialogText("First introduced", 16f, bold = true))
+                layout.addView(evidenceButton(evidence.label, evidence) { dialog.dismiss() })
+            }
+            card.latestDevelopment?.takeIf { it != card.firstIntroduced }?.let { evidence ->
+                layout.addView(dialogText("Latest development", 16f, bold = true))
+                layout.addView(evidenceButton(evidence.label, evidence) { dialog.dismiss() })
+            }
+            val extraEvidence = card.evidencePassages.filterNot {
+                it == card.firstIntroduced || it == card.latestDevelopment
+            }
+            if (extraEvidence.isNotEmpty()) {
+                layout.addView(dialogText("Evidence", 16f, bold = true))
+                extraEvidence.forEach { evidence ->
+                    layout.addView(
+                        evidenceButton(evidence.label, evidence) { dialog.dismiss() },
+                        LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) },
+                    )
+                }
+            }
+        }
+
+        layout.addView(Button(this@ReaderActivity).apply {
+            text = "Edit entity"
+            isAllCaps = false
+            setOnClickListener {
+                dialog.dismiss()
+                showBrainEntityEditor(entity, anchorLocator, cutoff, wholeBook)
+            }
+        }, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(12) })
+        card.narrowerQuerySuggestion?.let { suggestion ->
+            layout.addView(Button(this@ReaderActivity).apply {
+                text = "Try '$suggestion'"
+                isAllCaps = false
+                setOnClickListener {
+                    dialog.dismiss()
+                    showContext(
+                        suggestion, anchorLocator, selectedText = null,
+                        preservedCutoff = cutoff, wholeBook = wholeBook,
+                    )
+                }
+            }, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(8) })
+        }
+        if (!wholeBook) {
+            layout.addView(Button(this@ReaderActivity).apply {
+                text = "Show whole-book context (future spoilers)"
+                isAllCaps = false
+                setOnClickListener {
+                    dialog.dismiss()
+                    showContext(
+                        card.query, anchorLocator, selectedText = null,
+                        preservedCutoff = cutoff, wholeBook = true,
+                    )
+                }
+            }, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(8) })
+        }
+    }
+
     private fun showContext(
         query: String,
         anchorLocator: Locator? = currentLocator,
@@ -829,6 +1347,17 @@ class ReaderActivity : FragmentActivity() {
             try {
                 val elements = ensureIndex()
                 val cutoff = preservedCutoff ?: currentCutoff(elements, anchorLocator, selectedText)
+                val brain = brainData
+                if (brain != null) {
+                    val overrides = withContext(Dispatchers.IO) { brainStore.overrides(id) }
+                    val brainCard = withContext(Dispatchers.Default) {
+                        BookBrain.card(brain, query, cutoff, wholeBook, overrides)
+                    }
+                    if (brainCard.entity != null) {
+                        renderBrainCard(layout, dialog, brainCard, anchorLocator, cutoff, wholeBook)
+                        return@launch
+                    }
+                }
                 val summary = withContext(Dispatchers.Default) {
                     ReaderSearch.context(
                         elements = elements,
