@@ -713,9 +713,7 @@ internal object BookBrain {
             val owners = multi.filter { full ->
                 val tokens = full.split(' ').filter { it !in TITLES }
                 tokens.firstOrNull() == single || tokens.lastOrNull() == single
-            }.distinctBy { full ->
-                full.split(' ').filter { it !in TITLES }.joinToString(" ")
-            }
+            }.distinctBy { full -> union.find(full) }
             if (owners.size == 1) {
                 val ownerSpans = byName[owners.single()].orEmpty()
                 val personLike = ownerSpans.any {
@@ -734,7 +732,9 @@ internal object BookBrain {
 
     private fun canonicalName(group: List<CandidateSpan>): String {
         val counts = group.groupingBy { it.name }.eachCount()
-        return counts.entries.sortedWith(
+        // Prefer a usable everyday name to a verbose named epithet when both are observed.
+        val ordinary = counts.filterKeys { name -> " the " !in normalize(name) }
+        return ordinary.ifEmpty { counts }.entries.sortedWith(
             compareByDescending<Map.Entry<String, Int>> { entry ->
                 val tokens = normalize(entry.key).split(' ').filter { it !in TITLES }
                 var score = entry.value * 2 + tokens.size * 4
@@ -911,7 +911,7 @@ internal object BookBrain {
         val identityNouns = "cat|dog|horse|bird|rabbit|pet|doctor|captain|king|queen|prince|princess|soldier|wizard|teacher|scientist|engineer"
         // Case-sensitive descriptive nouns: "the Queen Anne Chonk" is a name,
         // not an assertion of royal status. Never interpret a prefix of a longer known name.
-        val identityPattern = Regex("""\b($nameAlternation)\b\s+(?:the|a|an)\s+($identityNouns)\b(?!\s+\p{Lu})""")
+        val identityPattern = Regex("""\b($nameAlternation)\b\s+(the|a|an)\s+($identityNouns)\b(?!\s+\p{Lu})""")
         val namedIdentityPattern = Regex("""\b($identityNouns)\s+(?:named|called)\s+($nameAlternation)\b""")
         val factPattern11 = Regex("""\b($nameAlternation)\b[^.;:]{0,30}\b(?:is|was)\s+($nameAlternation)(?:['’]s)\s+$relation\b""", RegexOption.IGNORE_CASE)
 
@@ -921,9 +921,9 @@ internal object BookBrain {
                 // Explicit epithet, e.g. "Donut the cat". Retain the source wording.
                 identityPattern.findAll(text).forEach { match ->
                     val subject = resolve(match.groupValues[1]) ?: return@forEach
-                    val noun = match.groupValues[2]
+                    val noun = match.groupValues[3]
                     addFact(source, sentence, subject.name, BrainFactKind.DEFINITION,
-                        "${subject.name} is ${if (noun.first() in "aeiou") "an" else "a"} $noun",
+                        "${subject.name} is ${match.groupValues[2]} $noun",
                         objectText = noun, confidence = 0.90)
                 }
                 namedIdentityPattern.findAll(text).forEach { match ->
