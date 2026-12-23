@@ -13,6 +13,7 @@ internal data class CodexBoundary(
     val href: String,
     val textHash: String,
     val chapter: String,
+    val selector: String? = null,
 )
 
 internal data class CodexNote(
@@ -48,24 +49,53 @@ internal object PersonalCodexRules {
         val element = elements.firstOrNull { it.ordinal == c.elementOrdinal } ?: return null
         if (c.charLimit !in 0..element.text.length) return null
         return CodexBoundary(element.ordinal, c.charLimit, ReaderSearch.hrefKey(element.href),
-            hash(element.text), element.chapter.take(500))
+            hash(element.text), element.chapter.take(500), element.cssSelector?.takeIf { it.length <= 4096 })
     }
 
-    /** Do not trust an ordinal alone after reindexing. A moved or ambiguous block fails closed. */
-    fun resolve(boundary: CodexBoundary?, elements: List<IndexedTextElement>): Pair<Int, Int>? {
-        val b = boundary ?: return null
-        val matches = elements.filter { ReaderSearch.hrefKey(it.href) == b.href && b.offset <= it.text.length &&
-            hash(it.text) == b.textHash }
-        val element = matches.singleOrNull() ?: return null
-        return element.ordinal to b.offset
+    /** Cache hashes only in resources actually referenced by notes. */
+    class Shield(private val elements: List<IndexedTextElement>, private val cutoff: ReadingCutoff?, private val wholeBook: Boolean) {
+        private val resources by lazy { elements.groupBy { ReaderSearch.hrefKey(it.href) } }
+        private val hashes = mutableMapOf<Int, String>()
+        private val resolved = mutableMapOf<CodexBoundary, Pair<Int, Int>?>()
+
+        fun resolve(boundary: CodexBoundary?): Pair<Int, Int>? {
+            val b = boundary ?: return null
+            return resolved.getOrPut(b) {
+                val matches = resources[b.href].orEmpty().filter {
+                    b.offset <= it.text.length && (b.selector == null || it.cssSelector == b.selector) &&
+                        hashes.getOrPut(it.ordinal) { hash(it.text) } == b.textHash
+                }
+                matches.singleOrNull()?.let { it.ordinal to b.offset }
+            }
+        }
+
+        fun visible(row: CodexNote): Boolean {
+            if (row.deleted) return false
+            if (wholeBook) return true
+            val c = cutoff ?: return false
+            if (row.wholeBookOnly) return false
+            val (ordinal, offset) = resolve(row.boundary) ?: return false
+            return ordinal < c.elementOrdinal || (ordinal == c.elementOrdinal && offset <= c.charLimit)
+        }
     }
 
-    fun visible(row: CodexNote, elements: List<IndexedTextElement>, cutoff: ReadingCutoff?, wholeBook: Boolean): Boolean {
-        if (row.deleted) return false
-        if (wholeBook) return true
-        if (row.wholeBookOnly || cutoff == null) return false
-        val (ordinal, offset) = resolve(row.boundary, elements) ?: return false
-        return ordinal < cutoff.elementOrdinal || (ordinal == cutoff.elementOrdinal && offset <= cutoff.charLimit)
+    fun resolve(boundary: CodexBoundary?, elements: List<IndexedTextElement>): Pair<Int, Int>? =
+        Shield(elements, null, false).resolve(boundary)
+
+    fun visible(row: CodexNote, elements: List<IndexedTextElement>, cutoff: ReadingCutoff?, wholeBook: Boolean): Boolean =
+        Shield(elements, cutoff, wholeBook).visible(row)
+
+    // Moving a note to another identity may itself reveal a later discovery.
+    // Preserve the later of its original scope and the scope of the reassignment.
+    fun moveScope(row: CodexNote, to: String, boundary: CodexBoundary?, wholeBook: Boolean,
+                  elements: List<IndexedTextElement>): CodexNote {
+        val shield = Shield(elements, null, false)
+        val old = shield.resolve(row.boundary)
+        val next = shield.resolve(boundary)
+        val later = if (old == null || next == null) row.boundary
+            else if (old.first > next.first || (old.first == next.first && old.second >= next.second)) row.boundary else boundary
+        return row.copy(entityId = to, boundary = later,
+            wholeBookOnly = row.wholeBookOnly || wholeBook || old == null || next == null)
     }
 
     /** Exact selected passage within one indexed block; ambiguous passages are never offered by the shield. */
@@ -147,7 +177,7 @@ internal object PersonalCodexRules {
         require(row.wholeBookOnly || row.boundary != null) { "Missing spoiler boundary" }
         row.boundary?.let {
             require(it.ordinal >= 0 && it.offset >= 0 && it.href.length in 1..4096 && it.chapter.length <= 500)
-            require(it.textHash.matches(Regex("[a-f0-9]{64}")))
+            require(it.textHash.matches(Regex("[a-f0-9]{64}")) && (it.selector?.length ?: 0) <= 4096)
         }
         require(row.sourceLocator.length <= 64000)
         if (row.sourceLocator.isNotBlank()) {
@@ -166,7 +196,8 @@ internal object PersonalCodexRules {
             array.put(JSONObject().put("id", row.id).put("entityId", row.entityId).put("entityName", row.entityName)
                 .put("kind", row.kind).put("text", row.text).put("wholeBookOnly", row.wholeBookOnly)
                 .put("boundary", if (b == null) JSONObject.NULL else JSONObject().put("ordinal", b.ordinal)
-                    .put("offset", b.offset).put("href", b.href).put("hash", b.textHash).put("chapter", b.chapter))
+                    .put("offset", b.offset).put("href", b.href).put("hash", b.textHash).put("chapter", b.chapter)
+                    .put("selector", b.selector ?: JSONObject.NULL))
                 .put("sourceLocator", row.sourceLocator).put("excerpt", row.excerpt)
                 .put("created", row.created).put("modified", row.modified).put("deleted", row.deleted))
         }
@@ -180,7 +211,7 @@ internal object PersonalCodexRules {
         val rows = (0 until json.length()).map { i ->
             val j = json.getJSONObject(i)
             val b = j.optJSONObject("boundary")?.let {
-                CodexBoundary(it.getInt("ordinal"), it.getInt("offset"), it.getString("href"), it.getString("hash"), it.getString("chapter"))
+                CodexBoundary(it.getInt("ordinal"), it.getInt("offset"), it.getString("href"), it.getString("hash"), it.getString("chapter"), it.optString("selector").takeIf { value -> value.isNotBlank() && value != "null" })
             }
             CodexNote(j.getString("id"), j.getString("entityId"), j.getString("entityName"),
                 j.getString("kind"), j.getString("text"), b, j.getBoolean("wholeBookOnly"),
@@ -223,21 +254,21 @@ internal class PersonalCodexStore(private val prefs: SharedPreferences, bookId: 
     }
 
     /** Preserve original entity label and spoiler boundary when the user explicitly merges entities. */
-    fun move(from: String, to: String, overrides: List<BrainOverride>) = synchronized(lock) {
+    fun move(from: String, to: String, boundary: CodexBoundary?, wholeBook: Boolean, elements: List<IndexedTextElement>) = synchronized(lock) {
         require(from != to && to.isNotBlank())
         val rows = list()
         val now = System.currentTimeMillis()
         val updated = rows.map {
-            if (!it.deleted && PersonalCodexRules.belongs(it, from, overrides))
-                it.copy(entityId = to, modified = maxOf(now, it.modified + 1)) else it
+            if (!it.deleted && it.entityId == from)
+                PersonalCodexRules.moveScope(it, to, boundary, wholeBook, elements).copy(modified = maxOf(now, it.modified + 1)) else it
         }
         if (updated != rows) save(updated)
     }
 
-    fun reassign(noteId: String, to: String) = synchronized(lock) {
+    fun reassign(noteId: String, to: String, boundary: CodexBoundary?, wholeBook: Boolean, elements: List<IndexedTextElement>) = synchronized(lock) {
         val rows = list()
         require(rows.any { it.id == noteId && !it.deleted })
-        save(rows.map { if (it.id == noteId) it.copy(entityId = to,
-            modified = maxOf(System.currentTimeMillis(), it.modified + 1)) else it })
+        save(rows.map { if (it.id == noteId) PersonalCodexRules.moveScope(it, to, boundary, wholeBook, elements)
+            .copy(modified = maxOf(System.currentTimeMillis(), it.modified + 1)) else it })
     }
 }
