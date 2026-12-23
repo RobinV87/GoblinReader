@@ -705,7 +705,7 @@ internal object BookBrain {
             compareByDescending<Map.Entry<String, Int>> { entry ->
                 val tokens = normalize(entry.key).split(' ').filter { it !in TITLES }
                 var score = entry.value * 2 + tokens.size * 4
-                if (Regex("""[a-z][A-Z]""").containsMatchIn(entry.key)) score += 4
+                if (Regex("""[a-z][A-Z]""").containsMatchIn(entry.key)) score += 16
                 if (normalize(entry.key).split(' ').firstOrNull() in TITLES) score += 2
                 score
             }.thenByDescending { it.key.length },
@@ -1001,7 +1001,10 @@ internal object BookBrain {
             when (override.action) {
                 "rename" -> entities = entities.map {
                     if (it.id == override.entityId && override.value.isNotBlank()) {
-                        it.copy(name = override.value)
+                        it.copy(name = override.value, aliases = (it.aliases + BrainAlias(
+                            it.name, normalize(it.name), it.firstOrdinal, it.firstStart,
+                            explicit = true, premise = it.firstOrdinal < 0,
+                        )).distinctBy { alias -> alias.normalized })
                     } else it
                 }
                 "hide" -> entities = entities.map {
@@ -1114,6 +1117,10 @@ internal object BookBrain {
                         (wholeBook || alias.premise ||
                             revealed(alias.firstOrdinal, alias.firstStart, cutoff, false))
                 }
+            } ?:
+            visibleEntities.singleOrNull { entity ->
+                val tokens = normalize(entity.name).split(' ')
+                tokens.firstOrNull() in TITLES && tokens.drop(1).joinToString(" ") == normalized
             } ?:
             visibleEntities.filter {
                 normalize(it.name).startsWith(normalized) && normalized.length >= 4
