@@ -169,7 +169,11 @@ class ReaderActivity : FragmentActivity() {
         returnBar.setPadding(toolbarInset + dp(8), dp(4), toolbarInset + dp(8), dp(4))
         header.setPadding(pageInset + dp(16), dp(8), pageInset + dp(16), dp(8))
         for (i in 0 until controls.childCount) {
-            (controls.getChildAt(i) as? Button)?.textSize = ReaderChromeLayout.toolbarTextSize(width)
+            (controls.getChildAt(i) as? Button)?.apply {
+                textSize = ReaderChromeLayout.toolbarTextSize(width)
+                val tool = tag as ReaderTool
+                text = if (ReaderChromeLayout.showToolLabels(width, resources.configuration.fontScale)) tool.label else ""
+            }
         }
     }
 
@@ -1893,7 +1897,7 @@ class ReaderActivity : FragmentActivity() {
     }
 
     private fun showSettings() {
-        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 0, 32, 0) }
+        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), 0, dp(16), dp(12)) }
         fun choice(label: String, key: String, names: List<String>) {
             layout.addView(Button(this).apply {
                 fun update() { text = "$label: ${names[prefs.getInt(key, 0).coerceIn(names.indices)]}" }
@@ -1928,7 +1932,12 @@ class ReaderActivity : FragmentActivity() {
         slider("Font size %", "zoom", 100, 70, 220)
         slider("Margins", "margin", 20, 8, 48)
         slider("Line spacing %", "spacing", 150, 110, 200)
-        AlertDialog.Builder(this).setTitle("Reading settings").setView(layout).setPositiveButton("Done", null).show()
+        val dialog = AlertDialog.Builder(this)
+            .setCustomTitle(brainDialogTitle("Reading settings"))
+            .setView(ScrollView(this).apply { addView(layout) })
+            .setPositiveButton("Done", null).create()
+        showBrainDialog(dialog, layout)
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(brainAccent())
     }
 
     override fun onUserInteraction() {
