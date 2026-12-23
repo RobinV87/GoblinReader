@@ -200,6 +200,17 @@ internal object BookBrain {
         "his", "her", "their", "our", "your", "my", "chapter", "part", "book", "section",
         "de", "het", "een", "van", "der", "den", "ten", "ter", "die", "dat", "en",
     )
+    private val NON_NAME_WORDS = setOf(
+        "i", "he", "she", "it", "we", "you", "they", "who", "what", "where", "why", "how",
+        "like", "so", "well", "yes", "no", "okay", "ok", "oh", "hey", "hello", "now", "later",
+        "there", "here", "look", "listen", "please", "sorry", "thanks", "thank", "per",
+        "however", "although", "because", "meanwhile", "perhaps", "maybe", "instead", "apparently",
+        "really", "just", "even", "never", "always", "still", "suddenly", "finally", "actually",
+        "someone", "something", "everyone", "everything", "nothing", "nobody",
+    )
+    private val PRONOUN_CONTRACTION = Regex(
+        """(?i)^(?:i|you|he|she|it|we|they|that|there|what|who|where|how)['’](?:m|d|ll|re|ve|s)\b""",
+    )
     private val GENERIC_TOKENS = setOf(
         "park", "city", "town", "village", "island", "kingdom", "empire", "world", "house",
         "school", "company", "corporation", "incident", "files", "file", "project", "group",
@@ -215,12 +226,12 @@ internal object BookBrain {
     private val ORG_WORDS = setOf(
         "company", "corporation", "corp", "inc", "ltd", "technologies", "technology", "systems",
         "laboratories", "labs", "institute", "university", "bank", "agency", "department",
-        "ministry", "foundation", "industries", "enterprises", "group", "holdings",
+        "ministry", "foundation", "industries", "enterprises", "group", "holdings", "syndicate",
     )
     private val PLACE_WORDS = setOf(
         "park", "island", "city", "town", "village", "kingdom", "empire", "palace", "castle",
         "mountain", "mountains", "river", "lake", "sea", "ocean", "forest", "desert", "valley",
-        "harbour", "harbor", "port", "station", "school", "academy", "hospital", "prison",
+        "harbour", "harbor", "port", "station", "school", "academy", "hospital", "prison", "dungeon",
     )
     private val FACTION_WORDS = setOf(
         "order", "council", "clan", "tribe", "guild", "house", "family", "army", "fleet",
@@ -440,6 +451,7 @@ internal object BookBrain {
                     ?: descriptor?.title?.takeIf {
                         it.isNotBlank() && headingKind(it) != HeadingKind.DOCUMENT
                     }
+                    ?: element.chapter.takeIf { it.isNotBlank() && headingKind(it) != HeadingKind.DOCUMENT }
                     ?: "Section ${element.resourceIndex + 1}"
             }
             val kind = if (element.role.contains("heading", ignoreCase = true)) {
@@ -515,14 +527,18 @@ internal object BookBrain {
         sentences(element.text).forEach { sentence ->
             pattern.findAll(sentence.text).forEach { match ->
                 var name = match.value.trim().trim(',', ';', ':', '(', ')', '[', ']', '"', '“', '”')
-                name = name.replace(Regex("""['’]s$"""), "")
+                if (PRONOUN_CONTRACTION.containsMatchIn(name)) return@forEach
+                val article = Regex("""^(?:The|A|An)\s+""").find(name)?.value.orEmpty()
+                name = name.removePrefix(article)
+                name = name.replace(Regex("""['’]s$"""), "").trimEnd('.')
                 name = name.replace(Regex("""\s+(of|the|de|van|von|der|den|ten|ter|and|for)$""", RegexOption.IGNORE_CASE), "")
-                if (!isCandidateName(name, sentence.text, match.range.first, forced)) return@forEach
+                val nameStart = match.range.first + article.length
+                if (!isCandidateName(name, sentence.text, nameStart, forced)) return@forEach
                 result += CandidateSpan(
                     name = name,
                     element = element,
-                    start = sentence.start + match.range.first,
-                    end = sentence.start + match.range.first + name.length,
+                    start = sentence.start + nameStart,
+                    end = sentence.start + nameStart + name.length,
                     sentence = sentence,
                     premise = premise,
                     sourceLabel = sourceLabel,
@@ -577,6 +593,10 @@ internal object BookBrain {
     ): Boolean {
         val tokens = normalize(name).split(' ').filter { it.isNotBlank() }
         if (tokens.isEmpty()) return false
+        if (PRONOUN_CONTRACTION.containsMatchIn(name)) return false
+        if (tokens.first() in NON_NAME_WORDS || tokens.first() in STOP_WORDS) return false
+        if (tokens.any { it in NON_NAME_WORDS }) return false
+        if (tokens.size == 1 && tokens.single() in TITLES) return false
         if (tokens.all { it in STOP_WORDS }) return false
         if (tokens.size == 1 && tokens.single() in GENERIC_TOKENS) return false
         if (tokens.size == 1 && tokens.single() in STOP_WORDS) return false
@@ -584,13 +604,8 @@ internal object BookBrain {
             Regex("""[a-z][A-Z]""").containsMatchIn(name) ||
             (name.length >= 2 && name.all { it.isUpperCase() || it.isDigit() } && name.any { it.isLetter() })
         if (distinctive || tokens.size > 1 || forced) return true
-        // A lone capitalised word at sentence start may just be grammar.
-        val before = sentence.substring(0, offsetInSentence).trim()
-        if (before.isEmpty() || before.endsWith("\"") || before.endsWith("“")) {
-            val lower = sentence.lowercase(Locale.ROOT)
-            val cues = listOf(" said", " asked", " replied", " whispered", " shouted", " smiled", " nodded")
-            return cues.any { it in lower }
-        }
+        // Keep sentence-initial candidates provisionally. The grouping pass
+        // requires independent evidence before accepting ordinary single words.
         return true
     }
 
@@ -646,7 +661,11 @@ internal object BookBrain {
                     .containsMatchIn(it.sentence.text)
             }
             val definition = occurrences.any { explanatoryScore(it) >= 5 }
-            occurrences.any { it.forced } || occurrences.size >= 2 || distinctive ||
+            val independentMention = occurrences.any { span ->
+                val before = span.element.text.substring(span.sentence.start, span.start).trim()
+                before.any { it.isLetterOrDigit() }
+            }
+            occurrences.any { it.forced } || (occurrences.size >= 2 && independentMention) || distinctive ||
                 tokens.size > 1 || titlePattern || dialogue || definition
         }.keys.toMutableSet()
 
@@ -719,11 +738,15 @@ internal object BookBrain {
         fun add(type: BrainEntityType, points: Int) {
             scores[type] = (scores[type] ?: 0) + points
         }
-        if (tokens.any { it in ORG_WORDS }) add(BrainEntityType.ORGANISATION, 6)
-        if (tokens.any { it in PLACE_WORDS }) add(BrainEntityType.PLACE, 6)
+        if (tokens.any { it in ORG_WORDS }) add(BrainEntityType.ORGANISATION, 12)
+        if (tokens.any { it in PLACE_WORDS }) add(BrainEntityType.PLACE, 12)
         if (tokens.any { it in FACTION_WORDS }) add(BrainEntityType.FACTION, 4)
         if (tokens.any { it in OBJECT_WORDS }) add(BrainEntityType.OBJECT, 4)
         if (tokens.firstOrNull() in TITLES) add(BrainEntityType.CHARACTER, 7)
+        if (group.any { span ->
+                Regex("""\b${Regex.escape(span.name)}\s+(?:(?:is|was)\s+)?(?:the|a|an)\s+(?:cat|dog|horse|bird|rabbit|pet)\b""",
+                    RegexOption.IGNORE_CASE).containsMatchIn(span.sentence.text)
+            }) add(BrainEntityType.CHARACTER, 12)
         if (Regex("""\b(company|corporation|founded|hired|employees|chief executive|director of)\b""").containsMatchIn(context)) {
             add(BrainEntityType.ORGANISATION, 4)
         }
@@ -759,6 +782,8 @@ internal object BookBrain {
         if (span.element.role.contains("heading", ignoreCase = true)) score -= 6
         if (span.element.headingKind == HeadingKind.DOCUMENT.name) score -= 10
         if (Regex("""\b(is|was|are|were)\s+(a|an|the)\b""").containsMatchIn(lower)) score += 5
+        if (Regex("""\b${Regex.escape(span.name)}\s+(?:the|a|an)\s+(?:cat|dog|horse|bird|rabbit|pet|doctor|captain|king|queen|prince|princess|soldier|wizard|teacher|scientist|engineer)\b""",
+                RegexOption.IGNORE_CASE).containsMatchIn(sentence)) score += 6
         if (Regex(""",\s+(a|an|the)\s+[^,]{3,80},""").containsMatchIn(sentence)) score += 5
         if (Regex("""\b(founded|created|built|owned|operated|runs|ran|hired|works for|worked for|member of|located in|lives in|lived in|wife|husband|sister|brother|mother|father|daughter|son)\b""").containsMatchIn(lower)) score += 4
         if (Regex("""\b(said|asked|replied|whispered|shouted)\b""").containsMatchIn(lower)) score += 2
@@ -868,11 +893,18 @@ internal object BookBrain {
         val factPattern8 = Regex("""\b($nameAlternation)\b[^.;:]{0,40}\b(?:was|were)\s+(founded|created|built|owned|operated|run)\s+by\s+($nameAlternation)\b""", RegexOption.IGNORE_CASE)
         val factPattern9 = Regex("""\b($nameAlternation)\b[^.;:]{0,50}\b(?:lives|lived|located|based|situated)\s+(?:in|at|on)\s+($nameAlternation)\b""", RegexOption.IGNORE_CASE)
         val factPattern10 = Regex("""\b($nameAlternation)(?:['’]s)\s+$relation\s+(?:is|was)\s+($nameAlternation)\b""", RegexOption.IGNORE_CASE)
+        // Restrict unpunctuated apposition to explicit identity nouns, not arbitrary following prose.
+        val identityPattern = Regex("""\b($nameAlternation)\b\s+(?:the|a|an)\s+(cat|dog|horse|bird|rabbit|pet|doctor|captain|king|queen|prince|princess|soldier|wizard|teacher|scientist|engineer)\b""", RegexOption.IGNORE_CASE)
         val factPattern11 = Regex("""\b($nameAlternation)\b[^.;:]{0,30}\b(?:is|was)\s+($nameAlternation)(?:['’]s)\s+$relation\b""", RegexOption.IGNORE_CASE)
 
         sources.forEach { source ->
             sentences(source.element.text).forEach { sentence ->
                 val text = sentence.text
+                // Explicit epithet, e.g. "Donut the cat". Retain the source wording.
+                identityPattern.findAll(text).forEach { match ->
+                    addFact(source, sentence, match.groupValues[1], BrainFactKind.DEFINITION,
+                        "${match.groupValues[1]} is ${match.value.substring(match.groupValues[1].length).trim()}", confidence = 0.90)
+                }
                 // Definition / apposition.
                 factPattern0
                     .findAll(text).forEach { match ->
@@ -1231,7 +1263,7 @@ internal object BookBrain {
             }
         }
         effective.edges.filter {
-            (it.firstId == entity.id || it.secondId == entity.id) &&
+            it.weight >= 2 && (it.firstId == entity.id || it.secondId == entity.id) &&
                 (wholeBook || revealed(it.firstOrdinal, 0, cutoff, false))
         }.sortedByDescending { it.weight }.take(5).forEach { edge ->
             val otherId = if (edge.firstId == entity.id) edge.secondId else edge.firstId
@@ -1240,7 +1272,7 @@ internal object BookBrain {
                 relationships += BrainRelationship(
                     entityId = other.id,
                     name = other.name,
-                    label = "Often appears near (${edge.weight} passages, heuristic)",
+                    label = "Mentioned together in ${edge.weight} passages",
                     heuristic = true,
                 )
             }
@@ -1249,8 +1281,10 @@ internal object BookBrain {
             compareByDescending<BrainMention> { it.explanatoryScore }
                 .thenBy { it.elementOrdinal },
         )
+        val firstMention = storyMentions.firstOrNull()
+        val latestFact = storyFacts.maxWithOrNull(compareBy<BrainFact> { it.elementOrdinal }.thenBy { it.start })
         val evidence = (rankedMentions.take(3) + listOfNotNull(storyMentions.lastOrNull()))
-            .distinctBy { Triple(it.elementOrdinal, it.start, it.end) }
+            .distinctBy { normalize(it.sentence) }
             .take(4)
             .map { mentionEvidence(it) }
         return BrainCard(
@@ -1261,10 +1295,11 @@ internal object BookBrain {
             factBullets = storyFacts.map { it to factEvidence(it) },
             premiseFacts = premiseFacts.map { it to factEvidence(it) },
             relationships = relationships.take(8),
-            firstIntroduced = (rankedMentions.firstOrNull() ?: storyMentions.firstOrNull())
-                ?.let { mentionEvidence(it, "First introduced") },
-            latestDevelopment = (storyFacts.maxByOrNull { it.elementOrdinal }?.let { factEvidence(it, "Latest development") }
-                ?: informative.maxByOrNull { it.elementOrdinal }?.let { mentionEvidence(it, "Latest development") }),
+            firstIntroduced = firstMention?.let { mentionEvidence(it, "First introduced") },
+            latestDevelopment = latestFact?.takeIf { fact ->
+                fact.kind == BrainFactKind.EVENT &&
+                    normalize(fact.evidence) != firstMention?.let { normalize(it.sentence) }
+            }?.let { factEvidence(it, "Latest development") },
             evidencePassages = evidence,
             mentionCount = storyMentions.size,
             informativeMentionCount = informative.size,

@@ -232,4 +232,30 @@ class BookBrainTest {
         assertTrue(BookBrainInvalidation.needsRebuild("hash", 1, "building", "hash"))
         assertTrue(BookBrainInvalidation.needsRebuild(null, null, null, "hash"))
     }
+
+    @Test
+    fun rejectsGrammarFragmentsAndRecognisesExplicitIdentity() {
+        val lines = listOf(
+            element(0, "I’d said it before. I’m ready. She’d said so. Like I said, I’d wait. Mrs. spoke."),
+            element(1, "Let me tell you about Donut the cat. Donut watched Beatrice."),
+            element(2, "A Syndicate observer watched the World Dungeon. The World Dungeon opened."),
+            element(3, "The Syndicate issued a warning. Donut slept."),
+            element(4, "Donut was a secret monarch."),
+        )
+        val graph = BookBrain.build("test", "hash", lines, emptyList(), emptyList())
+        val cutoff = ReadingCutoff(3, 10_000)
+        val entries = BookBrain.browser(graph, cutoff)
+        val names = entries.map { BookBrain.normalize(it.entity.name) }
+        assertTrue(names.none { it in setOf("i d", "i m", "she d", "like i", "mrs", "a syndicate", "the syndicate") })
+        assertEquals(1, names.count { it == "syndicate" })
+        val card = BookBrain.card(graph, "Donut", cutoff)
+        assertEquals(BrainEntityType.CHARACTER, card.entity!!.type)
+        assertTrue(card.factBullets.any { it.first.statement.contains("the cat") })
+        assertTrue(card.factBullets.none { it.first.statement.contains("monarch") })
+        assertTrue(card.relationships.none { it.heuristic && it.name == "Beatrice" })
+        assertEquals(1, card.firstIntroduced!!.elementOrdinal)
+        assertNull(card.latestDevelopment)
+        assertEquals(BrainEntityType.PLACE, BookBrain.resolveEntity(graph, "World Dungeon", cutoff, false)!!.type)
+    }
+
 }
