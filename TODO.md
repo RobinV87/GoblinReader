@@ -23,7 +23,7 @@ These are shipped capabilities; full compatibility, optional integration, and mi
 
 - [ ] Recover and reconcile bookmarks and editable notes from [PR #17](https://github.com/RobinV87/GoblinReader/pull/17); do not blindly merge the stale branch.
 - [ ] Add persistent text highlights with selectable colors, editing, deletion and jump-to-source navigation.
-- [ ] Add chapter progress and reading-time estimates based on reading-session data; handle insufficient data gracefully.
+- [ ] Add chapter/section and book percentages, publisher page markers or estimated edition pages, stable EPUB locations and section screen pagination; configurable display modes without time estimates.
 - [ ] Verify annotation persistence across restart, font changes, orientation, updated rendering and backup/restore. Preserve existing library and reading progress.
 
 ## Phase 7B — Goblin Lexicon
