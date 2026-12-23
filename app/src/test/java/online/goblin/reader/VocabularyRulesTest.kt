@@ -67,4 +67,16 @@ class VocabularyRulesTest {
         assertThrows(IllegalArgumentException::class.java) { VocabularyRules.encode(listOf(entry().copy(note = "x".repeat(4001)))) }
         assertThrows(IllegalArgumentException::class.java) { VocabularyRules.encode(listOf(entry(), entry())) }
     }
+
+    @Test fun importedDictionaryAttributionSurvivesVocabularyBackup() {
+        val row = entry().copy(dictionaryAttribution = "Imported dictionary: My glossary", dictionarySource = "My own notes")
+        val restored = VocabularyRules.decode(VocabularyRules.encode(listOf(row))).single()
+        assertEquals("Imported dictionary: My glossary", VocabularyRules.attribution(restored))
+        assertEquals("My own notes", VocabularyRules.definitionSource(restored))
+        assertTrue(VocabularyRules.csv(listOf(restored)).contains("My glossary"))
+        val merged = VocabularyRules.record(listOf(restored), entry().copy(id = other, definition = "Another sense", modified = 2)).second
+        assertTrue(merged.dictionaryAttribution.contains("My glossary"))
+        assertTrue(merged.dictionaryAttribution.contains("WordNet"))
+    }
+
 }
