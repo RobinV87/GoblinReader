@@ -76,6 +76,9 @@ class ReaderActivity : FragmentActivity() {
     private lateinit var root: LinearLayout
     private lateinit var controls: LinearLayout
     private lateinit var returnBar: LinearLayout
+    private lateinit var readingProgress: android.widget.ProgressBar
+    private lateinit var progressLabel: TextView
+    private lateinit var footer: LinearLayout
     private var currentLocator: Locator? = null
     private var returnLocator: Locator? = null
     private var indexedElements: List<IndexedTextElement>? = null
@@ -100,6 +103,7 @@ class ReaderActivity : FragmentActivity() {
         focused = value
         controls.visibility = if (value) View.GONE else View.VISIBLE
         status.visibility = if (value) View.GONE else View.VISIBLE
+        footer.visibility = if (value) View.GONE else View.VISIBLE
         if (::returnBar.isInitialized) {
             returnBar.visibility = if (!value && returnLocator != null) View.VISIBLE else View.GONE
         }
@@ -153,6 +157,11 @@ class ReaderActivity : FragmentActivity() {
         val fg = theme.chromeForegroundColor
         root.setBackgroundColor(bg)
         status.setTextColor(fg)
+        progressLabel.setTextColor(fg)
+        readingProgress.progressTintList = android.content.res.ColorStateList.valueOf(brainAccent())
+        readingProgress.progressBackgroundTintList = android.content.res.ColorStateList.valueOf(androidx.core.graphics.ColorUtils.blendARGB(bg, fg, 0.15f))
+        window.navigationBarColor = bg
+        window.statusBarColor = bg
         for (i in 0 until controls.childCount) (controls.getChildAt(i) as? Button)?.apply {
             setTextColor(fg)
             background = GradientDrawable().apply { setColor(Color.TRANSPARENT); cornerRadius = dp(12).toFloat() }
@@ -174,22 +183,29 @@ class ReaderActivity : FragmentActivity() {
         if (!id.matches(Regex("[a-f0-9]{64}"))) { finish(); return }
         sessions = ReadingSessions(this, id)
         root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        controls = LinearLayout(this).apply { setPadding(dp(8), dp(4), dp(8), dp(4)) }
+        controls = LinearLayout(this).apply { gravity = Gravity.CENTER; setPadding(dp(8), dp(4), dp(8), dp(4)) }
         fun button(label: String, action: () -> Unit) {
-            controls.addView(Button(this).apply { text = label; isAllCaps = false; textSize = 14f; elevation = 0f; minHeight = dp(48); setOnClickListener { action() } }, LinearLayout.LayoutParams(0, dp(48), 1f))
+            controls.addView(Button(this).apply {
+                text = label; contentDescription = label; isAllCaps = false
+                textSize = 12f; elevation = 0f; minHeight = dp(48); minimumWidth = 0; minWidth = 0
+                setPadding(dp(2), 0, dp(2), 0)
+                maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+                setOnClickListener { action() }
+            }, if (resources.configuration.screenWidthDp >= 600) LinearLayout.LayoutParams(dp(104), dp(48))
+               else LinearLayout.LayoutParams(0, dp(48), 1f))
         }
         button("Library") { finish() }
-        button("Contents") { showContents() }
+        button("Chapters") { showContents() }
         button("Search") { showSearch() }
-        button("Brain") { showBookBrain() }
-        button("Settings") { showSettings() }
+        button("Codex") { showBookBrain() }
+        button("Aa") { showSettings() }
         root.addView(controls)
         returnBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(dp(8), 0, dp(8), dp(4))
             visibility = View.GONE
             addView(Button(this@ReaderActivity).apply {
-                text = "Back to reading position"
+                text = "↶  Return to reading"
                 isAllCaps = false
                 textSize = 14f
                 elevation = 0f
@@ -212,7 +228,32 @@ class ReaderActivity : FragmentActivity() {
         status = TextView(this).apply { text = "Opening book…"; textSize = 13f; setPadding(dp(16), dp(4), dp(16), dp(8)); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
         root.addView(status)
         container = FrameLayout(this).apply { id = View.generateViewId() }
-        root.addView(container, LinearLayout.LayoutParams(-1, 0, 1f))
+        val readingArea = FrameLayout(this)
+        readingArea.addView(container, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+        root.addView(readingArea, LinearLayout.LayoutParams(-1, 0, 1f))
+        readingArea.addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
+            val width = right - left
+            val spread = prefs.getBoolean("two_pages", false) &&
+                resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            val target = if (spread) width else width.coerceAtMost(dp(760))
+            val params = container.layoutParams as FrameLayout.LayoutParams
+            if (target > 0 && params.width != target) {
+                params.width = target
+                container.layoutParams = params
+            }
+        }
+        footer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(4), dp(20), dp(8))
+        }
+        progressLabel = TextView(this).apply { textSize = 12f; gravity = Gravity.END; text = "Reading" }
+        readingProgress = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 1000
+            contentDescription = "Book reading progress"
+        }
+        footer.addView(progressLabel)
+        footer.addView(readingProgress, LinearLayout.LayoutParams(-1, dp(4)))
+        root.addView(footer)
         setContentView(root)
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
@@ -260,7 +301,7 @@ class ReaderActivity : FragmentActivity() {
                         .onSuccess {
                             brainStatusText = "Book Brain text ready"
                             if (status.text == (book.metadata.title ?: "Reading")) {
-                                status.text = "${book.metadata.title ?: "Reading"} · Book Brain ready"
+                                status.text = "${book.metadata.title ?: "Reading"}"
                             }
                         }
                         .onFailure { error ->
@@ -272,7 +313,12 @@ class ReaderActivity : FragmentActivity() {
                 nav.currentLocator.collect { locator ->
                     currentLocator = locator
                     prefs.edit().putString("locator:$id", locator.toJSON().toString()).apply()
-                    sessions?.locator(runCatching { locator.toJSON().getJSONObject("locations").getDouble("totalProgression") }.getOrNull())
+                    val progress = runCatching { locator.toJSON().getJSONObject("locations").getDouble("totalProgression") }.getOrNull()
+                    sessions?.locator(progress)
+                    if (progress != null && progress.isFinite()) {
+                        readingProgress.progress = (progress.coerceIn(0.0, 1.0) * 1000).toInt()
+                        progressLabel.text = "${(progress.coerceIn(0.0, 1.0) * 100).toInt()}% through book"
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
