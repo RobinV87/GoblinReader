@@ -154,6 +154,7 @@ internal data class BrainCard(
     val informativeMentionCount: Int,
     val narrowerQuerySuggestion: String?,
     val wholeBook: Boolean,
+    val discoveries: List<Pair<BrainFact, BrainEvidence>> = emptyList(),
 )
 
 internal data class BrainBrowserEntry(
@@ -692,6 +693,19 @@ internal object BookBrain {
                 if (bare in keptNames) union.union(normalized, bare)
             }
         }
+        // A named full epithet may extend an already observed title/name.
+        // Require an explicit naming cue on the long form and an exact token prefix.
+        // The readable-prefix graph prevents future names leaking into early profiles.
+        keptNames.filter { " the " in it }.forEach { full ->
+            val base = full.substringBefore(" the ")
+            if (base in keptNames && base.split(' ').size >= 2 &&
+                byName[full].orEmpty().any { span ->
+                    val before = span.element.text.substring(span.sentence.start, span.start)
+                    Regex("""\b(?:named|called|known as)\s+$""", RegexOption.IGNORE_CASE).containsMatchIn(before)
+                }) {
+                union.union(base, full)
+            }
+        }
         // First/last name only when it unambiguously belongs to one full
         // person-like name. Generic place tokens such as Park never merge.
         val multi = keptNames.filter { it.split(' ').size > 1 }
@@ -883,7 +897,7 @@ internal object BookBrain {
         // Compile the potentially large name alternation once per graph, not once per sentence.
         val relation = """(wife|husband|sister|brother|mother|father|daughter|son|friend|partner|mentor|student|servant|secretary|assistant)"""
         val factPattern0 = Regex("""\b($nameAlternation)\b(?:\s*\([^)]{1,60}\))?\s*,\s+((?:a|an|the)\s+[^,.;:]{3,100})(?:,|\.|;|:)""", RegexOption.IGNORE_CASE)
-        val factPattern1 = Regex("""\b($nameAlternation)\b(?:\s*\([^)]{1,60}\))?\s+(?:is|was|are|were)\s+((?:a|an|the)\s+[^.;:]{3,110})""", RegexOption.IGNORE_CASE)
+        val factPattern1 = Regex("""\b($nameAlternation)\b(?:\s*\([^)]{1,60}\))?\s+(is|was|are|were)\s+((?:a|an|the)\s+[^.;:]{3,110})""", RegexOption.IGNORE_CASE)
         val factPattern2 = Regex("""\b(chief|director|manager|leader|king|queen|captain|doctor|scientist|engineer|founder|owner|head)\b""", RegexOption.IGNORE_CASE)
         val factPattern3 = Regex("""^($nameAlternation)\s*(?:—|–|-|:)\s+(.+)$""", RegexOption.IGNORE_CASE)
         val factPattern4 = Regex("""\b($nameAlternation)\b[^.;:]{0,60}\b(?:works|worked|working)\s+for\s+($nameAlternation)\b""", RegexOption.IGNORE_CASE)
@@ -894,7 +908,11 @@ internal object BookBrain {
         val factPattern9 = Regex("""\b($nameAlternation)\b[^.;:]{0,50}\b(?:lives|lived|located|based|situated)\s+(?:in|at|on)\s+($nameAlternation)\b""", RegexOption.IGNORE_CASE)
         val factPattern10 = Regex("""\b($nameAlternation)(?:['’]s)\s+$relation\s+(?:is|was)\s+($nameAlternation)\b""", RegexOption.IGNORE_CASE)
         // Restrict unpunctuated apposition to explicit identity nouns, not arbitrary following prose.
-        val identityPattern = Regex("""\b($nameAlternation)\b\s+(?:the|a|an)\s+(cat|dog|horse|bird|rabbit|pet|doctor|captain|king|queen|prince|princess|soldier|wizard|teacher|scientist|engineer)\b""", RegexOption.IGNORE_CASE)
+        val identityNouns = "cat|dog|horse|bird|rabbit|pet|doctor|captain|king|queen|prince|princess|soldier|wizard|teacher|scientist|engineer"
+        // Case-sensitive descriptive nouns: "the Queen Anne Chonk" is a name,
+        // not an assertion of royal status. Never interpret a prefix of a longer known name.
+        val identityPattern = Regex("""\b($nameAlternation)\b\s+(?:the|a|an)\s+($identityNouns)\b(?!\s+\p{Lu})""")
+        val namedIdentityPattern = Regex("""\b($identityNouns)\s+(?:named|called)\s+($nameAlternation)\b""")
         val factPattern11 = Regex("""\b($nameAlternation)\b[^.;:]{0,30}\b(?:is|was)\s+($nameAlternation)(?:['’]s)\s+$relation\b""", RegexOption.IGNORE_CASE)
 
         sources.forEach { source ->
@@ -902,8 +920,18 @@ internal object BookBrain {
                 val text = sentence.text
                 // Explicit epithet, e.g. "Donut the cat". Retain the source wording.
                 identityPattern.findAll(text).forEach { match ->
-                    addFact(source, sentence, match.groupValues[1], BrainFactKind.DEFINITION,
-                        "${match.groupValues[1]} is ${match.value.substring(match.groupValues[1].length).trim()}", confidence = 0.90)
+                    val subject = resolve(match.groupValues[1]) ?: return@forEach
+                    val noun = match.groupValues[2]
+                    addFact(source, sentence, subject.name, BrainFactKind.DEFINITION,
+                        "${subject.name} is ${if (noun.first() in "aeiou") "an" else "a"} $noun",
+                        objectText = noun, confidence = 0.90)
+                }
+                namedIdentityPattern.findAll(text).forEach { match ->
+                    val subject = resolve(match.groupValues[2]) ?: return@forEach
+                    val noun = match.groupValues[1]
+                    addFact(source, sentence, subject.name, BrainFactKind.DEFINITION,
+                        "${subject.name} is ${if (noun.first() in "aeiou") "an" else "a"} $noun",
+                        objectText = noun, confidence = 0.95)
                 }
                 // Definition / apposition.
                 factPattern0
@@ -915,7 +943,7 @@ internal object BookBrain {
                     }
                 factPattern1
                     .findAll(text).forEach { match ->
-                        val description = match.groupValues[2].trim()
+                        val description = match.groupValues[3].trim()
                         val kind = if (factPattern2.containsMatchIn(description)) {
                             BrainFactKind.ROLE
                         } else {
@@ -923,7 +951,7 @@ internal object BookBrain {
                         }
                         addFact(
                             source, sentence, match.groupValues[1], kind,
-                            "${match.groupValues[1]} is $description",
+                            "${match.groupValues[1]} ${match.groupValues[2]} $description",
                         )
                     }
                 // Dramatis/glossary definition.
@@ -1161,8 +1189,8 @@ internal object BookBrain {
         overrides: List<BrainOverride> = emptyList(),
     ): BrainEntity? {
         val effective = applyOverrides(if (wholeBook) data else readablePrefix(data, cutoff), overrides)
-        val normalized = normalize(query)
-        val compactQuery = compact(query)
+        val normalized = normalize(query).removePrefix("the ").removePrefix("a ").removePrefix("an ")
+        val compactQuery = normalized.replace(" ", "")
         val visibleEntities = effective.entities.filter { entity ->
             !entity.hidden && (wholeBook || entity.firstOrdinal < 0 ||
                 revealed(entity.firstOrdinal, entity.firstStart, cutoff, false) ||
@@ -1238,6 +1266,10 @@ internal object BookBrain {
             )
             .distinctBy { normalize(it.statement) }
             .take(6)
+        val discoveries = facts.filter { !it.premise }
+            .sortedWith(compareBy<BrainFact> { it.elementOrdinal }.thenBy { it.start })
+            .distinctBy { normalize(it.statement) }
+            .take(24)
         val informative = storyMentions.filter { it.explanatoryScore > 0 }
         val knowledge = if (storyFacts.isEmpty() && premiseFacts.isEmpty() && informative.isEmpty()) {
             ContextKnowledge.UNKNOWN_YET
@@ -1305,6 +1337,7 @@ internal object BookBrain {
             informativeMentionCount = informative.size,
             narrowerQuerySuggestion = narrower,
             wholeBook = wholeBook,
+            discoveries = discoveries.map { it to factEvidence(it) },
         )
     }
 
