@@ -137,6 +137,17 @@ internal interface GeneralBackgroundProvider {
     fun lookup(query: String): List<GeneralBackgroundEvidence>
 }
 
+/**
+ * Whether the allowed evidence actually explains the query, or whether the
+ * book simply has not got there yet. A selected heading repeating the query
+ * back is not information, and the card should say so in one breath instead
+ * of dressing the absence up as a report.
+ */
+internal enum class ContextKnowledge {
+    KNOWN,
+    UNKNOWN_YET,
+}
+
 internal data class ContextSummary(
     val query: String,
     val totalCount: Int,
@@ -153,9 +164,27 @@ internal data class ContextSummary(
     val cutoffDiagnostic: String = "",
     val wholeBook: Boolean = false,
     val generalBackground: List<GeneralBackgroundEvidence> = emptyList(),
+    val knowledge: ContextKnowledge = ContextKnowledge.KNOWN,
+    /** Mentions that say something beyond repeating the query itself. */
+    val informativeMentionCount: Int = 0,
+    /** Evidence passages with the first/latest cards already shown removed. */
+    val displayPassages: List<SearchOccurrence> = emptyList(),
+    /** Distinctive token worth a one-tap narrower lookup, e.g. InGen. */
+    val narrowerQuerySuggestion: String? = null,
+    val cutoffChapter: String = "",
+    val cutoffPercent: Int? = null,
+    val queryWasSelected: Boolean = false,
 )
 
 internal object ReaderSearch {
+    private val STOP_WORDS = setOf(
+        "the", "a", "an", "and", "or", "but", "if", "when", "then", "than", "of", "to", "in",
+        "on", "at", "by", "for", "with", "from", "as", "is", "was", "are", "were", "be", "been",
+        "it", "its", "this", "that", "these", "those", "i", "he", "she", "they", "we", "you",
+        "his", "her", "their", "our", "your", "my", "chapter", "part", "book", "section",
+        "de", "het", "een", "van", "der", "den", "ten", "ter", "die", "dat", "en",
+    )
+
     /**
      * Canonicalise an EPUB href for comparison. Handles absolute URLs,
      * leading slashes, fragments/queries, percent-encoding and dot segments.
@@ -326,6 +355,7 @@ internal object ReaderSearch {
         cutoff: ReadingCutoff?,
         premiseSources: List<PremiseSource> = emptyList(),
         wholeBook: Boolean = false,
+        queryWasSelected: Boolean = false,
     ): ContextSummary {
         val cleanQuery = cleanQuery(query)
         // Strong matches first; partial/fuzzy only as labelled recovery when
@@ -358,23 +388,105 @@ internal object ReaderSearch {
             val chapter = occurrence.element.chapter.ifBlank { "Untitled section" }
             chapterCounts[chapter] = (chapterCounts[chapter] ?: 0) + 1
         }
+        val premise = premiseEvidence(cleanQuery, premiseSources, outcome.aliases)
+        val informative = occurrences.filter { isInformativeOccurrence(it, cleanQuery) }
+        val informativePremise = premise.filter { isInformativePremise(it, cleanQuery) }
+        val knowledge = if (informative.isEmpty() && informativePremise.isEmpty()) {
+            ContextKnowledge.UNKNOWN_YET
+        } else {
+            ContextKnowledge.KNOWN
+        }
+        val passages = representativePassages(occurrences)
+        val first = occurrences.firstOrNull()
+        val latest = occurrences.lastOrNull()
         return ContextSummary(
             query = cleanQuery,
             totalCount = outcome.totalCount,
-            first = occurrences.firstOrNull(),
-            latest = occurrences.lastOrNull(),
-            passages = representativePassages(occurrences),
+            first = first,
+            latest = latest,
+            passages = passages,
             chapterCounts = chapterCounts.entries.map { it.key to it.value },
             coOccurringTerms = coOccurringTerms(elements, occurrences, cleanQuery, cutoff, wholeBook),
-            possibleShorterForms = possibleShorterForms(elements, cleanQuery, cutoff, wholeBook, premiseSources),
-            premiseEvidence = premiseEvidence(cleanQuery, premiseSources, outcome.aliases),
+            possibleShorterForms = possibleShorterForms(
+                elements, cleanQuery, occurrences, cutoff, wholeBook, premiseSources,
+            ),
+            premiseEvidence = premise,
             aliases = outcome.aliases,
             matchBreakdown = outcome.matchBreakdown,
             cutoffLabel = cutoff?.label.orEmpty(),
             cutoffDiagnostic = cutoff?.diagnostic.orEmpty(),
             wholeBook = wholeBook,
+            knowledge = knowledge,
+            informativeMentionCount = informative.size,
+            displayPassages = passages.filterNot { passage ->
+                sameOccurrence(passage, first) || sameOccurrence(passage, latest)
+            },
+            narrowerQuerySuggestion = narrowerQuerySuggestion(cleanQuery),
+            cutoffChapter = cutoff?.chapter.orEmpty(),
+            cutoffPercent = cutoff?.totalProgression?.let {
+                (it.coerceIn(0.0, 1.0) * 100).toInt()
+            },
+            queryWasSelected = queryWasSelected,
         )
     }
+
+    private fun sameOccurrence(first: SearchOccurrence, second: SearchOccurrence?): Boolean =
+        second != null &&
+            first.element.ordinal == second.element.ordinal &&
+            first.start == second.start &&
+            first.end == second.end
+
+    /**
+     * A mention is informative when the surrounding text says something the
+     * query itself does not. The selected heading "The InGen Incident" found
+     * again as its own first mention and evidence passage is not.
+     */
+    fun isInformativeOccurrence(occurrence: SearchOccurrence, query: String): Boolean {
+        val elementText = occurrence.element.text
+        val before = elementText.substring(0, occurrence.start.coerceIn(0, elementText.length))
+        val after = elementText.substring(occurrence.end.coerceIn(0, elementText.length))
+        val surrounding = meaningfulTokens(before) + meaningfulTokens(after)
+        if (surrounding.isEmpty()) return false
+        val role = occurrence.element.role.lowercase(Locale.ROOT)
+        val headingLike = listOf("heading", "title", "caption").any { it in role } ||
+            tokenize(elementText).size <= tokenize(query).size + 2
+        // A heading needs real explanatory words around the query, not just
+        // "Chapter Three" furniture. Body text needs at least a small clause.
+        return if (headingLike) surrounding.size >= 4 else surrounding.size >= 2
+    }
+
+    /** Premise evidence that merely repeats the title/query explains nothing. */
+    fun isInformativePremise(evidence: PremiseEvidence, query: String): Boolean {
+        if (evidence.identityHint != null) return true
+        val queryTokens = tokenize(query).map { it.normalized }.toSet()
+        val extra = meaningfulTokens(evidence.sentence)
+            .filter { it !in queryTokens }
+        return extra.size >= 3
+    }
+
+    /**
+     * One distinctive token from a phrase worth trying on its own: a
+     * camel-case coinage (InGen), an acronym (NASA) or a token with digits.
+     * Ordinary capitalised words are not distinctive enough to suggest.
+     */
+    fun narrowerQuerySuggestion(query: String): String? {
+        val tokens = query.split(Regex("\\s+"))
+            .map { it.trim('\'', '’', '"', '“', '”', ',', '.', ';', ':', '(', ')', '[', ']') }
+            .filter { it.isNotEmpty() }
+        if (tokens.size < 2) return null
+        return tokens.firstOrNull { token ->
+            val normalized = normalize(token).text.filter { it.isLetterOrDigit() }
+            normalized.length >= 3 &&
+                normalized !in STOP_WORDS &&
+                (camelParts(token).size > 1 ||
+                    (token.length >= 2 && token.all { it.isUpperCase() || it.isDigit() } &&
+                        token.any { it.isLetter() }) ||
+                    token.any { it.isDigit() })
+        }
+    }
+
+    private fun meaningfulTokens(text: String): List<String> =
+        tokenize(text).map { it.normalized }.filter { it.length > 1 && it !in STOP_WORDS }
 
     /**
      * Conservative premise classification. Front matter before the narrative
@@ -623,24 +735,40 @@ internal object ReaderSearch {
         return chosen.sorted().map { occurrences[it] }
     }
 
+    /**
+     * Shorter forms only earn a line when they appear on their own, outside
+     * the full phrase. Counting the token inside the one selected heading
+     * ("The — 6 mentions", "Incident — 1 mention") is noise, and stopwords
+     * are never a shorter form of anything.
+     */
     private fun possibleShorterForms(
         elements: List<IndexedTextElement>,
         query: String,
+        phraseOccurrences: List<SearchOccurrence>,
         cutoff: ReadingCutoff?,
         wholeBook: Boolean,
         premiseSources: List<PremiseSource>,
     ): List<Pair<String, Int>> {
         val tokens = query.split(Regex("\\s+"))
             .map { it.trim('\'', '’', '"', '“', '”', ',', '.', ';', ':', '(', ')', '[', ']') }
-            .filter { it.length > 2 && it.firstOrNull()?.isUpperCase() == true }
+            .filter { token ->
+                token.length > 2 &&
+                    token.firstOrNull()?.isUpperCase() == true &&
+                    normalize(token).text.filter { it.isLetterOrDigit() } !in STOP_WORDS
+            }
             .distinctBy { compact(it) }
         if (tokens.size < 2) return emptyList()
         return tokens.mapNotNull { token ->
-            val count = search(
+            val independent = search(
                 elements, token, cutoff, wholeBook = wholeBook, wholeWord = true,
-                limit = 0, premiseSources = premiseSources,
-            ).totalCount
-            if (count > 0) token to count else null
+                limit = 10_000, premiseSources = premiseSources,
+            ).occurrences.count { candidate ->
+                phraseOccurrences.none { phrase ->
+                    phrase.element.ordinal == candidate.element.ordinal &&
+                        candidate.start >= phrase.start && candidate.end <= phrase.end
+                }
+            }
+            if (independent > 0) token to independent else null
         }
     }
 
@@ -660,10 +788,7 @@ internal object ReaderSearch {
         val pattern = Regex(
             """\b\p{Lu}[\p{L}'’-]*(?:\s+(?:\p{Lu}[\p{L}'’-]*|of|the|de|van|von|der|den|ten|ter))*\b""",
         )
-        val stopWords = setOf(
-            "the", "a", "an", "and", "but", "if", "when", "then", "chapter", "part", "book",
-            "i", "he", "she", "they", "it", "we", "you", "his", "her", "their", "this", "that",
-        )
+        val stopWords = STOP_WORDS
         occurrences.map { it.element.ordinal }.distinct().forEach { ordinal ->
             val element = elementByOrdinal[ordinal] ?: return@forEach
             val limit = charLimitFor(element, cutoff, wholeBook) ?: return@forEach
@@ -684,9 +809,9 @@ internal object ReaderSearch {
                 counts[normalized] = (counts[normalized] ?: 0) + 1
             }
         }
+        // One shared passage is coincidence, not a relationship worth a section.
         val repeated = counts.filterValues { it >= 2 }
-        val source = if (repeated.isNotEmpty()) repeated else counts
-        return source.entries
+        return repeated.entries
             .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
             .take(8)
             .map { (displayByNormalized[it.key] ?: it.key) to it.value }
