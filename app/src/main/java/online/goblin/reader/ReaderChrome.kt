@@ -16,6 +16,8 @@ internal object ReaderChromeLayout {
 
     fun toolbarInset(widthDp: Int): Int = ((widthDp - 680) / 2).coerceAtLeast(0)
     fun toolbarTextSize(widthDp: Int): Float = if (widthDp < 360) 10f else 11f
+    fun showToolLabels(widthDp: Int, fontScale: Float): Boolean =
+        widthDp >= 280 && fontScale <= if (widthDp < 360) 1.25f else if (widthDp < 480) 1.5f else 2f
     fun progressPercent(progression: Double?): Int? =
         progression?.takeIf { it.isFinite() && it in 0.0..1.0 }?.let { (it * 100).roundToInt() }
 }
