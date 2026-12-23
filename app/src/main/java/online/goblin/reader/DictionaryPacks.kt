@@ -21,8 +21,11 @@ internal object DictionaryCatalog {
             .map { it.substringBefore('-').substringBefore('_').lowercase(Locale.ROOT) }
             .firstOrNull { it in languages } ?: "en"
 
-    fun key(text: String): String = Normalizer.normalize(text.trim()
-        .trim { !it.isLetterOrDigit() && it != '\'' }, Normalizer.Form.NFC)
+    // Normalize before trimming so decomposed accents are not mistaken for punctuation.
+    fun key(text: String): String = Normalizer.normalize(text.trim(), Normalizer.Form.NFC)
+        .trim { !it.isLetterOrDigit() && it != '\'' &&
+            Character.getType(it) !in setOf(Character.NON_SPACING_MARK.toInt(),
+                Character.COMBINING_SPACING_MARK.toInt(), Character.ENCLOSING_MARK.toInt()) }
         .lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
 
     fun attribution(code: String): String =
