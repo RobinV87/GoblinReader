@@ -1,0 +1,40 @@
+name: Dictionary packs
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: dictionary-packs
+  cancel-in-progress: false
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ensure dictionary data release exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view lexicon-packs-v1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create lexicon-packs-v1 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false --title "Goblin Lexicon dictionary data" --notes "Optional CC BY-SA 4.0 dictionary packs derived from Wiktionary via Kaikki/Wiktextract. See DICTIONARIES.md. Not an APK release."
+  packs:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [nl, de, fr, es, it]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 scripts/build_dictionary_pack.py "${{ matrix.language }}" packs
+      - name: Publish archive before its manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh release upload lexicon-packs-v1 packs/*.sqlite.gz --clobber
+          gh release upload lexicon-packs-v1 packs/*.json --clobber
