@@ -112,6 +112,11 @@ class ReaderActivity : FragmentActivity() {
         DeterministicBookBrainSummaryProvider
     private var focused = false
     private var centerTap = false
+    private var pendingFocusToggle: Runnable? = null
+    private fun cancelFocusToggle() {
+        pendingFocusToggle?.let { root.removeCallbacks(it) }
+        pendingFocusToggle = null
+    }
     private var downX = 0f
     private var downY = 0f
     private var downTime = 0L
@@ -137,6 +142,7 @@ class ReaderActivity : FragmentActivity() {
         if (!::container.isInitialized || navigator == null) return super.dispatchTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                cancelFocusToggle()
                 val location = IntArray(2)
                 container.getLocationOnScreen(location)
                 val x = event.rawX - location[0]
@@ -156,11 +162,11 @@ class ReaderActivity : FragmentActivity() {
                 val toggle = centerTap && event.eventTime - downTime < ViewConfiguration.getLongPressTimeout()
                 centerTap = false
                 if (toggle) {
-                    val cancel = MotionEvent.obtain(event)
-                    cancel.action = MotionEvent.ACTION_CANCEL
-                    try { super.dispatchTouchEvent(cancel) } finally { cancel.recycle() }
-                    setFocused(!focused)
-                    return true
+                    // Allow Readium to receive the tap first (including highlight activation).
+                    val toggleAction = Runnable { pendingFocusToggle = null; setFocused(!focused) }
+                    pendingFocusToggle = toggleAction
+                    root.postDelayed(toggleAction, 300L)
+                    return super.dispatchTouchEvent(event)
                 }
             }
         }
@@ -239,24 +245,35 @@ class ReaderActivity : FragmentActivity() {
 
     private fun updateReaderProgress(locator: Locator?) {
         val progression = locator?.locations?.totalProgression
+        val mode = prefs.getInt("readerProgressMode", ReaderPageProgress.AUTO)
+        val fields = ReaderPageProgress.fields(
+            if (prefs.contains("readerProgressFields")) prefs.getInt("readerProgressFields", 3) else null, mode)
+        val showPercent = fields and ReaderPageProgress.SHOW_PERCENT != 0
         val percent = ReaderPageProgress.percent(progression)
         progressLabel.text = percent?.let { "$it%" }.orEmpty()
-        progressLabel.visibility = if (percent == null) View.GONE else View.VISIBLE
+        progressLabel.visibility = if (showPercent && percent != null) View.VISIBLE else View.GONE
         readingProgress.progress = percent ?: 0
-        readingProgress.visibility = if (!focused && percent != null) View.VISIBLE else View.GONE
+        readingProgress.visibility = if (!focused && showPercent && percent != null) View.VISIBLE else View.GONE
 
-        val mode = prefs.getInt("readerProgressMode", ReaderPageProgress.AUTO)
+        val remaining = prefs.getBoolean("readerProgressRemaining", true)
         val physicalCount = prefs.getInt("editionPages:$id", 0)
-        val bookLine = ReaderPageProgress.bookLine(mode, progression, publisherLabel, printMarkerTotal,
-            physicalCount, locator?.locations?.position, digitalTotal)
-        val sectionPercent = ReaderPageProgress.percent(locator?.locations?.progression)
+        val bookLine = if (fields and ReaderPageProgress.SHOW_BOOK != 0)
+            ReaderPageProgress.compactBook(mode, progression, publisherLabel, printMarkerTotal,
+                physicalCount, locator?.locations?.position, digitalTotal, remaining) else null
         val pages = screenPage?.takeIf { screenHref == locator?.href?.toString() }
-        val sectionLine = if (mode == ReaderPageProgress.MINIMAL) null else listOfNotNull(
-            sectionPercent?.let { "Section $it%" },
-            pages?.let { "screen ${it.label()} · ${it.remaining} left" }
-        ).joinToString(" · ").ifBlank { null }
-        pageDetails.text = listOfNotNull(bookLine, sectionLine).joinToString("\n")
+        val chapterLine = if (fields and ReaderPageProgress.SHOW_CHAPTER != 0)
+            pages?.let { ReaderPageProgress.compactCount(chapterPageLabel(locator), it, remaining) } else null
+        pageDetails.text = listOfNotNull(chapterLine, bookLine).joinToString(" · ")
         pageDetails.visibility = if (!focused && pageDetails.text.isNotBlank()) View.VISIBLE else View.GONE
+    }
+
+    private fun chapterPageLabel(locator: Locator?): String {
+        val href = locator?.href?.toString()?.substringBefore('#') ?: return "Section"
+        fun flatten(links: List<Link>): List<Link> = links.flatMap { listOf(it) + flatten(it.children) }
+        val entries = flatten(publication?.tableOfContents.orEmpty())
+            .filter { it.url().toString().substringBefore('#') == href }
+            .distinctBy { it.url().toString() }
+        return if (entries.size == 1 && !entries.single().url().toString().contains('#')) "Chapter" else "Section"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -431,6 +448,7 @@ class ReaderActivity : FragmentActivity() {
                 nav.addDecorationListener(HIGHLIGHT_GROUP, object : DecorableNavigator.Listener {
                     override fun onDecorationActivated(event: DecorableNavigator.OnActivatedEvent): Boolean {
                         val mark = runCatching { marks().list().firstOrNull { it.id == event.decoration.id && !it.deleted } }.getOrNull() ?: return false
+                        cancelFocusToggle()
                         showMarkEditor(MarkRules.HIGHLIGHT, existing = mark)
                         return true
                     }
@@ -478,8 +496,9 @@ class ReaderActivity : FragmentActivity() {
             private var pendingAnchor: Locator? = null
 
             override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                cancelFocusToggle()
                 pendingText = ""
-                pendingAnchor = currentLocator
+                pendingAnchor = null
                 lifecycleScope.launch {
                     val selection = navigator?.currentSelection()
                     pendingText = selection?.locator?.text?.highlight?.trim().orEmpty()
@@ -499,7 +518,9 @@ class ReaderActivity : FragmentActivity() {
                     .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
                 menu.add(0, MENU_HIGHLIGHT, 6, "Highlight")
                     .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
-                menu.add(0, MENU_SHARE, 7, "Share")
+                menu.add(0, MENU_UNHIGHLIGHT, 7, "Remove highlight")
+                    .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
+                menu.add(0, MENU_SHARE, 8, "Share")
                     .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
                 return true
             }
@@ -507,7 +528,7 @@ class ReaderActivity : FragmentActivity() {
             override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = false
 
             override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-                if (item.itemId !in listOf(MENU_CONTEXT, MENU_SEARCH, MENU_COPY, MENU_SHARE, MENU_DICTIONARY, MENU_TRANSLATE, MENU_NOTE, MENU_HIGHLIGHT)) {
+                if (item.itemId !in listOf(MENU_CONTEXT, MENU_SEARCH, MENU_COPY, MENU_SHARE, MENU_DICTIONARY, MENU_TRANSLATE, MENU_NOTE, MENU_HIGHLIGHT, MENU_UNHIGHLIGHT)) {
                     return false
                 }
                 lifecycleScope.launch {
@@ -524,6 +545,11 @@ class ReaderActivity : FragmentActivity() {
                         return@launch
                     }
                     when (item.itemId) {
+                        MENU_UNHIGHLIGHT -> {
+                            val range = selection?.locator ?: pendingAnchor
+                            if (range == null) Toast.makeText(this@ReaderActivity, "Select highlighted text", Toast.LENGTH_SHORT).show()
+                            else showUnhighlightSelection(range)
+                        }
                         MENU_HIGHLIGHT -> {
                             val range = selection?.locator ?: pendingAnchor
                             if (range?.text?.highlight.isNullOrBlank()) {
@@ -2018,6 +2044,44 @@ class ReaderActivity : FragmentActivity() {
             setStroke(dp(if (chosen) 3 else 1), brainTheme().chromeForegroundColor)
         }
 
+    private fun removeHighlight(mark: ReaderMark, after: () -> Unit = {}) {
+        AlertDialog.Builder(this).setTitle("Remove highlight?")
+            .setMessage("“${mark.excerpt.take(180)}”\n\nRemove the colour from this passage. Any attached note will be kept.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Remove") { _, _ ->
+                try {
+                    marks().unhighlight(mark.id)
+                    refreshHighlights()
+                    after()
+                    Toast.makeText(this, "Highlight removed", Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) {
+                    Toast.makeText(this, e.message ?: "Unable to remove highlight", Toast.LENGTH_LONG).show()
+                }
+            }.show()
+    }
+
+    private fun showUnhighlightSelection(anchor: Locator) {
+        try {
+            val matches = MarkRules.matchingHighlights(marks().list(), anchor.toJSON())
+            when {
+                matches.isEmpty() -> {
+                    val dialog = AlertDialog.Builder(this).setTitle("No matching highlight")
+                        .setMessage("Select text inside the highlight, or remove it directly from the reading journal.")
+                        .setNegativeButton("Close", null)
+                        .setPositiveButton("Open highlights") { _, _ -> showMarks(MarkRules.HIGHLIGHT) }
+                    dialog.show()
+                }
+                matches.size == 1 -> removeHighlight(matches.single())
+                else -> AlertDialog.Builder(this).setTitle("Choose highlight to remove")
+                    .setItems(matches.map { HighlightPalette.label(it.color) + " · " + it.excerpt.take(150) }.toTypedArray()) { _, index ->
+                        removeHighlight(matches[index])
+                    }.setNegativeButton("Cancel", null).show()
+            }
+        } catch (e: Exception) {
+            Toast.makeText(this, e.message ?: "Unable to find highlight", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun showHighlightPicker(anchor: Locator, selected: String) {
         val layout = lexiconLayout()
         layout.addView(codexText(selected.take(300), 16f))
@@ -2050,6 +2114,9 @@ class ReaderActivity : FragmentActivity() {
                 item.addView(codexText("  " + choice.label, 14f))
                 row.addView(item, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) })
             }
+        }
+        if (runCatching { MarkRules.matchingHighlights(marks().list(), anchor.toJSON()).isNotEmpty() }.getOrDefault(false)) {
+            lexiconAction(layout, "Remove existing highlight") { dialog.dismiss(); showUnhighlightSelection(anchor) }
         }
         styleBrainContent(layout)
     }
@@ -2140,6 +2207,9 @@ class ReaderActivity : FragmentActivity() {
                                 LinearLayout.LayoutParams(0, -2, 1f))
                         }
                     card.addView(actions)
+                    if (mark.kind == MarkRules.HIGHLIGHT) {
+                        lexiconAction(card, "Remove highlight") { removeHighlight(mark) { refresh() } }
+                    }
                     results.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
                 }
                 if (rows.size > visibleCount) lexiconAction(results, "Show more (${rows.size - visibleCount} remaining)") {
@@ -2280,6 +2350,14 @@ class ReaderActivity : FragmentActivity() {
                 startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"; putExtra(Intent.EXTRA_TEXT, text)
                 }, "Share note"))
+            }
+            if (kind == MarkRules.HIGHLIGHT) lexiconAction(layout, "Remove highlight · keep note") {
+                AlertDialog.Builder(this).setTitle("Remove highlight?")
+                    .setMessage("The colour will be removed. Your note and title will be saved.")
+                    .setNegativeButton("Cancel", null).setPositiveButton("Remove") { _, _ ->
+                        try { marks().unhighlight(existing.id, title.text.toString(), note.text.toString()); refreshHighlights(); closeEditor() }
+                        catch (e: Exception) { Toast.makeText(this, e.message ?: "Unable to remove highlight", Toast.LENGTH_LONG).show() }
+                    }.show()
             }
             lexiconAction(layout, "Delete entry") {
                 AlertDialog.Builder(this).setTitle("Delete saved entry?")
@@ -2551,7 +2629,7 @@ class ReaderActivity : FragmentActivity() {
 
     private fun resolvePublisherPage(locator: Locator) {
         publisherJob?.cancel()
-        if (prefs.getInt("readerProgressMode", ReaderPageProgress.AUTO) != ReaderPageProgress.AUTO ||
+        if (prefs.getInt("readerProgressMode", ReaderPageProgress.AUTO) == ReaderPageProgress.DIGITAL ||
             printMarkers.isEmpty()) return
         val nav = navigator ?: return
         val order = publication?.readingOrder?.map { it.url().toString().substringBefore('#') }.orEmpty()
@@ -2597,7 +2675,7 @@ class ReaderActivity : FragmentActivity() {
                     })()
                 """.trimIndent()
                 val index = nav.evaluateJavascript(script)?.trim()?.toIntOrNull()
-                if (currentLocator != locator || prefs.getInt("readerProgressMode", 0) != ReaderPageProgress.AUTO) return@launch
+                if (currentLocator != locator || prefs.getInt("readerProgressMode", 0) == ReaderPageProgress.DIGITAL) return@launch
                 publisherLabel = when {
                     index == null || index == -2 -> null
                     index == -1 -> previous?.label
@@ -2612,16 +2690,25 @@ class ReaderActivity : FragmentActivity() {
     private fun showProgressSettings() {
         val layout = lexiconLayout()
         val mode = prefs.getInt("readerProgressMode", ReaderPageProgress.AUTO)
-        val modes = listOf("Print pages when available", "Digital locations & screen pages", "Percentage only")
+        val modes = listOf("Print pages when available", "Digital locations")
         val group = android.widget.RadioGroup(this).apply { orientation = LinearLayout.VERTICAL }
         modes.forEachIndexed { index, name ->
             group.addView(android.widget.RadioButton(this).apply {
                 this.id = View.generateViewId()
                 text = name
                 tag = index
-                isChecked = index == mode
+                isChecked = index == (if (mode == ReaderPageProgress.DIGITAL) 1 else 0)
             })
         }
+        val fields = ReaderPageProgress.fields(
+            if (prefs.contains("readerProgressFields")) prefs.getInt("readerProgressFields", 3) else null, mode)
+        val chapter = CheckBox(this).apply { text = "Chapter / section pages"; isChecked = fields and ReaderPageProgress.SHOW_CHAPTER != 0 }
+        val book = CheckBox(this).apply { text = "Book pages"; isChecked = fields and ReaderPageProgress.SHOW_BOOK != 0 }
+        val percentage = CheckBox(this).apply { text = "Book percentage and progress bar"; isChecked = fields and ReaderPageProgress.SHOW_PERCENT != 0 }
+        val remaining = CheckBox(this).apply { text = "Show pages left (otherwise current / total)"; isChecked = prefs.getBoolean("readerProgressRemaining", true) }
+        layout.addView(codexText("Show while reading", 16f))
+        listOf(chapter, book, percentage, remaining).forEach { layout.addView(it) }
+        layout.addView(codexText("Book page source", 16f))
         layout.addView(group)
         layout.addView(codexText("Print page count for this edition (optional)", 14f))
         val count = EditText(this).apply {
@@ -2630,7 +2717,7 @@ class ReaderActivity : FragmentActivity() {
             setText(prefs.getInt("editionPages:$id", 0).takeIf { it > 0 }?.toString().orEmpty())
         }
         layout.addView(count)
-        layout.addView(codexText("Publisher markers take priority. Otherwise print pages are estimates. Digital locations are stable EPUB positions, not physical pages. Screen pages refer to the current loaded section and change with layout.", 13f, muted = true))
+        layout.addView(codexText("Print estimates use ~. Without a print count, book progress uses EPUB locations. Chapter pages are current-layout screen pages; a section may contain more than one chapter.", 13f, muted = true))
         val dialog = AlertDialog.Builder(this).setCustomTitle(brainDialogTitle("Reading progress"))
             .setView(ScrollView(this).apply { addView(layout) })
             .setPositiveButton("Save", null).setNegativeButton("Cancel", null).create()
@@ -2644,8 +2731,12 @@ class ReaderActivity : FragmentActivity() {
                     count.error = "Enter 1–${ReaderPageProgress.MAX_EDITION_PAGES}, or leave blank"
                     return@setOnClickListener
                 }
-                val selected = group.findViewById<View>(group.checkedRadioButtonId)?.tag as? Int ?: mode
-                prefs.edit().putInt("readerProgressMode", selected).apply {
+                val selected = group.findViewById<View>(group.checkedRadioButtonId)?.tag as? Int ?: ReaderPageProgress.AUTO
+                val selectedFields = (if (chapter.isChecked) ReaderPageProgress.SHOW_CHAPTER else 0) or
+                    (if (book.isChecked) ReaderPageProgress.SHOW_BOOK else 0) or
+                    (if (percentage.isChecked) ReaderPageProgress.SHOW_PERCENT else 0)
+                prefs.edit().putInt("readerProgressMode", selected).putInt("readerProgressFields", selectedFields)
+                    .putBoolean("readerProgressRemaining", remaining.isChecked).apply {
                     if (pages == null) remove("editionPages:$id") else putInt("editionPages:$id", pages)
                 }.apply()
                 publisherLabel = null
@@ -2740,6 +2831,7 @@ class ReaderActivity : FragmentActivity() {
     override fun onPause() { sessions?.pause(); super.onPause() }
 
     override fun onDestroy() {
+        if (::root.isInitialized) cancelFocusToggle()
         publisherJob?.cancel()
         highlightJob?.cancel()
         brainJob?.cancel()
@@ -2759,6 +2851,7 @@ class ReaderActivity : FragmentActivity() {
         const val MENU_TRANSLATE = 7106
         const val MENU_NOTE = 7107
         const val MENU_HIGHLIGHT = 7108
+        const val MENU_UNHIGHLIGHT = 7109
         const val HIGHLIGHT_GROUP = "reader-highlights"
     }
 }

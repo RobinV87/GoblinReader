@@ -38,6 +38,57 @@ internal object MarkRules {
         }.sortedWith(compareByDescending<ReaderMark> { it.modified }.thenBy { it.id })
     }
 
+    // Readium selection locators include text context. Match within the same
+    // resource, never merely by a repeated word elsewhere in the book.
+    fun matchingHighlights(rows: List<ReaderMark>, selection: JSONObject): List<ReaderMark> {
+        val text = selection.optJSONObject("text") ?: return emptyList()
+        val quote = text.optString("highlight").trim()
+        if (quote.isEmpty()) return emptyList()
+        val href = selection.optString("href").substringBefore('#')
+        fun normalize(value: String) = value.replace(Regex("\\s+"), " ")
+        val before = normalize(text.optString("before"))
+        val after = normalize(text.optString("after"))
+        val needle = normalize(quote)
+        return rows.filter { row ->
+            if (row.deleted || row.kind != HIGHLIGHT) return@filter false
+            val saved = JSONObject(row.locator)
+            if (saved.optString("href").substringBefore('#') != href) return@filter false
+            val t = saved.optJSONObject("text") ?: return@filter false
+            val q = normalize(t.optString("highlight").trim())
+            val b = normalize(t.optString("before"))
+            val a = normalize(t.optString("after"))
+            // A selected subphrase of a saved highlight is supported, provided
+            // surrounding context agrees on at least one side.
+            fun containsAnchored(outer: String, outerBefore: String, outerAfter: String,
+                                 inner: String, innerBefore: String, innerAfter: String): Boolean {
+                if (inner.isEmpty()) return false
+                var start = outer.indexOf(inner)
+                while (start >= 0) {
+                    val left = outerBefore + outer.substring(0, start)
+                    val right = outer.substring(start + inner.length) + outerAfter
+                    val n = minOf(left.length, innerBefore.length, 32)
+                    val m = minOf(right.length, innerAfter.length, 32)
+                    val leftMatches = n > 0 && left.takeLast(n) == innerBefore.takeLast(n)
+                    val rightMatches = m > 0 && right.take(m) == innerAfter.take(m)
+                    if ((leftMatches || rightMatches) && (n == 0 || leftMatches) && (m == 0 || rightMatches)) return true
+                    start = outer.indexOf(inner, start + 1)
+                }
+                return false
+            }
+            (q == needle && b == before && a == after && (b.isNotBlank() || a.isNotBlank())) ||
+                containsAnchored(q, b, a, needle, before, after) ||
+                containsAnchored(needle, before, after, q, b, a)
+        }
+    }
+
+    fun unhighlight(row: ReaderMark, now: Long, title: String = row.title, note: String = row.note): ReaderMark {
+        require(row.kind == HIGHLIGHT && !row.deleted)
+        val modified = maxOf(now, row.modified + 1)
+        return if (title.isNotBlank() || note.isNotBlank())
+            row.copy(kind = NOTE, title = title.trim(), note = note, modified = modified)
+        else row.copy(deleted = true, title = "", note = "", excerpt = "", modified = modified)
+    }
+
     // Merge by stable identity, retaining deletion records so stale backups cannot
     // resurrect deleted notes. Divergent live edits are preserved as conflict copies.
     fun merge(existing: List<ReaderMark>, incoming: List<ReaderMark>): List<ReaderMark> {
@@ -65,7 +116,12 @@ internal object MarkRules {
                     loser.excerpt, loser.created.toString(), loser.modified.toString(), loser.color)
                     .joinToString("") { "${it.length}:$it" }
                 val conflictId = UUID.nameUUIDFromBytes(fingerprint.toByteArray(Charsets.UTF_8)).toString()
-                result.putIfAbsent(conflictId, loser.copy(id = conflictId))
+                // Removing a highlight but keeping its note is a kind transition;
+                // do not bring the old colour back as a conflict copy.
+                if (winner.kind == NOTE && loser.kind == HIGHLIGHT && winner.locator == loser.locator) {
+                    if (winner.title != loser.title || winner.note != loser.note)
+                        result.putIfAbsent(conflictId, loser.copy(id = conflictId, kind = NOTE))
+                } else result.putIfAbsent(conflictId, loser.copy(id = conflictId))
             }
         }
         return result.values.toList()
@@ -106,6 +162,14 @@ internal class ReaderMarks(private val prefs: SharedPreferences, bookId: String)
             if (row.id == id) row.copy(title = title.trim(), note = note, color = color ?: row.color,
                 modified = maxOf(System.currentTimeMillis(), row.modified + 1)) else row
         })
+    }
+
+    fun unhighlight(id: String, title: String? = null, note: String? = null) = synchronized(lock) {
+        val rows = list()
+        val mark = rows.firstOrNull { it.id == id && it.kind == MarkRules.HIGHLIGHT && !it.deleted }
+            ?: error("Highlight no longer exists")
+        val updated = MarkRules.unhighlight(mark, System.currentTimeMillis(), title ?: mark.title, note ?: mark.note)
+        save(rows.map { if (it.id == id) updated else it })
     }
 
     fun remove(id: String) = synchronized(lock) {

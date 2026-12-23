@@ -54,4 +54,35 @@ internal object ReaderPageProgress {
         }
         return digitalLocation(position, digitalTotal)?.let { "EPUB loc. ${it.label()} · ${it.remaining} left" }
     }
+
+    const val SHOW_CHAPTER = 1
+    const val SHOW_BOOK = 2
+    const val SHOW_PERCENT = 4
+    const val DEFAULT_FIELDS = SHOW_CHAPTER or SHOW_BOOK
+
+    fun fields(saved: Int?, legacyMode: Int): Int =
+        saved?.takeIf { it in 0..7 } ?: if (legacyMode == MINIMAL) SHOW_PERCENT else DEFAULT_FIELDS
+
+    fun compactCount(label: String, count: Count, remaining: Boolean, estimated: Boolean = false,
+                     unit: String = "pages"): String {
+        val approx = if (estimated) "~" else ""
+        val singular = if (unit == "pages") "page" else "location"
+        return if (remaining) "$label: $approx${count.remaining} ${if (count.remaining == 1) singular else unit} left"
+            else "$label: $approx${count.label()}"
+    }
+
+    fun compactBook(mode: Int, fraction: Double?, publisherLabel: String?, publisherTotal: Int?,
+                    physicalCount: Int, position: Int?, digitalTotal: Int, remaining: Boolean): String? {
+        if (mode != DIGITAL) {
+            val page = publisherLabel?.toIntOrNull()
+            if (page != null && publisherTotal != null && page in 1..publisherTotal)
+                return compactCount("Book", Count(page, publisherTotal), remaining)
+            estimatedPage(fraction, physicalCount)?.let { return compactCount("Book", it, remaining, true) }
+            if (!publisherLabel.isNullOrBlank() && !remaining) return "Book: p. $publisherLabel"
+        }
+        return digitalLocation(position, digitalTotal)?.let {
+            compactCount("Book", it, remaining, unit = "locations")
+        }
+    }
+
 }
