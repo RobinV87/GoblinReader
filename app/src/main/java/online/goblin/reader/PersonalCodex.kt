@@ -57,6 +57,7 @@ internal object PersonalCodexRules {
         private val resources by lazy { elements.groupBy { ReaderSearch.hrefKey(it.href) } }
         private val hashes = mutableMapOf<Int, String>()
         private val resolved = mutableMapOf<CodexBoundary, Pair<Int, Int>?>()
+        private val passages = mutableMapOf<String, Boolean>()
 
         fun resolve(boundary: CodexBoundary?): Pair<Int, Int>? {
             val b = boundary ?: return null
@@ -75,7 +76,11 @@ internal object PersonalCodexRules {
             val c = cutoff ?: return false
             if (row.wholeBookOnly) return false
             val (ordinal, offset) = resolve(row.boundary) ?: return false
-            return ordinal < c.elementOrdinal || (ordinal == c.elementOrdinal && offset <= c.charLimit)
+            val inScope = ordinal < c.elementOrdinal || (ordinal == c.elementOrdinal && offset <= c.charLimit)
+            if (!inScope) return false
+            return row.sourceLocator.isBlank() || passages.getOrPut(row.sourceLocator) {
+                passageVisible(row.sourceLocator, elements, c)
+            }
         }
     }
 
@@ -133,22 +138,8 @@ internal object PersonalCodexRules {
         return resolved.first < c.elementOrdinal || (resolved.first == c.elementOrdinal && resolved.second <= c.charLimit)
     }
 
-    /** Match exact IDs, following explicit merges only. Never fuzzy-match arbitrary names. */
-    fun mergedId(id: String, overrides: List<BrainOverride>): String {
-        var current = id
-        val seen = hashSetOf(current)
-        // Follow the latest recorded destination for each source, including chained merges.
-        val destinations = overrides.filter { it.action == "merge" && it.targetId.isNotBlank() }
-            .associate { it.entityId to it.targetId }
-        while (true) {
-            val next = destinations[current] ?: return current
-            if (!seen.add(next)) return id
-            current = next
-        }
-    }
-
-    fun belongs(row: CodexNote, entityId: String, overrides: List<BrainOverride>): Boolean =
-        row.entityId == entityId || mergedId(row.entityId, overrides) == entityId
+    /** Entity associations change only via explicit user action; no future aliases are inferred. */
+    fun belongs(row: CodexNote, entityId: String): Boolean = row.entityId == entityId
 
     fun merge(local: List<CodexNote>, incoming: List<CodexNote>): List<CodexNote> {
         val rows = local.associateBy { it.id }.toMutableMap()
@@ -183,7 +174,7 @@ internal object PersonalCodexRules {
         if (row.sourceLocator.isNotBlank()) {
             val locator = JSONObject(row.sourceLocator)
             require(locator.getString("href").isNotBlank() && locator.getString("type").isNotBlank())
-            require(row.excerpt.isNotBlank())
+            require(row.excerpt.isNotBlank() && locator.optJSONObject("text")?.optString("highlight") == row.excerpt)
         } else require(row.excerpt.isBlank())
     }
 
