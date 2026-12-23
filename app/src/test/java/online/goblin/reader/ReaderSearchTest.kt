@@ -172,7 +172,7 @@ class ReaderSearchTest {
             val outcome = ReaderSearch.search(
                 local, "ingen", ReadingCutoff(0, text.length), wholeBook = false,
             )
-            assertEquals(text, 1, outcome.totalCount)
+            assertTrue(text, outcome.totalCount == 1)
         }
         val possessive = ReaderSearch.search(
             singleElement("InGen's park opened."), "ingen",

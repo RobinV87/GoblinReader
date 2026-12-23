@@ -450,7 +450,7 @@ class ReaderActivity : FragmentActivity() {
             addMetadata(
                 PremiseSourceType.METADATA_SERIES,
                 "Series metadata",
-                metadata.belongsToSeries.map { series ->
+                metadata.belongsTo["series"].orEmpty().map { series ->
                     val position = series.position?.let { " (book $it)" }.orEmpty()
                     series.name + position
                 }.filter { it.isNotBlank() }.joinToString(", ").takeIf { it.isNotBlank() },
