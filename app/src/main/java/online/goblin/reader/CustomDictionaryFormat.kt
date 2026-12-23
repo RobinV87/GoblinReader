@@ -136,6 +136,12 @@ internal object CustomDictionaryFormat {
                         files[path] = target
                     }
                 }
+                else {
+                    total += copy(archive, object : OutputStream() {
+                        override fun write(b: Int) {}
+                        override fun write(b: ByteArray, off: Int, len: Int) {}
+                    }, MAX_EXPANDED - total)
+                }
                 archive.closeEntry()
             }
         }
