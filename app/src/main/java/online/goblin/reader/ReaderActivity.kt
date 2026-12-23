@@ -254,20 +254,6 @@ class ReaderActivity : FragmentActivity() {
                 navigator = nav
                 nav.addInputListener(DirectionalNavigationAdapter(nav))
                 status.text = book.metadata.title ?: "Reading"
-                brainJob = lifecycleScope.launch {
-                    runCatching { ensureBrainIndex() }
-                        .onSuccess {
-                            brainStatusText = "Book Brain ready · ${it.entities.size} entities"
-                            if (status.text == (book.metadata.title ?: "Reading")) {
-                                status.text = "${book.metadata.title ?: "Reading"} · Book Brain ready"
-                            }
-                        }
-                        .onFailure { error ->
-                            if (error !is CancellationException) {
-                                brainStatusText = "Book Brain indexing failed: ${error.message ?: "unknown error"}"
-                            }
-                        }
-                }
                 nav.currentLocator.collect { locator ->
                     currentLocator = locator
                     prefs.edit().putString("locator:$id", locator.toJSON().toString()).apply()
@@ -357,98 +343,7 @@ class ReaderActivity : FragmentActivity() {
         return indexedElements ?: error("Book Brain index unavailable")
     }
 
-    private suspend fun ensureBrainIndex(forceRebuild: Boolean = false): BookBrainData {
-        brainData?.takeIf { !forceRebuild }?.let { return it }
-        if (!forceRebuild) {
-            brainDeferred?.let { return it.await() }
-        }
-        val deferred = lifecycleScope.async(Dispatchers.Default) {
-            val bookFile = File(filesDir, "books/$id.epub")
-            val fileHash = withContext(Dispatchers.IO) { brainStore.fileHash(bookFile) }
-            if (!forceRebuild) {
-                val stored = withContext(Dispatchers.IO) { brainStore.load(id, fileHash) }
-                if (stored != null) {
-                    indexedElements = stored.elements
-                    indexedLocators = stored.locators.mapValues { (_, json) ->
-                        Locator.fromJSON(JSONObject(json))
-                    }
-                    premiseSources = stored.premiseSources
-                    resourceDescriptors = stored.descriptors
-                    val storedData = stored.data
-                    if (storedData != null) {
-                        brainData = storedData
-                        brainStatusText = "Book Brain ready · ${storedData.entities.size} entities"
-                        return@async storedData
-                    }
-                    brainStatusText = "Book Brain resuming from extracted text…"
-                    val resumed = BookBrain.build(
-                        bookKey = id,
-                        fileHash = fileHash,
-                        elements = stored.elements,
-                        descriptors = stored.descriptors,
-                        premiseSources = stored.premiseSources,
-                    ) { progress, label ->
-                        brainStatusText = "Book Brain $label · $progress%"
-                        brainStore.setStatus(id, fileHash, "building", progress)
-                    }
-                    withContext(Dispatchers.IO) { brainStore.saveBrain(resumed) }
-                    brainData = resumed
-                    indexedElements = resumed.elements
-                    premiseSources = resumed.premiseSources
-                    brainStatusText = "Book Brain ready · ${resumed.entities.size} entities"
-                    return@async resumed
-                }
-            }
-            brainStatusText = "Book Brain extracting book text…"
-            brainStore.setStatus(id, fileHash, "extracting", 5)
-            val extracted = extractIndex()
-            val structured = BookBrain.structureElements(extracted.first, extracted.third.second)
-            val genuinePremise = extracted.third.first.filter {
-                it.type != PremiseSourceType.METADATA_TITLE_AUTHOR
-            }
-            withContext(Dispatchers.IO) {
-                brainStore.saveExtracted(
-                    bookKey = id,
-                    fileHash = fileHash,
-                    elements = structured,
-                    locatorJson = extracted.second.mapValues { it.value.toJSON().toString() },
-                    descriptors = extracted.third.second,
-                    premiseSources = genuinePremise,
-                )
-            }
-            brainStatusText = "Book Brain reading characters, places and facts…"
-            val built = BookBrain.build(
-                bookKey = id,
-                fileHash = fileHash,
-                elements = structured,
-                descriptors = extracted.third.second,
-                premiseSources = genuinePremise,
-            ) { progress, label ->
-                brainStatusText = "Book Brain $label · $progress%"
-                brainStore.setStatus(id, fileHash, "building", progress)
-            }
-            withContext(Dispatchers.IO) { brainStore.saveBrain(built) }
-            brainData = built
-            indexedElements = built.elements
-            indexedLocators = extracted.second
-            premiseSources = built.premiseSources
-            resourceDescriptors = built.descriptors
-            brainStatusText = "Book Brain ready · ${built.entities.size} entities"
-            built
-        }
-        brainDeferred = deferred
-        return try {
-            deferred.await()
-        } catch (e: CancellationException) {
-            brainStatusText = "Book Brain indexing cancelled; it will resume from extracted text"
-            throw e
-        } catch (e: Exception) {
-            brainDeferred = null
-            brainStatusText = "Book Brain indexing failed: ${e.message ?: "unknown error"}"
-            throw e
-        }
-    }
-
+    private suspend fun ensureBrainIndex(forceRebuild: Boolean = false): BookBrainData = TODO()
     private suspend fun extractIndex():
         Triple<List<IndexedTextElement>, Map<Int, Locator>, Pair<List<PremiseSource>, List<ResourceDescriptor>>> {
         val book = publication ?: error("Book is still opening")
