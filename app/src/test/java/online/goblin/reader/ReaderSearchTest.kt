@@ -2,6 +2,7 @@ package online.goblin.reader
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -139,5 +140,202 @@ class ReaderSearchTest {
             ReaderSearch.hrefKey("Text/Chapter1.xhtml#start"),
             ReaderSearch.hrefKey("text/chapter1.xhtml"),
         )
+    }
+
+    private fun singleElement(text: String, role: String = "body") = listOf(
+        IndexedTextElement(
+            ordinal = 0,
+            resourceIndex = 0,
+            href = "OEBPS/Text/chapter1.xhtml",
+            chapter = "Chapter One",
+            text = text,
+            progression = 0.0,
+            totalProgression = 0.01,
+            cssSelector = "#p1",
+            role = role,
+        ),
+    )
+
+    @Test
+    fun ingenVariantsMatchWithoutWholeBookOptIn() {
+        val variants = listOf(
+            "InGen built the park.",
+            "INGEN built the park.",
+            "InGen's park opened.",
+            "In-Gen built the park.",
+            "In Gen built the park.",
+            "In\u00ADGen built the park.",
+            "In\u200BGen built the park.",
+        )
+        variants.forEach { text ->
+            val local = singleElement(text)
+            val outcome = ReaderSearch.search(
+                local, "ingen", ReadingCutoff(0, text.length), wholeBook = false,
+            )
+            assertTrue(text, outcome.totalCount == 1)
+        }
+        val possessive = ReaderSearch.search(
+            singleElement("InGen's park opened."), "ingen",
+            ReadingCutoff(0, 21), wholeBook = false,
+        )
+        assertEquals("InGen's", possessive.occurrences.single().snippetMatch)
+    }
+
+    @Test
+    fun partialAndFuzzyRecoveryAreLabelled() {
+        val partialText = "InGenCorp built the park."
+        val partial = ReaderSearch.context(
+            singleElement(partialText), "ingen", ReadingCutoff(0, partialText.length),
+        )
+        assertEquals(1, partial.totalCount)
+        assertEquals(MatchKind.PARTIAL, partial.first?.matchKind)
+
+        val fuzzyText = "Ingem built the park."
+        val fuzzy = ReaderSearch.context(
+            singleElement(fuzzyText), "ingen", ReadingCutoff(0, fuzzyText.length),
+        )
+        assertEquals(1, fuzzy.totalCount)
+        assertEquals(MatchKind.FUZZY, fuzzy.first?.matchKind)
+    }
+
+    @Test
+    fun premiseMetadataAndAliasGiveContextAtBookStart() {
+        val local = singleElement("The helicopter crossed the island.")
+        val premise = listOf(
+            PremiseSource(
+                PremiseSourceType.METADATA_DESCRIPTION,
+                "Book description / blurb metadata",
+                "International Genetic Technologies (InGen), a bioengineering company, " +
+                    "has created a dinosaur park.",
+            ),
+        )
+        val summary = ReaderSearch.context(
+            local, "ingen", ReadingCutoff(0, local[0].text.length), premiseSources = premise,
+        )
+        assertEquals(0, summary.totalCount)
+        assertEquals(1, summary.premiseEvidence.size)
+        assertTrue(summary.premiseEvidence.single().sentence.contains("bioengineering company"))
+        assertEquals("a bioengineering company", summary.premiseEvidence.single().identityHint)
+        assertTrue(summary.aliases.contains("International Genetic Technologies"))
+    }
+
+    @Test
+    fun aliasLearnedFromShieldedTextFindsExpandedForm() {
+        val text = "International Genetic Technologies (InGen) built it. " +
+            "International Genetic Technologies hired her."
+        val local = singleElement(text)
+        val outcome = ReaderSearch.search(
+            local, "ingen", ReadingCutoff(0, text.length), wholeBook = false,
+        )
+        assertEquals(3, outcome.totalCount)
+        assertTrue(outcome.occurrences.any { it.matchKind == MatchKind.ALIAS })
+    }
+
+    @Test
+    fun visiblePageEndIncludesLaterBlockOnSamePage() {
+        val local = listOf(
+            IndexedTextElement(0, 0, "chapter1.xhtml", "Chapter One", "First block.", 0.0, 0.01, "#p1"),
+            IndexedTextElement(1, 0, "chapter1.xhtml", "Chapter One", "InGen appears lower on the page.", 0.1, 0.02, "#p2"),
+            IndexedTextElement(2, 0, "chapter1.xhtml", "Chapter One", "Future block.", 0.2, 0.03, "#p3"),
+        )
+        val cutoff = ReaderSearch.resolveCutoff(
+            elements = local,
+            href = "/OEBPS/Text/chapter1.xhtml#start",
+            progression = 0.0,
+            totalProgression = 0.01,
+            cssSelector = "#p1",
+            visibleEndCssSelector = "#p2",
+        )
+        assertEquals(1, cutoff?.elementOrdinal)
+        assertEquals("end of visible page/spread", cutoff?.diagnostic)
+        assertEquals(1, ReaderSearch.search(local, "ingen", cutoff, wholeBook = false).totalCount)
+    }
+
+    @Test
+    fun hrefCanonicalisationHandlesCommonEpubForms() {
+        val expected = "oebps/text/chapter 1.xhtml"
+        assertEquals(expected, ReaderSearch.hrefKey("OEBPS/Text/Chapter%201.xhtml#start"))
+        assertEquals(expected, ReaderSearch.hrefKey("/OEBPS/Text/Chapter 1.xhtml?x=1"))
+        assertTrue(ReaderSearch.hrefMatches("https://example.invalid/book/OEBPS/Text/Chapter%201.xhtml", expected))
+        assertEquals(expected, ReaderSearch.hrefKey("OEBPS/Other/../Text/Chapter%201.xhtml"))
+        assertTrue(ReaderSearch.hrefMatches("Text/chapter1.xhtml", "/OEBPS/Text/chapter1.xhtml"))
+    }
+
+    @Test
+    fun unresolvedCutoffDoesNotCollapseToFirstElement() {
+        val cutoff = ReaderSearch.resolveCutoff(
+            elements = elements,
+            href = "missing.xhtml",
+            progression = null,
+            totalProgression = null,
+            cssSelector = null,
+        )
+        assertNull(cutoff)
+        assertEquals(
+            0,
+            ReaderSearch.search(elements, "Maia", cutoff, wholeBook = false).totalCount,
+        )
+    }
+
+    @Test
+    fun broaderExtractionRolesRemainSearchableAndLabelled() {
+        val local = listOf(
+            IndexedTextElement(0, 0, "chapter1.xhtml", "Chapter One", "InGen logo", role = "image caption / accessibility text"),
+            IndexedTextElement(1, 0, "chapter1.xhtml", "Chapter One", "InGen | Island", role = "table"),
+            IndexedTextElement(2, 0, "chapter1.xhtml", "Chapter One", "InGen note", role = "footnote"),
+        )
+        val outcome = ReaderSearch.search(
+            local, "ingen", ReadingCutoff(2, local[2].text.length), wholeBook = false,
+        )
+        assertEquals(3, outcome.totalCount)
+        assertEquals(
+            listOf("image caption / accessibility text", "table", "footnote"),
+            outcome.occurrences.map { it.element.role },
+        )
+    }
+
+    @Test
+    fun premiseClassificationAcceptsFrontReferenceAndRejectsBackMatter() {
+        val resources = listOf(
+            ResourceDescriptor(0, "cover.xhtml", "Cover", setOf("cover")),
+            ResourceDescriptor(1, "cast.xhtml", "Dramatis Personae"),
+            ResourceDescriptor(2, "glossary.xhtml", "Glossary"),
+            ResourceDescriptor(3, "intro.xhtml", "Introduction"),
+            ResourceDescriptor(4, "chapter1.xhtml", "Chapter 1"),
+            ResourceDescriptor(5, "glossary-back.xhtml", "Glossary"),
+            ResourceDescriptor(6, "appendix.xhtml", "Appendix"),
+        )
+        assertEquals(setOf(0, 1, 2), ReaderSearch.classifyPremiseResources(resources))
+    }
+
+    @Test
+    fun zeroRecoveryDoesNotLeakFuturePartialOrFuzzyMatches() {
+        val local = listOf(
+            IndexedTextElement(0, 0, "chapter1.xhtml", "Chapter One", "The island was quiet."),
+            IndexedTextElement(1, 0, "chapter1.xhtml", "Chapter One", "InGenCorp and Ingem were revealed later."),
+        )
+        val cutoff = ReadingCutoff(0, local[0].text.length)
+        val shielded = ReaderSearch.context(local, "ingen", cutoff)
+        assertEquals(0, shielded.totalCount)
+        assertTrue(shielded.passages.isEmpty())
+        val whole = ReaderSearch.context(local, "ingen", cutoff, wholeBook = true)
+        assertTrue(whole.totalCount >= 1)
+        assertTrue(whole.wholeBook)
+    }
+
+    @Test
+    fun exactMatchesRankAheadOfFuzzyInBreakdown() {
+        val text = "Ingem was a typo. InGen was the company."
+        val local = singleElement(text)
+        val outcome = ReaderSearch.search(
+            local,
+            "ingen",
+            ReadingCutoff(0, text.length),
+            wholeBook = false,
+            options = SearchOptions(includePartial = true, includeFuzzy = true, recoveryOnlyWhenNoStrongMatch = false),
+        )
+        assertEquals(2, outcome.totalCount)
+        assertEquals(MatchKind.VARIANT, outcome.matchBreakdown.first().first)
+        assertEquals(MatchKind.FUZZY, outcome.matchBreakdown.last().first)
     }
 }

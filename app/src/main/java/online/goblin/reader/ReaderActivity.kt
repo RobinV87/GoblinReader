@@ -48,6 +48,7 @@ import org.readium.r2.navigator.util.DirectionalNavigationAdapter
 import org.readium.r2.shared.ExperimentalReadiumApi
 import org.readium.r2.shared.publication.Link
 import org.readium.r2.shared.publication.Locator
+import org.readium.r2.shared.publication.epub.landmarks
 import org.readium.r2.shared.publication.html.cssSelector
 import org.readium.r2.shared.publication.services.content.Content
 import org.readium.r2.shared.publication.services.content.content
@@ -76,6 +77,8 @@ class ReaderActivity : FragmentActivity() {
     private var returnLocator: Locator? = null
     private var indexedElements: List<IndexedTextElement>? = null
     private var indexedLocators: Map<Int, Locator> = emptyMap()
+    private var premiseSources: List<PremiseSource> = emptyList()
+    private var resourceDescriptors: List<ResourceDescriptor> = emptyList()
     private var focused = false
     private var centerTap = false
     private var downX = 0f
@@ -329,48 +332,80 @@ class ReaderActivity : FragmentActivity() {
         val book = publication ?: error("Book is still opening")
         val built = withContext(Dispatchers.Default) {
             val content = book.content() ?: error("This EPUB does not expose searchable text")
-            val tocTitleByHref = mutableMapOf<String, String>()
+            val tocLinks = mutableListOf<Link>()
             fun collectToc(links: List<Link>) {
                 links.forEach { link ->
-                    val title = link.title?.trim().orEmpty()
-                    if (title.isNotEmpty()) {
-                        tocTitleByHref.putIfAbsent(ReaderSearch.hrefKey(link.href.toString()), title)
-                    }
+                    tocLinks += link
                     collectToc(link.children)
                 }
             }
             collectToc(book.tableOfContents)
-            val resourceIndexByHref = book.readingOrder.withIndex().associate { (index, link) ->
-                ReaderSearch.hrefKey(link.href.toString()) to index
+            val landmarks = runCatching { book.landmarks }.getOrDefault(emptyList())
+            val descriptors = book.readingOrder.withIndex().map { (index, link) ->
+                val href = link.href.toString()
+                val tocTitle = tocLinks.firstOrNull {
+                    ReaderSearch.hrefMatches(it.href.toString(), href) && !it.title.isNullOrBlank()
+                }?.title?.trim().orEmpty()
+                val landmarkRels = landmarks
+                    .filter { ReaderSearch.hrefMatches(it.href.toString(), href) }
+                    .flatMap { it.rels }
+                    .toSet()
+                ResourceDescriptor(
+                    index = index,
+                    href = href,
+                    title = link.title?.trim().orEmpty(),
+                    rels = link.rels + landmarkRels,
+                    chapter = tocTitle,
+                )
             }
-            val resourceTitleByHref = book.readingOrder.associate { link ->
-                ReaderSearch.hrefKey(link.href.toString()) to link.title?.trim().orEmpty()
-            }
+            val premiseResourceIndexes = ReaderSearch.classifyPremiseResources(descriptors)
 
             val elements = mutableListOf<IndexedTextElement>()
             val locators = mutableMapOf<Int, Locator>()
             var currentHeading: String? = null
-            var headingHref: String? = null
+            var headingResourceIndex: Int? = null
             for (element in content.elements()) {
-                val textElement = element as? Content.TextElement ?: continue
-                val text = textElement.text
+                val textual = element as? Content.TextualElement ?: continue
+                val text = (textual.text ?: textual.accessibilityLabel).orEmpty()
                     .replace('\u00A0', ' ')
                     .replace(Regex("[ \\t]+"), " ")
                     .trim()
                 if (text.isBlank()) continue
                 val href = element.locator.href.toString()
-                val hrefKey = ReaderSearch.hrefKey(href)
-                if (textElement.role is Content.TextElement.Role.Heading && text.length <= 160) {
-                    currentHeading = text
-                    headingHref = hrefKey
+                val resourceIndex = ReaderSearch.resourceIndexForHref(descriptors, href)
+                    ?: elements.lastOrNull()?.resourceIndex
+                    ?: 0
+                val descriptor = descriptors.getOrNull(resourceIndex)
+                val role = when (element) {
+                    is Content.TextElement -> when (element.role) {
+                        is Content.TextElement.Role.Heading -> "heading"
+                        is Content.TextElement.Role.Footnote -> "footnote"
+                        is Content.TextElement.Role.Quote -> "quote"
+                        else -> "body"
+                    }
+                    is Content.ImageElement -> "image caption / accessibility text"
+                    is Content.AudioElement -> "audio accessibility text"
+                    is Content.VideoElement -> "video accessibility text"
+                    else -> "text"
                 }
-                val resourceIndex = resourceIndexByHref[hrefKey] ?: elements.lastOrNull()?.resourceIndex ?: 0
+                if (element is Content.TextElement &&
+                    element.role is Content.TextElement.Role.Heading && text.length <= 160
+                ) {
+                    currentHeading = text
+                    headingResourceIndex = resourceIndex
+                }
                 val chapter = when {
-                    headingHref == hrefKey && !currentHeading.isNullOrBlank() -> currentHeading!!
-                    !tocTitleByHref[hrefKey].isNullOrBlank() -> tocTitleByHref.getValue(hrefKey)
+                    headingResourceIndex == resourceIndex && !currentHeading.isNullOrBlank() -> currentHeading!!
+                    !descriptor?.chapter.isNullOrBlank() -> descriptor!!.chapter
                     !element.locator.title.isNullOrBlank() -> element.locator.title!!
-                    !resourceTitleByHref[hrefKey].isNullOrBlank() -> resourceTitleByHref.getValue(hrefKey)
+                    !descriptor?.title.isNullOrBlank() -> descriptor!!.title
                     else -> "Section ${resourceIndex + 1}"
+                }
+                val previous = elements.lastOrNull()
+                if (previous != null && previous.resourceIndex == resourceIndex &&
+                    previous.role == role && previous.text == text
+                ) {
+                    continue
                 }
                 val ordinal = elements.size
                 elements += IndexedTextElement(
@@ -382,16 +417,91 @@ class ReaderActivity : FragmentActivity() {
                     progression = element.locator.locations.progression,
                     totalProgression = element.locator.locations.totalProgression,
                     cssSelector = element.locator.locations.cssSelector,
+                    role = role,
+                    resourceTitle = descriptor?.title.orEmpty(),
+                    rels = descriptor?.rels.orEmpty(),
                 )
                 locators[ordinal] = element.locator.copy(title = chapter)
             }
             if (elements.isEmpty()) error("No readable text found in this EPUB")
-            elements to locators
+
+            val sources = mutableListOf<PremiseSource>()
+            fun addMetadata(type: PremiseSourceType, label: String, text: String?) {
+                val clean = cleanMetadataText(text)
+                if (clean.isNotBlank()) sources += PremiseSource(type, label, clean)
+            }
+            val metadata = book.metadata
+            addMetadata(
+                PremiseSourceType.METADATA_DESCRIPTION,
+                "Book description / blurb metadata",
+                metadata.description,
+            )
+            addMetadata(
+                PremiseSourceType.METADATA_SUBTITLE,
+                "Subtitle metadata",
+                metadata.localizedSubtitle?.string,
+            )
+            addMetadata(
+                PremiseSourceType.METADATA_SUBJECTS,
+                "Subject metadata",
+                metadata.subjects.map { it.name }.filter { it.isNotBlank() }
+                    .joinToString(", ").takeIf { it.isNotBlank() },
+            )
+            addMetadata(
+                PremiseSourceType.METADATA_SERIES,
+                "Series metadata",
+                metadata.belongsTo["series"].orEmpty().map { series ->
+                    val position = series.position?.let { " (book $it)" }.orEmpty()
+                    series.name + position
+                }.filter { it.isNotBlank() }.joinToString(", ").takeIf { it.isNotBlank() },
+            )
+            val authors = metadata.authors.map { it.name }
+                .filter { it.isNotBlank() }
+                .joinToString(", ")
+            addMetadata(
+                PremiseSourceType.METADATA_TITLE_AUTHOR,
+                "Title / author metadata",
+                listOfNotNull(
+                    metadata.title,
+                    authors.takeIf { it.isNotBlank() }?.let { "by $it" },
+                ).joinToString(" ").takeIf { it.isNotBlank() },
+            )
+            elements.filter { it.resourceIndex in premiseResourceIndexes }.forEach { element ->
+                val descriptor = descriptors.getOrNull(element.resourceIndex)
+                val type = descriptor?.let { ReaderSearch.premiseSourceTypeFor(it) }
+                    ?: PremiseSourceType.FRONT_MATTER
+                sources += PremiseSource(
+                    type = type,
+                    label = "${type.label}: ${element.chapter}",
+                    text = element.text,
+                    elementOrdinal = element.ordinal,
+                    href = element.href,
+                    resourceIndex = element.resourceIndex,
+                )
+            }
+            Triple(elements, locators, sources to descriptors)
         }
         indexedElements = built.first
         indexedLocators = built.second
+        premiseSources = built.third.first
+        resourceDescriptors = built.third.second
         return built.first
     }
+
+    private fun cleanMetadataText(text: String?): String = text.orEmpty()
+        .replace(Regex("(?i)<br\\s*/?>"), "\n")
+        .replace(Regex("(?i)</p\\s*>"), "\n")
+        .replace(Regex("<[^>]+>"), " ")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace(Regex("[ \\t]+"), " ")
+        .replace(Regex("\\n{3,}"), "\n\n")
+        .trim()
 
     private suspend fun currentCutoff(
         elements: List<IndexedTextElement>,
@@ -400,14 +510,58 @@ class ReaderActivity : FragmentActivity() {
     ): ReadingCutoff? {
         val anchor = anchorLocator ?: currentLocator ?: return null
         val firstVisible = runCatching { navigator?.firstVisibleElementLocator() }.getOrNull()
+        val visibleEnd = runCatching { visiblePageEnd() }.getOrNull()
+        val href = (firstVisible?.href ?: anchor.href).toString()
         return ReaderSearch.resolveCutoff(
             elements = elements,
-            href = (firstVisible?.href ?: anchor.href).toString(),
+            href = href,
             progression = anchor.locations.progression,
             totalProgression = anchor.locations.totalProgression,
             cssSelector = firstVisible?.locations?.cssSelector,
             selectedText = selectedText,
+            visibleEndCssSelector = visibleEnd?.first,
+            visibleEndText = visibleEnd?.second,
+            resourceIndexHint = ReaderSearch.resourceIndexForHref(resourceDescriptors, href),
         )
+    }
+
+    /**
+     * Readium exposes the first visible block but not the last. Inspect the
+     * currently rendered resource's DOM geometry and return the last block
+     * intersecting the viewport, which covers a page or two-page spread in
+     * the current resource. Failure is non-fatal: resolveCutoff falls back
+     * and labels that fallback in the UI.
+     */
+    private suspend fun visiblePageEnd(): Pair<String?, String?>? {
+        val script = """
+            (function() {
+              var selector = 'p,h1,h2,h3,h4,h5,h6,li,blockquote,td,th,figcaption,aside,section,article,div';
+              var nodes = Array.prototype.slice.call(document.querySelectorAll(selector));
+              var visible = nodes.filter(function(el) {
+                var text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+                if (!text) return false;
+                var style = window.getComputedStyle(el);
+                if (style.display === 'none' || style.visibility === 'hidden') return false;
+                var r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight &&
+                  r.right > 0 && r.left < window.innerWidth;
+              });
+              if (!visible.length) return null;
+              var el = visible[visible.length - 1];
+              var text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+              return JSON.stringify({id: el.id ? ('#' + el.id) : null, text: text.substring(0, 240)});
+            })()
+        """.trimIndent()
+        val raw = navigator?.evaluateJavascript(script)?.trim().orEmpty()
+        if (raw.isBlank() || raw == "null") return null
+        val jsonText = if (raw.startsWith("\"") && raw.endsWith("\"")) {
+            runCatching { JSONObject("{\"value\":$raw}").getString("value") }.getOrDefault(raw)
+        } else {
+            raw
+        }
+        val json = runCatching { JSONObject(jsonText) }.getOrNull() ?: return null
+        return json.optString("id").takeIf { it.isNotBlank() && it != "null" } to
+            json.optString("text").takeIf { it.isNotBlank() }
     }
 
     private fun jumpToOccurrence(occurrence: SearchOccurrence) {
@@ -445,7 +599,7 @@ class ReaderActivity : FragmentActivity() {
 
     private fun passageButton(label: String, occurrence: SearchOccurrence, dismiss: () -> Unit): Button =
         Button(this).apply {
-            text = "$label\n${occurrence.element.chapter}\n${occurrence.snippet}"
+            text = "$label · ${occurrence.matchKind.label} · ${occurrence.element.role}\n${occurrence.element.chapter}\n${occurrence.snippet}"
             isAllCaps = false
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             textAlignment = View.TEXT_ALIGNMENT_VIEW_START
@@ -476,7 +630,7 @@ class ReaderActivity : FragmentActivity() {
             isSingleLine = true
         }
         val wholeWord = CheckBox(this).apply {
-            text = "Whole word"
+            text = "Whole word (variants and known aliases still match)"
             isChecked = true
         }
         val wholeBook = CheckBox(this).apply {
@@ -484,14 +638,14 @@ class ReaderActivity : FragmentActivity() {
             isChecked = false
         }
         val scopeNote = dialogText(
-            "Spoiler shield on: only text up to your current page is searched or counted.",
+            "Spoiler shield on: only text up to the end of your visible page/spread is searched or counted.",
             13f,
         )
         wholeBook.setOnCheckedChangeListener { _, checked ->
             scopeNote.text = if (checked) {
                 "Whole-book search is on. Results and counts may reveal future events."
             } else {
-                "Spoiler shield on: only text up to your current page is searched or counted."
+                "Spoiler shield on: only text up to the end of your visible page/spread is searched or counted."
             }
         }
         val resultStatus = dialogText("", 14f, bold = true)
@@ -521,7 +675,7 @@ class ReaderActivity : FragmentActivity() {
             .setNegativeButton("Close", null)
             .create()
 
-        fun runSearch() {
+        fun runSearch(includeRecovery: Boolean = false) {
             val query = queryInput.text.toString().trim()
             if (query.isBlank()) {
                 Toast.makeText(this, "Type a word or phrase", Toast.LENGTH_SHORT).show()
@@ -543,21 +697,64 @@ class ReaderActivity : FragmentActivity() {
                             wholeBook = wholeBook.isChecked,
                             wholeWord = wholeWord.isChecked,
                             limit = 200,
+                            premiseSources = premiseSources,
+                            options = SearchOptions(
+                                includePartial = includeRecovery,
+                                includeFuzzy = includeRecovery,
+                            ),
                         )
                     }
+                    if (!wholeBook.isChecked) {
+                        scopeNote.text = if (cutoff == null) {
+                            "Spoiler shield on, but GoblinReader could not identify the current page exactly. " +
+                                "No future text was searched; try again after turning a page."
+                        } else {
+                            "Spoiler shield on: searched up to ${cutoff.label} (${cutoff.diagnostic}). " +
+                                "Future text was not searched or counted."
+                        }
+                    }
                     val scope = if (wholeBook.isChecked) "in the whole book" else "up to your current page"
+                    val breakdown = outcome.matchBreakdown.joinToString(", ") { (kind, count) ->
+                        "${kind.label.lowercase()}: $count"
+                    }
+                    val aliasNote = outcome.aliases.takeIf { it.isNotEmpty() }
+                        ?.joinToString(", ", prefix = " Known alias/abbreviation: ", postfix = ".")
+                        .orEmpty()
                     resultStatus.text = when {
-                        outcome.totalCount == 0 -> "No results $scope."
-                        outcome.totalCount == 1 -> "1 result $scope."
+                        outcome.totalCount == 0 && wholeBook.isChecked ->
+                            "No results $scope.$aliasNote"
+                        outcome.totalCount == 0 ->
+                            "No results $scope. Cutoff: ${cutoff?.label ?: "unresolved"}. " +
+                                "That says nothing about later chapters; future text was not checked.$aliasNote"
+                        outcome.totalCount == 1 -> "1 result $scope ($breakdown).$aliasNote"
                         outcome.totalCount > outcome.occurrences.size ->
-                            "${outcome.totalCount} results $scope. Showing first ${outcome.occurrences.size}."
-                        else -> "${outcome.totalCount} results $scope."
+                            "${outcome.totalCount} results $scope ($breakdown). Showing first ${outcome.occurrences.size}.$aliasNote"
+                        else -> "${outcome.totalCount} results $scope ($breakdown).$aliasNote"
                     }
                     outcome.occurrences.forEach { occurrence ->
                         results.addView(
                             passageButton("Result", occurrence) { dialog.dismiss() },
                             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) },
                         )
+                    }
+                    if (outcome.totalCount == 0) {
+                        if (!includeRecovery) {
+                            results.addView(Button(this@ReaderActivity).apply {
+                                text = "Try partial / similar spellings up to here"
+                                isAllCaps = false
+                                setOnClickListener { runSearch(includeRecovery = true) }
+                            }, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(8) })
+                        }
+                        if (!wholeBook.isChecked) {
+                            results.addView(Button(this@ReaderActivity).apply {
+                                text = "Search whole book (future spoilers)"
+                                isAllCaps = false
+                                setOnClickListener {
+                                    wholeBook.isChecked = true
+                                    runSearch(includeRecovery = includeRecovery)
+                                }
+                            }, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(8) })
+                        }
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -588,6 +785,7 @@ class ReaderActivity : FragmentActivity() {
         anchorLocator: Locator? = currentLocator,
         selectedText: String? = null,
         preservedCutoff: ReadingCutoff? = null,
+        wholeBook: Boolean = false,
     ) {
         if (publication == null || navigator == null) {
             Toast.makeText(this, "Book is still opening", Toast.LENGTH_SHORT).show()
@@ -610,86 +808,201 @@ class ReaderActivity : FragmentActivity() {
                 val elements = ensureIndex()
                 val cutoff = preservedCutoff ?: currentCutoff(elements, anchorLocator, selectedText)
                 val summary = withContext(Dispatchers.Default) {
-                    ReaderSearch.context(elements, query, cutoff)
+                    ReaderSearch.context(
+                        elements = elements,
+                        query = query,
+                        cutoff = cutoff,
+                        premiseSources = premiseSources,
+                        wholeBook = wholeBook,
+                    )
                 }
                 layout.removeAllViews()
                 layout.addView(dialogText(summary.query, 20f, bold = true))
                 layout.addView(
                     dialogText(
-                        "Spoiler shield on. Evidence below comes only from text up to your current page. " +
-                            "This is not a generated biography; it is what the book has shown so far.",
+                        if (wholeBook) {
+                            "Whole-book context is on. The book section below may reveal future events. " +
+                                "Premise-safe evidence is still labelled separately."
+                        } else {
+                            "Spoiler shield on. Premise-safe context and book-so-far evidence are separate. " +
+                                "Cutoff: ${summary.cutoffLabel.ifBlank { "unresolved" }}" +
+                                summary.cutoffDiagnostic.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty() +
+                                ". Future text was not searched or counted."
+                        },
                         13f,
+                    ),
+                )
+                if (summary.aliases.isNotEmpty()) {
+                    layout.addView(
+                        dialogText(
+                            "Known alias/abbreviation from premise or allowed text: " +
+                                summary.aliases.joinToString(", ") + ".",
+                            13f,
+                        ),
+                    )
+                }
+
+                layout.addView(dialogText("Premise-safe context", 17f, bold = true))
+                layout.addView(
+                    dialogText(
+                        "Only book description/metadata and clearly front-matter reference material. " +
+                            "Back-matter glossaries are not treated as premise-safe.",
+                        13f,
+                    ),
+                )
+                if (summary.premiseEvidence.isEmpty()) {
+                    layout.addView(
+                        dialogText(
+                            "No mention found in the premise-safe sources available in this EPUB. " +
+                                "Many EPUBs have a thin or empty description, so this is not proof the term is unimportant.",
+                        ),
+                    )
+                } else {
+                    summary.premiseEvidence.forEach { evidence ->
+                        evidence.identityHint?.let { hint ->
+                            layout.addView(
+                                dialogText(
+                                    "Premise evidence describes it as: $hint",
+                                    15f,
+                                    bold = true,
+                                ),
+                            )
+                        }
+                        val label = "${evidence.source.label} · ${evidence.occurrence.matchKind.label}"
+                        if (evidence.source.elementOrdinal != null &&
+                            indexedLocators.containsKey(evidence.source.elementOrdinal)
+                        ) {
+                            layout.addView(
+                                passageButton(label, evidence.occurrence) { dialog.dismiss() },
+                                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) },
+                            )
+                        } else {
+                            layout.addView(dialogText("$label\n${evidence.sentence}"))
+                        }
+                    }
+                }
+
+                layout.addView(
+                    dialogText(
+                        if (wholeBook) "Whole book (spoilers)" else "In the book so far",
+                        17f,
+                        bold = true,
                     ),
                 )
                 if (summary.totalCount == 0) {
                     layout.addView(
                         dialogText(
-                            "No exact whole-word mention found up to here. The selected spelling may differ, " +
-                                "or this may be its first appearance.",
-                        ),
-                    )
-                    return@launch
-                }
-                layout.addView(
-                    dialogText(
-                        "${summary.totalCount} mention${if (summary.totalCount == 1) "" else "s"} up to here.",
-                        15f,
-                        bold = true,
-                    ),
-                )
-                summary.first?.let { first ->
-                    layout.addView(passageButton("First mention", first) { dialog.dismiss() })
-                }
-                summary.latest?.takeIf { it != summary.first }?.let { latest ->
-                    layout.addView(passageButton("Latest mention before here", latest) { dialog.dismiss() })
-                }
-                if (summary.chapterCounts.isNotEmpty()) {
-                    layout.addView(dialogText("Chapters so far", 16f, bold = true))
-                    layout.addView(
-                        dialogText(
-                            summary.chapterCounts.joinToString("\n") { (chapter, count) ->
-                                "$chapter — $count"
+                            if (wholeBook) {
+                                "No exact, variant, alias, partial or similar-spelling mention found in the whole book."
+                            } else {
+                                "No exact, variant, alias, partial or similar-spelling mention found up to here. " +
+                                    "It may be a first appearance, a different spelling, or only explained later. " +
+                                    "Later text has not been checked."
                             },
                         ),
                     )
-                }
-                if (summary.coOccurringTerms.isNotEmpty()) {
-                    layout.addView(dialogText("Often appears near", 16f, bold = true))
+                } else {
+                    val breakdown = summary.matchBreakdown.joinToString(", ") { (kind, count) ->
+                        "${kind.label.lowercase()}: $count"
+                    }
                     layout.addView(
                         dialogText(
-                            "Capitalized names/terms in the same passages. Heuristic only; tap one to inspect it with the same spoiler cutoff.",
-                            13f,
+                            "${summary.totalCount} mention${if (summary.totalCount == 1) "" else "s"} " +
+                                (if (wholeBook) "in the whole book" else "up to here") +
+                                " ($breakdown).",
+                            15f,
+                            bold = true,
                         ),
                     )
-                    summary.coOccurringTerms.forEach { (term, count) ->
-                        layout.addView(Button(this@ReaderActivity).apply {
-                            text = "$term · $count passage${if (count == 1) "" else "s"}"
-                            isAllCaps = false
-                            gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                            setOnClickListener {
-                                dialog.dismiss()
-                                showContext(term, anchorLocator, selectedText = null, preservedCutoff = cutoff)
-                            }
-                        })
+                    summary.first?.let { first ->
+                        layout.addView(passageButton("First mention", first) { dialog.dismiss() })
+                    }
+                    summary.latest?.takeIf { it != summary.first }?.let { latest ->
+                        layout.addView(
+                            passageButton(
+                                if (wholeBook) "Latest mention in book" else "Latest mention before here",
+                                latest,
+                            ) { dialog.dismiss() },
+                        )
+                    }
+                    if (summary.chapterCounts.isNotEmpty()) {
+                        layout.addView(dialogText("Chapters", 16f, bold = true))
+                        layout.addView(
+                            dialogText(
+                                summary.chapterCounts.joinToString("\n") { (chapter, count) ->
+                                    "$chapter — $count"
+                                },
+                            ),
+                        )
+                    }
+                    if (summary.coOccurringTerms.isNotEmpty()) {
+                        layout.addView(dialogText("Often appears near", 16f, bold = true))
+                        layout.addView(
+                            dialogText(
+                                "Capitalized names/terms in the same passages. Heuristic only; tap one to inspect it with the same scope.",
+                                13f,
+                            ),
+                        )
+                        summary.coOccurringTerms.forEach { (term, count) ->
+                            layout.addView(Button(this@ReaderActivity).apply {
+                                text = "$term · $count passage${if (count == 1) "" else "s"}"
+                                isAllCaps = false
+                                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                                setOnClickListener {
+                                    dialog.dismiss()
+                                    showContext(
+                                        term,
+                                        anchorLocator,
+                                        selectedText = null,
+                                        preservedCutoff = cutoff,
+                                        wholeBook = wholeBook,
+                                    )
+                                }
+                            })
+                        }
+                    }
+                    if (summary.possibleShorterForms.isNotEmpty()) {
+                        layout.addView(dialogText("Possible shorter forms", 16f, bold = true))
+                        layout.addView(
+                            dialogText(
+                                summary.possibleShorterForms.joinToString("\n") { (form, count) ->
+                                    "$form — $count mention${if (count == 1) "" else "s"} in this scope"
+                                } + "\nThese are not merged automatically; a first or last name may belong to someone else.",
+                            ),
+                        )
+                    }
+                    layout.addView(dialogText("Evidence passages", 16f, bold = true))
+                    summary.passages.forEach { occurrence ->
+                        layout.addView(
+                            passageButton("Passage", occurrence) { dialog.dismiss() },
+                            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) },
+                        )
                     }
                 }
-                if (summary.possibleShorterForms.isNotEmpty()) {
-                    layout.addView(dialogText("Possible shorter forms", 16f, bold = true))
-                    layout.addView(
-                        dialogText(
-                            summary.possibleShorterForms.joinToString("\n") { (form, count) ->
-                                "$form — $count mention${if (count == 1) "" else "s"} up to here"
-                            } + "\nThese are not merged automatically; a first or last name may belong to someone else.",
-                        ),
-                    )
+
+                if (!wholeBook) {
+                    layout.addView(Button(this@ReaderActivity).apply {
+                        text = "Show whole-book context (future spoilers)"
+                        isAllCaps = false
+                        setOnClickListener {
+                            dialog.dismiss()
+                            showContext(
+                                query,
+                                anchorLocator,
+                                selectedText = null,
+                                preservedCutoff = cutoff,
+                                wholeBook = true,
+                            )
+                        }
+                    }, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(12) })
                 }
-                layout.addView(dialogText("Evidence passages", 16f, bold = true))
-                summary.passages.forEach { occurrence ->
-                    layout.addView(
-                        passageButton("Passage", occurrence) { dialog.dismiss() },
-                        LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) },
-                    )
-                }
+                layout.addView(
+                    dialogText(
+                        "General background / local AI is not included in alpha.26. " +
+                            "Nothing above was fetched online or generated.",
+                        13f,
+                    ),
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
