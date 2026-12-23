@@ -258,4 +258,52 @@ class BookBrainTest {
         assertEquals(BrainEntityType.PLACE, BookBrain.resolveEntity(graph, "World Dungeon", cutoff, false)!!.type)
     }
 
+
+    @Test
+    fun codexDistinguishesAFullNameFromAJobAndMergesIdentityEvidence() {
+        val lines = listOf(
+            element(0, "I held a cat named Princess Donut the Queen Anne Chonk."),
+            element(1, "My friend called her Princess Donut for short."),
+            element(2, "Let me tell you about Donut the cat. Donut watched me."),
+            element(3, "Donut slept."),
+            element(4, "Donut was a secret monarch."),
+        )
+        val graph = BookBrain.build("codex", "hash", lines, emptyList(), emptyList())
+        val cutoff = ReadingCutoff(3, 10_000)
+        val card = BookBrain.card(graph, "Donut", cutoff)
+        val profile = requireNotNull(LivingCodex.profile(card))
+        assertTrue(profile.names.contains("Princess Donut the Queen Anne Chonk"))
+        assertTrue(profile.names.contains("Princess Donut"))
+        assertTrue(profile.category.contains("Cat"))
+        assertEquals(1, profile.overview.count { it.endsWith("a cat.") })
+        assertTrue(profile.overview.none { it.contains("is the Queen", ignoreCase = true) })
+        assertTrue(profile.overview.none { it.contains("monarch") })
+        assertTrue(profile.discoveries.none { it.title.contains("monarch") })
+        assertTrue(profile.sources.none { it.text.contains("monarch") })
+        assertTrue(profile.discoveries.zipWithNext().all { (a, b) ->
+            (a.evidence.elementOrdinal ?: -1) <= (b.evidence.elementOrdinal ?: -1)
+        })
+        assertEquals(profile.sources.size, profile.sources.distinctBy {
+            Triple(it.elementOrdinal, it.chapter, BookBrain.normalize(it.text))
+        }.size)
+    }
+
+    @Test
+    fun codexNeverUsesLaterNameOrFactForEarlierProfile() {
+        val prefix = listOf(
+            element(0, "Donut the cat waited. Donut watched me."),
+            element(1, "Donut slept."),
+        )
+        val suffix = element(2, "I held a cat named Princess Donut the Queen Anne Chonk. Princess Donut was a monarch.")
+        val early = ReadingCutoff(1, 10_000)
+        val a = BookBrain.build("a", "hash", prefix, emptyList(), emptyList())
+        val b = BookBrain.build("b", "hash", prefix + suffix, emptyList(), emptyList())
+        val first = LivingCodex.profile(BookBrain.card(a, "Donut", early))
+        val second = LivingCodex.profile(BookBrain.card(b, "Donut", early))
+        assertNotNull(first)
+        assertEquals(first, second)
+        assertTrue(first!!.names.none { it.contains("Princess") })
+        assertTrue(first.sources.none { it.text.contains("monarch") })
+    }
+
 }
