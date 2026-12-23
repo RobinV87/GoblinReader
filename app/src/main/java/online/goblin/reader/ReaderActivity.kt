@@ -2164,90 +2164,226 @@ class ReaderActivity : FragmentActivity() {
     }
 
     private fun showMarks(initialKind: String? = null) {
-        val layout = lexiconLayout()
+        val theme = brainTheme()
+        val fg = theme.chromeForegroundColor
+        val bg = theme.chromeBackgroundColor
+        val accent = brainAccent()
+        val muted = androidx.core.graphics.ColorUtils.blendARGB(fg, bg, 0.32f)
+        fun textLine(value: String, size: Float, color: Int = fg, bold: Boolean = false) =
+            TextView(this).apply {
+                text = value
+                textSize = size
+                setTextColor(color)
+                setLineSpacing(dp(2).toFloat(), 1f)
+                if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
+            }
+        fun action(label: String, primary: Boolean = false, callback: () -> Unit) =
+            Button(this).apply {
+                text = label
+                isAllCaps = false
+                textSize = 13f
+                setTextColor(if (primary) accent else fg)
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = dp(48)
+                minimumHeight = dp(48)
+                maxLines = 1
+                setPadding(dp(12), 0, dp(12), 0)
+                elevation = 0f
+                stateListAnimator = null
+                backgroundTintList = null
+                background = android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(
+                        androidx.core.graphics.ColorUtils.setAlphaComponent(accent, 36)),
+                    if (primary) brainSurface(true) else null,
+                    GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(10).toFloat() })
+                setOnClickListener { callback() }
+            }
+        fun rule() = View(this).apply {
+            setBackgroundColor(androidx.core.graphics.ColorUtils.blendARGB(bg, fg, 0.14f))
+        }
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(14), dp(18), dp(6))
+        }
+        val heading = textLine("Reading journal", 23f, fg, true)
+        layout.addView(heading)
+        val subtitle = textLine(publication?.metadata?.title ?: "This book", 13f, muted)
+        subtitle.maxLines = 1
+        subtitle.ellipsize = android.text.TextUtils.TruncateAt.END
+        layout.addView(subtitle, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3); bottomMargin = dp(12) })
         val search = EditText(this).apply {
-            hint = "Search titles, notes or passages"
+            hint = "Search journal"
             isSingleLine = true
             inputType = android.text.InputType.TYPE_CLASS_TEXT
+            textSize = 14f
+            setTextColor(fg)
+            setHintTextColor(muted)
+            background = brainSurface()
+            setPadding(dp(13), dp(10), dp(13), dp(10))
+            minimumHeight = dp(48)
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
         }
-        layout.addView(search)
-        val addRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        layout.addView(addRow)
+        layout.addView(search, LinearLayout.LayoutParams(-1, -2))
+        val filterScroll = android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = false
+        }
         val filters = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        layout.addView(filters)
-        val results = lexiconLayout().apply { setPadding(0, dp(8), 0, 0) }
-        layout.addView(results)
-        val dialog = lexiconDialog("Reading journal", layout)
+        filterScroll.addView(filters, FrameLayout.LayoutParams(-2, -2))
+        layout.addView(filterScroll, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6); bottomMargin = dp(4) })
+        val toolbar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val count = textLine("", 12f, muted)
+        toolbar.addView(count, LinearLayout.LayoutParams(0, -2, 1f))
+        layout.addView(toolbar)
+        layout.addView(rule(), LinearLayout.LayoutParams(-1, dp(1)).apply { bottomMargin = dp(8) })
+        val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(this).apply {
+            isFillViewport = false
+            addView(results, FrameLayout.LayoutParams(-1, -2))
+        }
+        layout.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        val dialog = AlertDialog.Builder(this).setView(layout).setNegativeButton("Close", null).create()
         var kind = initialKind
         var visibleCount = 30
+        var snapshot: List<ReaderMark> = emptyList()
+        var loadError: String? = null
+        fun reload() {
+            try { snapshot = marks().list(); loadError = null }
+            catch (e: Exception) { loadError = e.message ?: "Unable to load saved entries" }
+        }
+        val filterButtons = mutableListOf<Pair<String?, Button>>()
         fun refresh() {
             results.removeAllViews()
-            try {
-                val rows = MarkRules.search(marks().list(), search.text.toString(), kind)
-                results.addView(codexText("${rows.size} saved entries · This book", 13f, muted = true))
-                if (rows.isEmpty()) results.addView(codexText("Nothing here yet. Save your page or add a note."))
-                for (mark in rows.take(visibleCount)) {
-                    val card = lexiconLayout().apply {
-                        background = brainSurface()
-                        setPadding(dp(12), dp(10), dp(12), dp(10))
-                    }
-                    card.addView(dialogText(markHeading(mark), 17f, bold = true))
-                    if (mark.kind == MarkRules.HIGHLIGHT) {
-                        card.addView(View(this).apply { background = highlightSwatch(HighlightPalette.choices.first { it.id == mark.color }, false) }, LinearLayout.LayoutParams(dp(44), dp(8)))
-                    }
-                    card.addView(codexText((when (mark.kind) { MarkRules.BOOKMARK -> "Bookmark"; MarkRules.HIGHLIGHT -> HighlightPalette.label(mark.color) + " highlight"; else -> "Note" }) +
-                        " · " + markLocation(mark), 12f, muted = true))
-                    if (mark.excerpt.isNotBlank()) card.addView(codexText("“${mark.excerpt.take(180)}”", 13f, muted = true))
-                    if (mark.note.isNotBlank()) card.addView(codexText(mark.note.take(240), 15f))
-                    val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                    listOf("Open" to { dialog.dismiss(); openMark(mark) },
-                        "Edit" to { dialog.dismiss(); showMarkEditor(mark.kind, existing = mark, returnToList = true) })
-                        .forEach { (label, action) ->
-                            actions.addView(Button(this).apply { text = label; setOnClickListener { action() } },
-                                LinearLayout.LayoutParams(0, -2, 1f))
-                        }
-                    card.addView(actions)
-                    if (mark.kind == MarkRules.HIGHLIGHT) {
-                        lexiconAction(card, "Remove highlight") { removeHighlight(mark) { refresh() } }
-                    }
-                    results.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-                }
-                if (rows.size > visibleCount) lexiconAction(results, "Show more (${rows.size - visibleCount} remaining)") {
-                    visibleCount += 30
-                    refresh()
-                }
-            } catch (e: Exception) {
-                results.addView(codexText(e.message ?: "Unable to load saved entries"))
+            filterButtons.forEach { (type, button) ->
+                val selected = kind == type
+                button.isSelected = selected
+                button.setTextColor(if (selected) accent else muted)
+                button.background = android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(
+                        androidx.core.graphics.ColorUtils.setAlphaComponent(accent, 36)),
+                    if (selected) brainSurface(true) else null,
+                    GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(12).toFloat() })
             }
-            styleBrainContent(layout)
-        }
-        for ((label, type) in listOf("All" to null, "Marks" to MarkRules.BOOKMARK, "Notes" to MarkRules.NOTE, "Highlights" to MarkRules.HIGHLIGHT)) {
-            filters.addView(Button(this).apply {
-                text = label; isSelected = kind == type
-                setOnClickListener {
-                    kind = type
-                    visibleCount = 30
-                    for (i in 0 until filters.childCount) filters.getChildAt(i).isSelected = filters.getChildAt(i) === this
-                    refresh()
+            if (loadError != null) {
+                count.text = "Journal unavailable"
+                results.addView(textLine(loadError.orEmpty(), 14f))
+                results.addView(action("Retry") { reload(); refresh() })
+                return
+            }
+            val rows = MarkRules.search(snapshot, search.text.toString(), kind)
+            count.text = if (rows.size == 1) "1 entry" else "${rows.size} entries"
+            if (rows.isEmpty()) {
+                results.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    setPadding(dp(16), dp(32), dp(16), dp(24))
+                    addView(textLine(if (search.text.isNotBlank()) "No matching entries" else "Nothing saved here yet", 17f, fg, true))
+                    addView(textLine(if (search.text.isNotBlank()) "Try a different search." else "Bookmark a page or select text to add a note or highlight.", 14f, muted).apply {
+                        gravity = Gravity.CENTER
+                        setPadding(0, dp(8), 0, 0)
+                    })
+                }, LinearLayout.LayoutParams(-1, -2))
+            }
+            for (mark in rows.take(visibleCount)) {
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(12), dp(12), dp(12), dp(4))
+                    background = brainSurface()
                 }
-            }, LinearLayout.LayoutParams(0, -2, 1f))
-        }
-        for ((label, type) in listOf("+ Bookmark" to MarkRules.BOOKMARK, "+ Note" to MarkRules.NOTE)) {
-            addRow.addView(Button(this).apply {
-                text = label
-                setOnClickListener {
-                    val anchor = currentLocator
-                    if (anchor == null) Toast.makeText(this@ReaderActivity, "Book is still opening", Toast.LENGTH_SHORT).show()
-                    else { dialog.dismiss(); showMarkEditor(type, anchor, returnToList = true) }
+                val meta = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                val typeColor = if (mark.kind == MarkRules.HIGHLIGHT) HighlightPalette.tint(mark.color, theme.darkChrome) else accent
+                meta.addView(View(this).apply {
+                    background = GradientDrawable().apply { setColor(typeColor); cornerRadius = dp(3).toFloat() }
+                }, LinearLayout.LayoutParams(dp(6), dp(14)).apply { marginEnd = dp(8) })
+                val type = when (mark.kind) {
+                    MarkRules.BOOKMARK -> "Bookmark"
+                    MarkRules.HIGHLIGHT -> "Highlight"
+                    else -> "Note"
                 }
-            }, LinearLayout.LayoutParams(0, -2, 1f))
+                val location = JSONObject(mark.locator).let { it.optString("title").ifBlank { it.optString("href") } }
+                meta.addView(textLine("$type · $location", 12f, muted).apply {
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                val overflow = action("⋮") {}
+                overflow.contentDescription = "More actions for " + markHeading(mark)
+                overflow.setPadding(0, 0, 0, 0)
+                overflow.setOnClickListener {
+                    android.widget.PopupMenu(this, overflow).apply {
+                        menu.add(0, 1, 0, "Edit")
+                        if (mark.kind == MarkRules.HIGHLIGHT) menu.add(0, 2, 1, "Remove highlight")
+                        setOnMenuItemClickListener { item ->
+                            when (item.itemId) {
+                                1 -> { dialog.dismiss(); showMarkEditor(mark.kind, existing = mark, returnToList = true); true }
+                                2 -> { removeHighlight(mark) { reload(); refresh() }; true }
+                                else -> false
+                            }
+                        }
+                    }.show()
+                }
+                meta.addView(overflow, LinearLayout.LayoutParams(dp(48), dp(48)))
+                card.addView(meta)
+                val displayTitle = mark.title.ifBlank {
+                    when (mark.kind) { MarkRules.BOOKMARK -> "Saved page"; MarkRules.HIGHLIGHT -> "Highlighted passage"; else -> "Untitled note" }
+                }
+                card.addView(textLine(displayTitle, 17f, fg, true).apply {
+                    maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
+                })
+                if (mark.note.isNotBlank()) card.addView(textLine(mark.note, 15f).apply {
+                    maxLines = 5; ellipsize = android.text.TextUtils.TruncateAt.END
+                }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+                if (mark.excerpt.isNotBlank()) {
+                    val quote = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                    quote.addView(View(this).apply { setBackgroundColor(typeColor) }, LinearLayout.LayoutParams(dp(2), -1).apply { marginEnd = dp(10) })
+                    quote.addView(textLine("“${mark.excerpt}”", 13f, muted).apply {
+                        maxLines = 3; ellipsize = android.text.TextUtils.TruncateAt.END
+                    }, LinearLayout.LayoutParams(0, -2, 1f))
+                    card.addView(quote, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10); bottomMargin = dp(4) })
+                }
+                val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
+                actions.addView(action("Edit") { dialog.dismiss(); showMarkEditor(mark.kind, existing = mark, returnToList = true) })
+                actions.addView(action("Open passage", true) { dialog.dismiss(); openMark(mark) })
+                card.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+                results.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+            }
+            if (rows.size > visibleCount) results.addView(action("Show more (${rows.size - visibleCount})") {
+                visibleCount += 30; refresh()
+            })
         }
+        for ((label, type) in listOf("All" to null, "Bookmarks" to MarkRules.BOOKMARK, "Notes" to MarkRules.NOTE, "Highlights" to MarkRules.HIGHLIGHT)) {
+            val button = action(label) { kind = type; visibleCount = 30; refresh(); scroll.scrollTo(0, 0) }
+            filterButtons.add(type to button)
+            filters.addView(button, LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(4) })
+        }
+        fun addEntry(type: String) {
+            val anchor = currentLocator
+            if (anchor == null) Toast.makeText(this, "Book is still opening", Toast.LENGTH_SHORT).show()
+            else { dialog.dismiss(); showMarkEditor(type, anchor, returnToList = true) }
+        }
+        toolbar.addView(action("+ Bookmark") { addEntry(MarkRules.BOOKMARK) })
+        toolbar.addView(action("+ Note", true) { addEntry(MarkRules.NOTE) })
         search.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { visibleCount = 30; refresh() }
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                visibleCount = 30; refresh(); scroll.scrollTo(0, 0)
+            }
             override fun afterTextChanged(s: android.text.Editable?) = Unit
         })
+        layout.isFocusableInTouchMode = true
+        layout.requestFocus()
+        reload()
         refresh()
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(accent)
+        dialog.window?.apply {
+            setBackgroundDrawable(GradientDrawable().apply { setColor(bg); cornerRadius = dp(20).toFloat() })
+            val width = (root.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels) - dp(20)
+            val height = (root.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels) - dp(24)
+            setLayout(width.coerceAtMost(dp(680)).coerceAtLeast(dp(240)), height.coerceAtMost(dp(780)).coerceAtLeast(dp(300)))
+            setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+        }
     }
 
     private fun showMarkEditor(
