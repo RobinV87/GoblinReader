@@ -182,7 +182,7 @@ internal class BookBrainStore(context: Context) :
         )
     }
 
-    fun load(bookKey: String, currentHash: String): StoredBookIndex? {
+    fun load(bookKey: String, currentHash: String, includeGraph: Boolean = true): StoredBookIndex? {
         val db = readableDatabase
         var storedHash: String? = null
         var storedVersion: Int? = null
@@ -263,7 +263,7 @@ internal class BookBrainStore(context: Context) :
                 )
             }
         }
-        val data = if (status == "ready") {
+        val data = if (includeGraph && status == "ready") {
             loadBrain(bookKey, currentHash, elements, descriptors, premise)
         } else {
             null
