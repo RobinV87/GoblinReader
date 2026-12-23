@@ -680,6 +680,8 @@ internal object BookBrain {
             val owners = multi.filter { full ->
                 val tokens = full.split(' ').filter { it !in TITLES }
                 tokens.firstOrNull() == single || tokens.lastOrNull() == single
+            }.distinctBy { full ->
+                full.split(' ').filter { it !in TITLES }.joinToString(" ")
             }
             if (owners.size == 1) {
                 val ownerSpans = byName[owners.single()].orEmpty()
