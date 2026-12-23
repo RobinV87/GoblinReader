@@ -20,6 +20,8 @@ internal data class VocabularyEntry(
     val created: Long,
     val modified: Long,
     val deleted: Boolean = false,
+    val dictionaryAttribution: String = "",
+    val dictionarySource: String = "",
 )
 
 internal object VocabularyRules {
@@ -44,6 +46,13 @@ internal object VocabularyRules {
             t?.optString("highlight").orEmpty(), t?.optString("after").orEmpty())
     }
 
+    fun attribution(row: VocabularyEntry): String = row.dictionaryAttribution.ifBlank {
+        if (row.definition.isNotBlank()) DictionaryCatalog.attribution(row.source) else ""
+    }
+    fun definitionSource(row: VocabularyEntry): String = row.dictionarySource.ifBlank {
+        if (row.definition.isNotBlank() && row.dictionaryAttribution.isBlank()) DictionaryCatalog.source(row.source) else ""
+    }
+
     fun record(rows: List<VocabularyEntry>, incoming: VocabularyEntry): Pair<List<VocabularyEntry>, VocabularyEntry> {
         val existing = rows.filter { !it.deleted && it.bookId == incoming.bookId &&
             it.term.equals(incoming.term, true) && it.source == incoming.source &&
@@ -55,6 +64,8 @@ internal object VocabularyRules {
             definition = (existing.definition.split("\n\n") + incoming.definition.split("\n\n"))
                 .filter { it.isNotBlank() }.distinct().joinToString("\n\n"),
             translation = existing.translation.ifBlank { incoming.translation },
+            dictionaryAttribution = (attribution(existing).lines() + attribution(incoming).lines()).filter { it.isNotBlank() }.distinct().joinToString("\n"),
+            dictionarySource = (definitionSource(existing).lines() + definitionSource(incoming).lines()).filter { it.isNotBlank() }.distinct().joinToString("\n"),
             modified = maxOf(incoming.modified, existing.modified + 1))
         return rows.map { if (it.id == existing.id) updated else it } to updated
     }
@@ -82,7 +93,7 @@ internal object VocabularyRules {
         require(row.bookId.matches(Regex("[a-f0-9]{64}")))
         require(row.source.matches(Regex("[a-zA-Z0-9-]{2,20}")) && (row.target.isEmpty() || row.target.matches(Regex("[a-zA-Z0-9-]{2,20}"))))
         require(row.created >= 0 && row.modified >= row.created && row.modified < Long.MAX_VALUE)
-        require(listOf(row.term, row.definition, row.translation, row.note, row.bookTitle).all { it.length <= MAX_TEXT })
+        require(listOf(row.term, row.definition, row.translation, row.note, row.bookTitle, row.dictionaryAttribution, row.dictionarySource).all { it.length <= MAX_TEXT })
         require(row.deleted || row.term.isNotBlank())
         val locator = JSONObject(row.locator)
         require(locator.getString("href").isNotBlank() && locator.getString("type").isNotBlank())
@@ -98,7 +109,7 @@ internal object VocabularyRules {
                 .put("target", row.target).put("definition", row.definition).put("translation", row.translation)
                 .put("note", row.note).put("bookId", row.bookId).put("bookTitle", row.bookTitle)
                 .put("locator", JSONObject(row.locator)).put("created", row.created).put("modified", row.modified)
-                .put("deleted", row.deleted))
+                .put("deleted", row.deleted).put("dictionaryAttribution", row.dictionaryAttribution).put("dictionarySource", row.dictionarySource))
         }
         return array.toString().also { require(it.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "Vocabulary storage limit reached" } }
     }
@@ -112,7 +123,7 @@ internal object VocabularyRules {
             VocabularyEntry(j.getString("id"), j.getString("term"), j.getString("source"),
                 j.optString("target"), j.optString("definition"), j.optString("translation"), j.optString("note"),
                 j.getString("bookId"), j.getString("bookTitle"), j.getJSONObject("locator").toString(),
-                j.getLong("created"), j.getLong("modified"), j.optBoolean("deleted")).also { validate(it) }
+                j.getLong("created"), j.getLong("modified"), j.optBoolean("deleted"), j.optString("dictionaryAttribution"), j.optString("dictionarySource")).also { validate(it) }
         }
         require(rows.distinctBy { it.id }.size == rows.size)
         return rows
@@ -133,8 +144,8 @@ internal object VocabularyRules {
                 val locator = JSONObject(row.locator)
                 append(listOf(row.term, row.source, row.target, row.definition, row.translation, row.note,
                     row.bookTitle, locator.optJSONObject("text")?.optString("highlight").orEmpty(),
-                    locator.optString("title"), DictionaryCatalog.attribution(row.source).takeIf { row.definition.isNotBlank() }.orEmpty(),
-                    DictionaryCatalog.source(row.source).takeIf { row.definition.isNotBlank() }.orEmpty()).joinToString(",") { cell(it) })
+                    locator.optString("title"), attribution(row).takeIf { row.definition.isNotBlank() }.orEmpty(),
+                    definitionSource(row).takeIf { row.definition.isNotBlank() }.orEmpty()).joinToString(",") { cell(it) })
                 append("\r\n")
             }
         }
@@ -161,7 +172,7 @@ internal class VocabularyStore(private val prefs: SharedPreferences) {
     fun remove(id: String) = synchronized(lock) {
         val rows = list()
         check(rows.any { it.id == id && !it.deleted }) { "Entry no longer exists" }
-        save(rows.map { if (it.id == id) it.copy(deleted = true, term = "", definition = "", translation = "", note = "",
+        save(rows.map { if (it.id == id) it.copy(deleted = true, term = "", definition = "", translation = "", note = "", dictionaryAttribution = "", dictionarySource = "",
             modified = maxOf(System.currentTimeMillis(), it.modified + 1)) else it })
     }
 }
