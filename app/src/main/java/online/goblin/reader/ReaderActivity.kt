@@ -439,7 +439,7 @@ class ReaderActivity : FragmentActivity() {
             addMetadata(
                 PremiseSourceType.METADATA_SUBTITLE,
                 "Subtitle metadata",
-                metadata.localizedSubtitle?.translations?.values?.firstOrNull(),
+                metadata.localizedSubtitle?.string,
             )
             addMetadata(
                 PremiseSourceType.METADATA_SUBJECTS,
@@ -450,15 +450,14 @@ class ReaderActivity : FragmentActivity() {
             addMetadata(
                 PremiseSourceType.METADATA_SERIES,
                 "Series metadata",
-                metadata.belongsToSeries.mapNotNull { series ->
-                    val name = series.localizedName.translations.values.firstOrNull()
+                metadata.belongsToSeries.map { series ->
                     val position = series.position?.let { " (book $it)" }.orEmpty()
-                    name?.let { it + position }
-                }.joinToString(", ").takeIf { it.isNotBlank() },
+                    series.name + position
+                }.filter { it.isNotBlank() }.joinToString(", ").takeIf { it.isNotBlank() },
             )
-            val authors = metadata.authors.mapNotNull {
-                it.localizedName.translations.values.firstOrNull()
-            }.joinToString(", ")
+            val authors = metadata.authors.map { it.name }
+                .filter { it.isNotBlank() }
+                .joinToString(", ")
             addMetadata(
                 PremiseSourceType.METADATA_TITLE_AUTHOR,
                 "Title / author metadata",
