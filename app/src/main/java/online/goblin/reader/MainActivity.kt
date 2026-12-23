@@ -174,6 +174,11 @@ class MainActivity : ComponentActivity() {
                                             editor.putString(key, VocabularyRules.mergeBackup(prefs.getString(key, "[]") ?: "[]", value))
                                             continue
                                         }
+                                        if (PersonalCodexRules.isKey(key)) {
+                                            require(value is String) { "Invalid personal Codex notes in backup" }
+                                            editor.putString(key, PersonalCodexRules.mergeBackup(prefs.getString(key, "[]") ?: "[]", value))
+                                            continue
+                                        }
                                         if (ReaderMarks.isKey(key)) {
                                             require(value is String) { "Invalid notes in backup" }
                                             val merged = ReaderMarks.mergedBackup(prefs.getString(key, "[]") ?: "[]", value)

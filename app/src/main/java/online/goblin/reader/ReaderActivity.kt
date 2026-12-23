@@ -1299,6 +1299,8 @@ class ReaderActivity : FragmentActivity() {
         val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         layout.addView(statusText)
         layout.addView(searchInput)
+        val personalNotesButton = Button(this).apply { text = "Personal Codex · my notes" }
+        layout.addView(personalNotesButton)
         layout.addView(android.widget.HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             addView(filterRow)
@@ -1311,6 +1313,7 @@ class ReaderActivity : FragmentActivity() {
             .create()
         showBrainDialog(dialog, layout)
 
+        personalNotesButton.setOnClickListener { dialog.dismiss(); showPersonalCodexJournal() }
         var selectedType: BrainEntityType? = null
         var refreshJob: Job? = null
         fun refresh(debounce: Boolean = false) {
@@ -1509,16 +1512,20 @@ class ReaderActivity : FragmentActivity() {
                             .setItems(names) { _, candidateIndex ->
                                 val target = candidates[candidateIndex].entity
                                 lifecycleScope.launch {
-                                    withContext(Dispatchers.IO) {
-                                        brainStore.addOverride(
-                                            id,
-                                            BrainOverride("merge", entity.id, targetId = target.id),
-                                        )
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            brainStore.addOverride(
+                                                id,
+                                                BrainOverride("merge", entity.id, targetId = target.id),
+                                            )
+                                            personalCodex().move(entity.id, target.id, PersonalCodexRules.boundary(brain.elements, cutoff), wholeBook, brain.elements)
+                                        }
+                                        showContext(target.name, anchorLocator, selectedText = null,
+                                            preservedCutoff = cutoff, wholeBook = wholeBook)
+                                    } catch (e: CancellationException) { throw e }
+                                    catch (e: Exception) {
+                                        Toast.makeText(this@ReaderActivity, "Merge or note reassignment failed. Notes can be recovered in Personal Codex.", Toast.LENGTH_LONG).show()
                                     }
-                                    showContext(
-                                        target.name, anchorLocator, selectedText = null,
-                                        preservedCutoff = cutoff, wholeBook = wholeBook,
-                                    )
                                 }
                             }
                             .show()
@@ -1563,6 +1570,263 @@ class ReaderActivity : FragmentActivity() {
         fill(content)
     }
 
+
+    private fun personalCodex() = PersonalCodexStore(prefs, id)
+
+    private fun showCodexNoteEditor(entityId: String, entityName: String, anchor: Locator?,
+                                    cutoff: ReadingCutoff?, wholeBook: Boolean, existing: CodexNote? = null,
+                                    saved: () -> Unit) {
+        val elements = indexedElements.orEmpty()
+        val boundary = PersonalCodexRules.boundary(elements, cutoff)
+        if (!wholeBook && PersonalCodexRules.resolve(boundary, elements) == null) {
+            Toast.makeText(this, "Cannot verify the reading boundary. Open the Codex from a readable page.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val layout = lexiconLayout()
+        layout.addView(dialogText(entityName, 18f, bold = true))
+        layout.addView(codexText(if (wholeBook) "Whole-book note · hidden when the spoiler shield is active."
+            else "Personal writing · never treated as a book fact. Saved at this reading boundary.", 13f, muted = true))
+        var kind = existing?.kind ?: PersonalCodexRules.NOTE
+        var source = existing?.sourceLocator.orEmpty()
+        var excerpt = existing?.excerpt.orEmpty()
+        val type = Button(this).apply { text = PersonalCodexRules.kinds.getValue(kind) }
+        layout.addView(type)
+        type.setOnClickListener {
+            val keys = PersonalCodexRules.kinds.keys.toList()
+            AlertDialog.Builder(this).setTitle("Entry type").setItems(keys.map { PersonalCodexRules.kinds.getValue(it) }.toTypedArray()) { _, index ->
+                kind = keys[index]; type.text = PersonalCodexRules.kinds.getValue(kind)
+            }.setNegativeButton("Cancel", null).show()
+        }
+        val input = EditText(this).apply {
+            hint = "Your thoughts, observations or theories"
+            setText(existing?.text.orEmpty())
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            minLines = 4
+            filters = arrayOf(android.text.InputFilter.LengthFilter(PersonalCodexRules.MAX_TEXT))
+            gravity = Gravity.TOP
+        }
+        layout.addView(input)
+        val quote = codexText("", 14f, muted = true)
+        layout.addView(quote)
+        fun updateQuote() { quote.text = if (excerpt.isBlank()) "No passage attached" else "Attached passage:\n“$excerpt”" }
+        updateQuote()
+        fun attach(raw: String) {
+            val text = runCatching { JSONObject(raw).optJSONObject("text")?.optString("highlight").orEmpty() }.getOrDefault("")
+            if (text.isBlank() || text.length > MarkRules.MAX_EXCERPT) {
+                Toast.makeText(this, "Select a shorter passage", Toast.LENGTH_SHORT).show(); return
+            }
+            if (!wholeBook && !PersonalCodexRules.passageVisible(raw, elements, cutoff)) {
+                Toast.makeText(this, "Passage cannot be verified within the current spoiler boundary", Toast.LENGTH_LONG).show()
+                return
+            }
+            source = raw; excerpt = text; updateQuote()
+        }
+        if (!anchor?.text?.highlight.isNullOrBlank()) {
+            lexiconAction(layout, "Attach current selection") { anchor?.let { attach(it.toJSON().toString()) } }
+        }
+        var editor: AlertDialog? = null
+        lexiconAction(layout, "Attach saved highlight") {
+            lifecycleScope.launch {
+                try {
+                    val highlights = withContext(Dispatchers.IO) {
+                        marks().list().asSequence().filter { !it.deleted && it.kind == MarkRules.HIGHLIGHT && it.excerpt.isNotBlank() &&
+                            (wholeBook || PersonalCodexRules.passageVisible(it.locator, elements, cutoff)) }.take(100).toList()
+                    }
+                    if (editor?.isShowing != true) return@launch
+                    if (highlights.isEmpty()) Toast.makeText(this@ReaderActivity, "No verified highlights in this reading scope", Toast.LENGTH_SHORT).show()
+                    else AlertDialog.Builder(this@ReaderActivity).setTitle("Choose a highlighted passage")
+                        .setItems(highlights.map { it.excerpt.take(160) }.toTypedArray()) { _, index -> attach(highlights[index].locator) }
+                        .setNegativeButton("Cancel", null).show()
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { Toast.makeText(this@ReaderActivity, e.message ?: "Unable to load highlights", Toast.LENGTH_LONG).show() }
+            }
+        }
+        lexiconAction(layout, "Detach passage") { source = ""; excerpt = ""; updateQuote() }
+        val error = codexText("", 13f, muted = true)
+        layout.addView(error)
+        val sheet = AlertDialog.Builder(this).setCustomTitle(brainDialogTitle(if (existing == null) "New Codex note" else "Edit Codex note"))
+            .setView(ScrollView(this).apply { addView(layout) })
+            .setPositiveButton("Save", null).setNegativeButton("Cancel", null).create()
+        editor = sheet
+        showBrainDialog(sheet, layout)
+        sheet.getButton(AlertDialog.BUTTON_POSITIVE).apply {
+            setTextColor(brainAccent())
+            setOnClickListener {
+                val text = input.text.toString().trim()
+                if (text.isBlank() && excerpt.isBlank()) { error.text = "Write a note or attach a passage."; return@setOnClickListener }
+                val now = System.currentTimeMillis()
+                val base = CodexNote(existing?.id ?: java.util.UUID.randomUUID().toString(), entityId,
+                    existing?.entityName ?: entityName, kind, text, boundary, wholeBook || existing?.wholeBookOnly == true,
+                    source, excerpt, existing?.created ?: now, now)
+                val entry = if (existing == null) base else {
+                    val moved = PersonalCodexRules.moveScope(existing, entityId, boundary, wholeBook, elements)
+                    base.copy(boundary = moved.boundary, wholeBookOnly = moved.wholeBookOnly)
+                }
+                isEnabled = false
+                sheet.setCancelable(false)
+                sheet.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled = false
+                lifecycleScope.launch {
+                    try {
+                        withContext(Dispatchers.IO) { personalCodex().put(entry) }
+                        sheet.dismiss(); saved()
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) {
+                        error.text = e.message ?: "Unable to save note"
+                        isEnabled = true; sheet.setCancelable(true)
+                        sheet.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled = true
+                    }
+                }
+            }
+        }
+    }
+
+    private fun codexNoteCard(parent: LinearLayout, dialog: AlertDialog, row: CodexNote,
+                              anchor: Locator?, cutoff: ReadingCutoff?, wholeBook: Boolean,
+                              showEntity: Boolean, refresh: () -> Unit) {
+        val card = lexiconLayout().apply { background = brainSurface(); setPadding(dp(12), dp(10), dp(12), dp(8)) }
+        val kind = PersonalCodexRules.kinds.getValue(row.kind)
+        card.addView(codexText((if (showEntity) row.entityName + " · " else "") + kind, 15f).apply { tag = "codex-accent" })
+        card.addView(codexText(if (row.wholeBookOnly) "Whole-book note" else row.boundary?.chapter?.ifBlank { "Reading position" }.orEmpty(), 12f, muted = true))
+        if (row.text.isNotBlank()) card.addView(codexText(row.text, 16f))
+        if (row.excerpt.isNotBlank()) card.addView(codexText("“${row.excerpt}”", 14f, muted = true))
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        actions.addView(Button(this).apply {
+            text = "Edit"
+            setOnClickListener { showCodexNoteEditor(row.entityId, row.entityName, anchor, cutoff, wholeBook, row, refresh) }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        actions.addView(Button(this).apply {
+            text = "Delete"
+            setOnClickListener {
+                AlertDialog.Builder(this@ReaderActivity).setTitle("Delete personal note?")
+                    .setMessage("This does not change the book, highlights or generated Codex facts.")
+                    .setNegativeButton("Cancel", null).setPositiveButton("Delete") { _, _ ->
+                        lifecycleScope.launch {
+                            try { withContext(Dispatchers.IO) { personalCodex().remove(row.id) }; refresh() }
+                            catch (e: CancellationException) { throw e }
+                            catch (e: Exception) { Toast.makeText(this@ReaderActivity, e.message ?: "Unable to delete note", Toast.LENGTH_LONG).show() }
+                        }
+                    }.show()
+            }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        card.addView(actions)
+        if (row.sourceLocator.isNotBlank()) lexiconAction(card, "Open attached passage") {
+            try {
+                val locator = Locator.fromJSON(JSONObject(row.sourceLocator)) ?: error("Invalid passage")
+                val nav = navigator ?: error("Book is still opening")
+                if (returnLocator == null) {
+                    returnLocator = currentLocator
+                    if (!focused) returnBar.visibility = View.VISIBLE
+                }
+                dialog.dismiss(); nav.go(locator)
+            } catch (e: Exception) { Toast.makeText(this, e.message ?: "Cannot open passage", Toast.LENGTH_LONG).show() }
+        }
+        parent.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+    }
+
+    private fun addPersonalCodexSection(layout: LinearLayout, dialog: AlertDialog, entity: BrainEntity,
+                                        anchor: Locator?, cutoff: ReadingCutoff?, wholeBook: Boolean) {
+        codexSection(layout, "Personal Codex")
+        layout.addView(codexText("Your notes and theories, separate from the book's established facts.", 13f, muted = true))
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        layout.addView(body)
+        val elements = indexedElements.orEmpty()
+        var refreshJob: Job? = null
+        fun refresh() {
+            refreshJob?.cancel()
+            refreshJob = lifecycleScope.launch {
+                try {
+                    val rows = withContext(Dispatchers.IO) {
+                        val shield = PersonalCodexRules.Shield(elements, cutoff, wholeBook)
+                        personalCodex().list().filter { PersonalCodexRules.belongs(it, entity.id) && shield.visible(it) }
+                            .sortedByDescending { it.modified }
+                    }
+                    if (!dialog.isShowing) return@launch
+                    body.removeAllViews()
+                    if (rows.isEmpty()) body.addView(codexText("No personal notes here yet.", 14f, muted = true))
+                    for ((kind, title) in listOf(PersonalCodexRules.NOTE to "My notes", PersonalCodexRules.OBSERVATION to "My observations", PersonalCodexRules.THEORY to "My theories")) {
+                        val group = rows.filter { it.kind == kind }
+                        if (group.isNotEmpty()) {
+                            body.addView(dialogText(title, 16f, bold = true))
+                            group.forEach { codexNoteCard(body, dialog, it, anchor, cutoff, wholeBook, false) { refresh() } }
+                        }
+                    }
+                    styleBrainContent(body)
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { if (dialog.isShowing) { body.removeAllViews(); body.addView(codexText(e.message ?: "Unable to load notes")); styleBrainContent(body) } }
+            }
+        }
+        lexiconAction(layout, "+ Add personal note") {
+            showCodexNoteEditor(entity.id, entity.name, anchor, cutoff, wholeBook) { refresh() }
+        }
+        lexiconAction(layout, "Attach existing Codex note") {
+            lifecycleScope.launch {
+                try {
+                    val candidates = withContext(Dispatchers.IO) {
+                        val shield = PersonalCodexRules.Shield(elements, cutoff, wholeBook)
+                        personalCodex().list().filter { it.entityId != entity.id && shield.visible(it) }.sortedByDescending { it.modified }.take(100)
+                    }
+                    if (!dialog.isShowing) return@launch
+                    if (candidates.isEmpty()) Toast.makeText(this@ReaderActivity, "No other visible notes to reassign", Toast.LENGTH_SHORT).show()
+                    else AlertDialog.Builder(this@ReaderActivity).setTitle("Move a note to ${entity.name}")
+                        .setItems(candidates.map { it.entityName + " · " + it.text.ifBlank { it.excerpt }.take(100) }.toTypedArray()) { _, index ->
+                            AlertDialog.Builder(this@ReaderActivity).setTitle("Reassign note?")
+                                .setMessage("Move this note to ${entity.name}? Its original label is kept and its spoiler boundary is preserved or advanced.")
+                                .setNegativeButton("Cancel", null).setPositiveButton("Move") { _, _ ->
+                                    lifecycleScope.launch {
+                                        try {
+                                            withContext(Dispatchers.IO) {
+                                                personalCodex().reassign(candidates[index].id, entity.id, PersonalCodexRules.boundary(elements, cutoff), wholeBook, elements)
+                                            }; refresh()
+                                        } catch (e: CancellationException) { throw e }
+                                        catch (e: Exception) { Toast.makeText(this@ReaderActivity, e.message ?: "Unable to move note", Toast.LENGTH_LONG).show() }
+                                    }
+                                }.show()
+                        }.setNegativeButton("Cancel", null).show()
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { Toast.makeText(this@ReaderActivity, e.message ?: "Unable to load notes", Toast.LENGTH_LONG).show() }
+            }
+        }
+        refresh()
+    }
+
+    private fun showPersonalCodexJournal(wholeBook: Boolean = false) {
+        val layout = lexiconLayout()
+        val dialog = lexiconDialog("Personal Codex", layout)
+        layout.addView(codexText(if (wholeBook) "Whole-book notes · future spoilers visible" else "Your notes for this book · spoiler shield active", 14f, muted = true))
+        val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        layout.addView(results)
+        if (!wholeBook) lexiconAction(layout, "Reveal all personal notes…") {
+            AlertDialog.Builder(this).setTitle("Reveal future notes?")
+                .setMessage("Your later observations, theories and attached passages may contain spoilers.")
+                .setNegativeButton("Keep shield on", null).setPositiveButton("Reveal") { _, _ ->
+                    dialog.dismiss(); showPersonalCodexJournal(true)
+                }.show()
+        }
+        var refreshJob: Job? = null
+        fun refresh() {
+            refreshJob?.cancel()
+            refreshJob = lifecycleScope.launch {
+                try {
+                    val snapshot = ensureBrainIndex()
+                    val cutoff = currentCutoff(snapshot.elements, currentLocator, null)
+                    val rows = withContext(Dispatchers.IO) {
+                        val shield = PersonalCodexRules.Shield(snapshot.elements, cutoff, wholeBook)
+                        personalCodex().list().filter(shield::visible).sortedByDescending { it.modified }
+                    }
+                    if (!dialog.isShowing) return@launch
+                    results.removeAllViews()
+                    if (rows.isEmpty()) results.addView(codexText("No notes visible in this reading scope. Open an entity profile to add one."))
+                    rows.forEach { row -> codexNoteCard(results, dialog, row, null, cutoff, wholeBook, true) { refresh() } }
+                    styleBrainContent(layout)
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { if (dialog.isShowing) { results.removeAllViews(); results.addView(codexText(e.message ?: "Unable to load notes")); styleBrainContent(layout) } }
+            }
+        }
+        dialog.setOnDismissListener { refreshJob?.cancel() }
+        styleBrainContent(layout)
+        refresh()
+    }
+
     private suspend fun renderBrainCard(
         layout: LinearLayout,
         dialog: AlertDialog,
@@ -1592,6 +1856,7 @@ class ReaderActivity : FragmentActivity() {
                 layout.addView(codexText(statement, 16f))
             }
         }
+        addPersonalCodexSection(layout, dialog, entity, anchorLocator, cutoff, wholeBook)
         if (profile.names.size > 1) {
             codexSection(layout, "Known names")
             profile.names.forEach { name ->
