@@ -108,6 +108,7 @@ class ReaderActivity : FragmentActivity() {
         controls.visibility = if (value) View.GONE else View.VISIBLE
         header.visibility = if (value) View.GONE else View.VISIBLE
         toolbarRule.visibility = if (value) View.GONE else View.VISIBLE
+        readingProgress.visibility = if (!value && progressLabel.visibility == View.VISIBLE) View.VISIBLE else View.GONE
         footer.visibility = if (value) View.GONE else View.VISIBLE
         if (::returnBar.isInitialized) {
             returnBar.visibility = if (!value && returnLocator != null) View.VISIBLE else View.GONE
@@ -187,6 +188,8 @@ class ReaderActivity : FragmentActivity() {
         root.setBackgroundColor(bg)
         status.setTextColor(fg)
         progressLabel.setTextColor(muted)
+        readingProgress.progressTintList = android.content.res.ColorStateList.valueOf(brainAccent())
+        readingProgress.progressBackgroundTintList = android.content.res.ColorStateList.valueOf(androidx.core.graphics.ColorUtils.blendARGB(bg, fg, 0.12f))
         toolbarRule.setBackgroundColor(androidx.core.graphics.ColorUtils.blendARGB(bg, fg, 0.13f))
         controls.setBackgroundColor(androidx.core.graphics.ColorUtils.blendARGB(bg, fg, 0.035f))
         for (i in 0 until controls.childCount) (controls.getChildAt(i) as? Button)?.apply {
@@ -227,6 +230,8 @@ class ReaderActivity : FragmentActivity() {
         val percent = ReaderChromeLayout.progressPercent(progression)
         progressLabel.text = percent?.let { "$it%" }.orEmpty()
         progressLabel.visibility = if (percent == null) View.GONE else View.VISIBLE
+        readingProgress.progress = percent ?: 0
+        readingProgress.visibility = if (!focused && percent != null) View.VISIBLE else View.GONE
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -257,6 +262,12 @@ class ReaderActivity : FragmentActivity() {
         header.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
         header.addView(progressLabel, LinearLayout.LayoutParams(-2, -2))
         root.addView(header, LinearLayout.LayoutParams(-1, -2))
+        readingProgress = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            visibility = View.GONE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        root.addView(readingProgress, LinearLayout.LayoutParams(-1, dp(2)))
 
         pageFrame = FrameLayout(this)
         container = FrameLayout(this).apply { id = View.generateViewId() }
@@ -388,10 +399,6 @@ class ReaderActivity : FragmentActivity() {
                     prefs.edit().putString("locator:$id", locator.toJSON().toString()).apply()
                     val progress = runCatching { locator.toJSON().getJSONObject("locations").getDouble("totalProgression") }.getOrNull()
                     sessions?.locator(progress)
-                    if (progress != null && progress.isFinite()) {
-                        readingProgress.progress = (progress.coerceIn(0.0, 1.0) * 1000).toInt()
-                        progressLabel.text = "${(progress.coerceIn(0.0, 1.0) * 100).toInt()}% through book"
-                    }
                 }
             } catch (e: CancellationException) {
                 throw e
