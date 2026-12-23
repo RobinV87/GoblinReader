@@ -235,7 +235,7 @@ class ReaderActivity : FragmentActivity() {
             val width = right - left
             val spread = prefs.getBoolean("two_pages", false) &&
                 resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-            val target = if (spread) width else width.coerceAtMost(dp(760))
+            val target = if (spread) width else width.coerceAtMost(dp(680))
             val params = container.layoutParams as FrameLayout.LayoutParams
             if (target > 0 && params.width != target) {
                 params.width = target
@@ -1854,7 +1854,7 @@ class ReaderActivity : FragmentActivity() {
         choice("Font", "font", listOf("Serif", "Sans serif", "OpenDyslexic"))
         layout.addView(Button(this).apply {
             fun update() { text = "Two pages in landscape: ${if (prefs.getBoolean("two_pages", false)) "On" else "Off"}" }
-            update(); setOnClickListener { prefs.edit().putBoolean("two_pages", !prefs.getBoolean("two_pages", false)).apply(); update(); navigator?.submitPreferences(preferences()); applyChrome() }
+            update(); setOnClickListener { prefs.edit().putBoolean("two_pages", !prefs.getBoolean("two_pages", false)).apply(); update(); navigator?.submitPreferences(preferences()); applyChrome(); val area = container.parent as? FrameLayout; area?.let { val spread = prefs.getBoolean("two_pages", false) && resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE; val params = container.layoutParams as FrameLayout.LayoutParams; params.width = if (spread) it.width else it.width.coerceAtMost(dp(680)); container.layoutParams = params } }
         })
         slider("Font size %", "zoom", 100, 70, 220)
         slider("Margins", "margin", 20, 8, 48)
