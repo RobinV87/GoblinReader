@@ -2242,8 +2242,17 @@ class ReaderActivity : FragmentActivity() {
             isFillViewport = false
             addView(results, FrameLayout.LayoutParams(-1, -2))
         }
-        layout.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        val dialog = AlertDialog.Builder(this).setView(layout).setNegativeButton("Close", null).create()
+        val shortLayout = resources.configuration.screenHeightDp < 480 || resources.configuration.fontScale > 1.5f
+        val dialogContent: View = if (shortLayout) {
+            // In landscape or with large fonts, let all journal controls scroll.
+            scroll.removeView(results)
+            layout.addView(results, LinearLayout.LayoutParams(-1, -2))
+            ScrollView(this).apply { addView(layout, FrameLayout.LayoutParams(-1, -2)) }
+        } else {
+            layout.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+            layout
+        }
+        val dialog = AlertDialog.Builder(this).setView(dialogContent).setNegativeButton("Close", null).create()
         var kind = initialKind
         var visibleCount = 30
         var snapshot: List<ReaderMark> = emptyList()
@@ -2322,7 +2331,7 @@ class ReaderActivity : FragmentActivity() {
                         }
                     }.show()
                 }
-                meta.addView(overflow, LinearLayout.LayoutParams(dp(48), dp(48)))
+                if (mark.kind == MarkRules.HIGHLIGHT) meta.addView(overflow, LinearLayout.LayoutParams(dp(48), dp(48)))
                 card.addView(meta)
                 val displayTitle = mark.title.ifBlank {
                     when (mark.kind) { MarkRules.BOOKMARK -> "Saved page"; MarkRules.HIGHLIGHT -> "Highlighted passage"; else -> "Untitled note" }
@@ -2343,7 +2352,7 @@ class ReaderActivity : FragmentActivity() {
                 }
                 val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
                 actions.addView(action("Edit") { dialog.dismiss(); showMarkEditor(mark.kind, existing = mark, returnToList = true) })
-                actions.addView(action("Open passage", true) { dialog.dismiss(); openMark(mark) })
+                actions.addView(action(if (mark.kind == MarkRules.BOOKMARK) "Open page" else "Open passage", true) { dialog.dismiss(); openMark(mark) })
                 card.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
                 results.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
             }
@@ -2361,8 +2370,14 @@ class ReaderActivity : FragmentActivity() {
             if (anchor == null) Toast.makeText(this, "Book is still opening", Toast.LENGTH_SHORT).show()
             else { dialog.dismiss(); showMarkEditor(type, anchor, returnToList = true) }
         }
-        toolbar.addView(action("+ Bookmark") { addEntry(MarkRules.BOOKMARK) })
-        toolbar.addView(action("+ Note", true) { addEntry(MarkRules.NOTE) })
+        val createActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        createActions.addView(action("+ Bookmark") { addEntry(MarkRules.BOOKMARK) })
+        createActions.addView(action("+ Note", true) { addEntry(MarkRules.NOTE) })
+        val createScroll = android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(createActions, FrameLayout.LayoutParams(-2, -2))
+        }
+        toolbar.addView(createScroll, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(4) })
         search.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
