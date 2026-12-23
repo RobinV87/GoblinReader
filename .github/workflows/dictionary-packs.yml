@@ -1,14 +1,30 @@
 name: Dictionary packs
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - scripts/build_dictionary_pack.py
+      - scripts/test_dictionary_pack.py
+      - .github/workflows/dictionary-packs.yml
 permissions:
-  contents: write
+  contents: read
 concurrency:
   group: dictionary-packs
   cancel-in-progress: false
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 scripts/test_dictionary_pack.py
   prepare:
-    if: github.ref == 'refs/heads/main'
+    needs: validate
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - name: Ensure dictionary data release exists
@@ -19,6 +35,8 @@ jobs:
             gh release create lexicon-packs-v1 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false --title "Goblin Lexicon dictionary data" --notes "Optional CC BY-SA 4.0 dictionary packs derived from Wiktionary via Kaikki/Wiktextract. See DICTIONARIES.md. Not an APK release."
   packs:
     needs: prepare
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
