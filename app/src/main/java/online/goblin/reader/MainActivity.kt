@@ -182,6 +182,8 @@ class MainActivity : ComponentActivity() {
                                             key.matches(Regex("comicPage:[a-f0-9]{64}")) && value is Int && value >= 0 -> editor.putInt(key, value)
                                             key == "last" && value is String && value.matches(Regex("[a-f0-9]{64}")) -> editor.putString(key, value)
                                             key == "two_pages" && value is Boolean -> editor.putBoolean(key, value)
+                                            key == "readerProgressMode" && value is Int && value in 0..2 -> editor.putInt(key, value)
+                                            key.matches(Regex("editionPages:[a-f0-9]{64}")) && value is Int && ReaderPageProgress.validEditionCount(value) -> editor.putInt(key, value)
                                             (key in listOf("theme", "font", "zoom", "spacing", "margin") || key.matches(Regex("[a-f0-9]{64}"))) && value is Int -> editor.putInt(key, value)
                                         }
                                     }
