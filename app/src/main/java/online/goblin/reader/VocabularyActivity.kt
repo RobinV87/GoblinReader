@@ -110,8 +110,8 @@ class VocabularyActivity : ComponentActivity() {
                                         if (row.translation.isNotBlank()) Text(row.translation, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium)
                                         if (row.definition.isNotBlank()) {
                                             Text(row.definition, maxLines = 5)
-                                            Text(DictionaryCatalog.attribution(row.source) + " (saved/edited)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            Text(DictionaryCatalog.source(row.source), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(VocabularyRules.attribution(row) + " (saved/edited)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(VocabularyRules.definitionSource(row), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                         if (row.note.isNotBlank()) Text(row.note, style = MaterialTheme.typography.bodyMedium)
                                         HorizontalDivider(Modifier.padding(vertical = 4.dp))
