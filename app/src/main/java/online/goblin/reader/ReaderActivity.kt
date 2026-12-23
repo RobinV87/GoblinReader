@@ -418,13 +418,17 @@ class ReaderActivity : FragmentActivity() {
                     pendingText = selection?.locator?.text?.highlight?.trim().orEmpty()
                     pendingAnchor = selection?.locator ?: pendingAnchor
                 }
-                menu.add(0, MENU_CONTEXT, 0, "Who / What is this?")
+                menu.add(0, MENU_DICTIONARY, 0, "Dictionary")
                     .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
-                menu.add(0, MENU_SEARCH, 1, "Search in book")
+                menu.add(0, MENU_TRANSLATE, 1, "Translate")
                     .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
-                menu.add(0, MENU_COPY, 2, "Copy")
+                menu.add(0, MENU_CONTEXT, 2, "Living Codex")
                     .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
-                menu.add(0, MENU_SHARE, 3, "Share")
+                menu.add(0, MENU_SEARCH, 3, "Search in book")
+                    .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                menu.add(0, MENU_COPY, 4, "Copy")
+                    .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                menu.add(0, MENU_SHARE, 5, "Share")
                     .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
                 return true
             }
@@ -432,15 +436,13 @@ class ReaderActivity : FragmentActivity() {
             override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = false
 
             override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-                if (item.itemId !in listOf(MENU_CONTEXT, MENU_SEARCH, MENU_COPY, MENU_SHARE)) {
+                if (item.itemId !in listOf(MENU_CONTEXT, MENU_SEARCH, MENU_COPY, MENU_SHARE, MENU_DICTIONARY, MENU_TRANSLATE)) {
                     return false
                 }
                 lifecycleScope.launch {
-                    val selection = if (pendingText.isBlank()) navigator?.currentSelection() else null
-                    val selectedText = pendingText.ifBlank {
-                        selection?.locator?.text?.highlight?.trim().orEmpty()
-                    }
-                    val anchor = pendingAnchor ?: selection?.locator ?: currentLocator
+                    val selection = navigator?.currentSelection()
+                    val selectedText = selection?.locator?.text?.highlight?.trim().orEmpty().ifBlank { pendingText }
+                    val anchor = selection?.locator ?: pendingAnchor ?: currentLocator
                     mode.finish()
                     if (selectedText.isBlank()) {
                         Toast.makeText(
@@ -451,6 +453,8 @@ class ReaderActivity : FragmentActivity() {
                         return@launch
                     }
                     when (item.itemId) {
+                        MENU_DICTIONARY -> showLexicon(selectedText)
+                        MENU_TRANSLATE -> showTranslation(selectedText)
                         MENU_CONTEXT -> showContext(selectedText, anchor, selectedText)
                         MENU_SEARCH -> showSearch(selectedText, anchor, selectedText)
                         MENU_COPY -> {
@@ -1900,6 +1904,233 @@ class ReaderActivity : FragmentActivity() {
         AlertDialog.Builder(this).setTitle("Contents").setItems(links.map { (depth, link) -> "  ".repeat(depth) + (link.title ?: link.href.toString()) }.toTypedArray()) { _, index -> navigator?.go(links[index].second) }.setNegativeButton("Close", null).show()
     }
 
+    private fun lexicon() = OfflineLexicon(File(filesDir, "lexicon"))
+
+    private fun lexiconLayout() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(18), dp(8), dp(18), dp(16))
+    }
+
+    private fun lexiconDialog(title: String, layout: LinearLayout): AlertDialog =
+        AlertDialog.Builder(this).setCustomTitle(brainDialogTitle(title))
+            .setView(ScrollView(this).apply { addView(layout) })
+            .setNegativeButton("Close", null).create().also { showBrainDialog(it, layout) }
+
+    private fun lexiconAction(layout: LinearLayout, label: String, action: () -> Unit): Button =
+        Button(this).apply {
+            text = label
+            setOnClickListener { action() }
+            layout.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        }
+
+    private fun showLexicon(selected: String) {
+        val layout = lexiconLayout()
+        layout.addView(dialogText(selected.take(160), 22f, bold = true))
+        layout.addView(codexText("English dictionary · WordNet 3.0", 13f, muted = true))
+        val body = lexiconLayout().apply { setPadding(0, dp(8), 0, 0) }
+        layout.addView(body)
+        val dialog = lexiconDialog("Dictionary", layout)
+        var job: Job? = null
+        fun lookup(download: Boolean = false) {
+            job?.cancel()
+            body.removeAllViews()
+            if (!download && !lexicon().installed()) {
+                body.addView(codexText("Download the optional English dictionary (about 11 MB; about 36 MB installed). Future lookups work offline."))
+                lexiconAction(body, "Download English dictionary") { lookup(true) }
+                styleBrainContent(layout)
+                return
+            }
+            body.addView(codexText(if (download) "Downloading and verifying dictionary…" else "Looking up locally…"))
+            job = lifecycleScope.launch {
+                try {
+                    val results = withContext(Dispatchers.IO) {
+                        val dictionary = lexicon()
+                        if (download) dictionary.install()
+                        dictionary.lookup(selected)
+                    }
+                    if (!dialog.isShowing) return@launch
+                    body.removeAllViews()
+                    if (results.isEmpty()) {
+                        body.addView(codexText("No matching entry. Try selecting a single word, or translate the passage instead."))
+                        lexiconAction(body, "Translate selection") { dialog.dismiss(); showTranslation(selected) }
+                    } else {
+                        results.groupBy { it.partOfSpeech }.forEach { (part, entries) ->
+                            codexSection(body, when (part) { "adj" -> "Adjective"; "adv" -> "Adverb"; else -> part.replaceFirstChar { it.uppercase() } })
+                            entries.forEachIndexed { index, definition ->
+                                body.addView(codexText("${index + 1}. ${definition.gloss}", 15f))
+                                body.addView(codexText(definition.lemma, 12f, muted = true))
+                            }
+                        }
+                    }
+                    body.addView(codexText("WordNet 3.0 · © 2006 Princeton University · Offline", 12f, muted = true))
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    if (dialog.isShowing) {
+                        body.removeAllViews()
+                        body.addView(codexText(e.message ?: "Dictionary unavailable"))
+                        lexiconAction(body, "Retry") { lookup(download) }
+                    }
+                } finally { if (dialog.isShowing) styleBrainContent(layout) }
+            }
+        }
+        dialog.setOnDismissListener { job?.cancel() }
+        lookup()
+    }
+
+    private fun translationLanguages(): List<String> =
+        com.google.mlkit.nl.translate.TranslateLanguage.getAllLanguages().sortedBy { languageName(it) }
+
+    private fun languageName(code: String): String =
+        java.util.Locale.forLanguageTag(code).getDisplayLanguage(java.util.Locale.getDefault()).ifBlank { code }
+
+    private fun pickTranslationLanguage(title: String, selected: (String) -> Unit) {
+        val languages = translationLanguages()
+        AlertDialog.Builder(this).setTitle(title)
+            .setItems(languages.map { languageName(it) }.toTypedArray()) { _, index -> selected(languages[index]) }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun showTranslation(selected: String) {
+        val layout = lexiconLayout()
+        val supported = translationLanguages()
+        var source = prefs.getString("lexicon.source", "en")?.takeIf { it in supported } ?: "en"
+        val local = java.util.Locale.getDefault().language
+        var target = prefs.getString("lexicon.target", if (local in supported && local != "en") local else "nl")
+            ?.takeIf { it in supported } ?: "nl"
+        val sourceButton = Button(this)
+        val targetButton = Button(this)
+        layout.addView(sourceButton)
+        layout.addView(targetButton)
+        layout.addView(dialogText("Selected text", 16f, bold = true))
+        layout.addView(codexText(selected, 15f))
+        val output = lexiconLayout().apply { setPadding(0, dp(8), 0, 0) }
+        layout.addView(output)
+        val dialog = lexiconDialog("Translate", layout)
+        var job: Job? = null
+        fun translate(download: Boolean) {
+            job?.cancel()
+            val from = source
+            val to = target
+            output.removeAllViews()
+            if (from == to) {
+                output.addView(codexText(selected))
+                styleBrainContent(layout)
+                return
+            }
+            output.addView(codexText(if (download) "Downloading language models over Wi-Fi…" else "Translating on device…"))
+            job = lifecycleScope.launch {
+                try {
+                    val result = withContext(Dispatchers.IO) {
+                        val options = com.google.mlkit.nl.translate.TranslatorOptions.Builder()
+                            .setSourceLanguage(from).setTargetLanguage(to).build()
+                        val translator = com.google.mlkit.nl.translate.Translation.getClient(options)
+                        try {
+                            if (download) com.google.android.gms.tasks.Tasks.await(translator.downloadModelIfNeeded(
+                                com.google.mlkit.common.model.DownloadConditions.Builder().requireWifi().build()
+                            ))
+                            com.google.android.gms.tasks.Tasks.await(translator.translate(selected))
+                        } finally { translator.close() }
+                    }
+                    if (!dialog.isShowing) return@launch
+                    output.removeAllViews()
+                    codexSection(output, languageName(to))
+                    output.addView(codexText(result, 17f))
+                    output.addView(codexText("Translated on device · Google ML Kit · Literary nuance may vary", 12f, muted = true))
+                    lexiconAction(output, "Copy translation") {
+                        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Translation", result))
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    if (dialog.isShowing) {
+                        output.removeAllViews()
+                        output.addView(codexText(if (download) "Download or translation failed. Check Wi-Fi and retry." else "Translation unavailable. Download language models if they are missing."))
+                        lexiconAction(output, "Download models and translate") { translate(true) }
+                        lexiconAction(output, "Retry offline") { translate(false) }
+                    }
+                } finally { if (dialog.isShowing) styleBrainContent(layout) }
+            }
+        }
+        fun refreshLanguages() {
+            job?.cancel()
+            sourceButton.text = "From: ${languageName(source)}"
+            targetButton.text = "To: ${languageName(target)}"
+            prefs.edit().putString("lexicon.source", source).putString("lexicon.target", target).apply()
+            output.removeAllViews()
+            lexiconAction(output, "Translate offline") { translate(false) }
+            lexiconAction(output, "Download models and translate") { translate(true) }
+            styleBrainContent(layout)
+        }
+        sourceButton.setOnClickListener { pickTranslationLanguage("Source language") { source = it; refreshLanguages() } }
+        targetButton.setOnClickListener { pickTranslationLanguage("Target language") { target = it; refreshLanguages() } }
+        dialog.setOnDismissListener { job?.cancel() }
+        refreshLanguages()
+    }
+
+    private fun showLexiconManager() {
+        val layout = lexiconLayout()
+        val dialog = lexiconDialog("Goblin Lexicon", layout)
+        var job: Job? = null
+        fun refresh() {
+            job?.cancel()
+            layout.removeAllViews()
+            val dictionary = lexicon()
+            layout.addView(dialogText("English dictionary", 18f, bold = true))
+            layout.addView(codexText(if (dictionary.installed()) "Installed · WordNet 3.0" else "Not installed · optional 11 MB download"))
+            lexiconAction(layout, if (dictionary.installed()) "Remove dictionary" else "Download dictionary") {
+                val remove = dictionary.installed()
+                layout.removeAllViews()
+                layout.addView(codexText(if (remove) "Removing…" else "Downloading and verifying…"))
+                job = lifecycleScope.launch {
+                    try {
+                        withContext(Dispatchers.IO) { if (remove) dictionary.remove() else dictionary.install() }
+                        if (dialog.isShowing) refresh()
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) {
+                        if (dialog.isShowing) {
+                            layout.addView(codexText(e.message ?: "Dictionary operation failed"))
+                            lexiconAction(layout, "Back") { refresh() }
+                            styleBrainContent(layout)
+                        }
+                    }
+                }
+            }
+            if (dictionary.installed()) lexiconAction(layout, "WordNet license") {
+                AlertDialog.Builder(this).setTitle("WordNet license").setMessage(dictionary.license()).setPositiveButton("Close", null).show()
+            }
+            codexSection(layout, "Translation language models")
+            layout.addView(codexText("Download a language when needed. Models are stored on your device."))
+            val manager = com.google.mlkit.common.model.RemoteModelManager.getInstance()
+            lexiconAction(layout, "Download a language") {
+                pickTranslationLanguage("Download over Wi-Fi") { code ->
+                    val model = com.google.mlkit.nl.translate.TranslateRemoteModel.Builder(code).build()
+                    manager.download(model, com.google.mlkit.common.model.DownloadConditions.Builder().requireWifi().build())
+                        .addOnSuccessListener { if (dialog.isShowing) refresh() }
+                        .addOnFailureListener { if (dialog.isShowing) Toast.makeText(this, "Model download failed", Toast.LENGTH_LONG).show() }
+                    Toast.makeText(this, "Model download requested", Toast.LENGTH_SHORT).show()
+                }
+            }
+            val modelList = lexiconLayout().apply { setPadding(0, 0, 0, 0) }
+            layout.addView(modelList)
+            manager.getDownloadedModels(com.google.mlkit.nl.translate.TranslateRemoteModel::class.java)
+                .addOnSuccessListener { models ->
+                    if (!dialog.isShowing || modelList.parent == null) return@addOnSuccessListener
+                    if (models.isEmpty()) modelList.addView(codexText("No translation models installed."))
+                    models.sortedBy { languageName(it.language) }.forEach { model ->
+                        lexiconAction(modelList, "Remove ${languageName(model.language)}") {
+                            manager.deleteDownloadedModel(model).addOnSuccessListener { if (dialog.isShowing) refresh() }
+                                .addOnFailureListener { Toast.makeText(this, "Unable to remove model", Toast.LENGTH_SHORT).show() }
+                        }
+                    }
+                    styleBrainContent(layout)
+                }.addOnFailureListener {
+                    if (dialog.isShowing) { modelList.addView(codexText("Model list unavailable.")); styleBrainContent(layout) }
+                }
+            styleBrainContent(layout)
+        }
+        dialog.setOnDismissListener { job?.cancel() }
+        refresh()
+    }
+
     private fun showSettings() {
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), 0, dp(16), dp(12)) }
         var settingsDialog: AlertDialog? = null
@@ -1949,6 +2180,13 @@ class ReaderActivity : FragmentActivity() {
         slider("Font size %", "zoom", 100, 70, 220)
         slider("Margins", "margin", 20, 8, 48)
         slider("Line spacing %", "spacing", 150, 110, 200)
+        layout.addView(Button(this).apply {
+            text = "Goblin Lexicon · dictionaries and translation"
+            setOnClickListener {
+                settingsDialog?.dismiss()
+                showLexiconManager()
+            }
+        })
         val dialog = AlertDialog.Builder(this)
             .setCustomTitle(settingsTitle)
             .setView(ScrollView(this).apply { addView(layout) })
@@ -1986,5 +2224,7 @@ class ReaderActivity : FragmentActivity() {
         const val MENU_SEARCH = 7102
         const val MENU_COPY = 7103
         const val MENU_SHARE = 7104
+        const val MENU_DICTIONARY = 7105
+        const val MENU_TRANSLATE = 7106
     }
 }
