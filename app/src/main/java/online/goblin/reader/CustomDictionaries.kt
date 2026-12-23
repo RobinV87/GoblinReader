@@ -49,7 +49,7 @@ internal class CustomDictionaries(private val root: File) {
             val temporary = File(stage, "new.sqlite")
             var count = 0
             SQLiteDatabase.openOrCreateDatabase(temporary, null as SQLiteDatabase.CursorFactory?).use { database ->
-                database.maximumSize = CustomDictionaryFormat.MAX_EXPANDED
+                database.setMaximumSize(CustomDictionaryFormat.MAX_EXPANDED)
                 database.execSQL("CREATE TABLE entries (key TEXT NOT NULL, lemma TEXT NOT NULL, pos TEXT NOT NULL, gloss TEXT NOT NULL)")
                 database.execSQL("CREATE TABLE metadata (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
                 database.beginTransaction()
@@ -117,9 +117,16 @@ internal class CustomDictionaries(private val root: File) {
     }
 
     fun export(id: String, output: java.io.OutputStream) = synchronized(lock) {
+        output.use { destination ->
         db(path(id)).use { database ->
             val pack = metadata(database, id)
-            output.bufferedWriter(Charsets.UTF_8).use { writer ->
+            // Bound export to the same size accepted by the JSON importer.
+            val bytes = java.io.ByteArrayOutputStream()
+            val limited = object : java.io.OutputStream() {
+                override fun write(b: Int) { require(bytes.size() < CustomDictionaryFormat.MAX_TEXT_FILE) { "Dictionary too large for JSON export; keep original archive" }; bytes.write(b) }
+                override fun write(b: ByteArray, off: Int, len: Int) { require(bytes.size().toLong() + len <= CustomDictionaryFormat.MAX_TEXT_FILE) { "Dictionary too large for JSON export; keep original archive" }; bytes.write(b, off, len) }
+            }
+            limited.bufferedWriter(Charsets.UTF_8).use { writer ->
                 writer.write("{\"name\":" + org.json.JSONObject.quote(pack.name) +
                     ",\"language\":" + org.json.JSONObject.quote(pack.language) +
                     ",\"attribution\":" + org.json.JSONObject.quote(pack.attribution) + ",\"entries\":[")
@@ -134,6 +141,8 @@ internal class CustomDictionaries(private val root: File) {
                 }
                 writer.write("]}")
             }
+            bytes.writeTo(destination)
+        }
         }
     }
 }
