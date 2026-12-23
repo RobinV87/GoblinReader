@@ -1299,6 +1299,8 @@ class ReaderActivity : FragmentActivity() {
         val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         layout.addView(statusText)
         layout.addView(searchInput)
+        val personalNotesButton = Button(this).apply { text = "Personal Codex · my notes" }
+        layout.addView(personalNotesButton)
         layout.addView(android.widget.HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             addView(filterRow)
@@ -1311,6 +1313,7 @@ class ReaderActivity : FragmentActivity() {
             .create()
         showBrainDialog(dialog, layout)
 
+        personalNotesButton.setOnClickListener { dialog.dismiss(); showPersonalCodexJournal() }
         var selectedType: BrainEntityType? = null
         var refreshJob: Job? = null
         fun refresh(debounce: Boolean = false) {
@@ -1509,16 +1512,20 @@ class ReaderActivity : FragmentActivity() {
                             .setItems(names) { _, candidateIndex ->
                                 val target = candidates[candidateIndex].entity
                                 lifecycleScope.launch {
-                                    withContext(Dispatchers.IO) {
-                                        brainStore.addOverride(
-                                            id,
-                                            BrainOverride("merge", entity.id, targetId = target.id),
-                                        )
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            brainStore.addOverride(
+                                                id,
+                                                BrainOverride("merge", entity.id, targetId = target.id),
+                                            )
+                                            personalCodex().move(entity.id, target.id, PersonalCodexRules.boundary(brain.elements, cutoff), wholeBook, brain.elements)
+                                        }
+                                        showContext(target.name, anchorLocator, selectedText = null,
+                                            preservedCutoff = cutoff, wholeBook = wholeBook)
+                                    } catch (e: CancellationException) { throw e }
+                                    catch (e: Exception) {
+                                        Toast.makeText(this@ReaderActivity, "Merge or note reassignment failed. Notes can be recovered in Personal Codex.", Toast.LENGTH_LONG).show()
                                     }
-                                    showContext(
-                                        target.name, anchorLocator, selectedText = null,
-                                        preservedCutoff = cutoff, wholeBook = wholeBook,
-                                    )
                                 }
                             }
                             .show()
@@ -1592,6 +1599,7 @@ class ReaderActivity : FragmentActivity() {
                 layout.addView(codexText(statement, 16f))
             }
         }
+        addPersonalCodexSection(layout, dialog, entity, anchorLocator, cutoff, wholeBook)
         if (profile.names.size > 1) {
             codexSection(layout, "Known names")
             profile.names.forEach { name ->
