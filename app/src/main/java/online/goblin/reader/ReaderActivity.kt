@@ -985,7 +985,8 @@ class ReaderActivity : FragmentActivity() {
         when (view) {
             is Button -> {
                 view.setTextColor(theme.chromeForegroundColor)
-                view.textSize = 14f
+                view.textSize = if (view.tag == "codex-source") 13f else 14f
+                if (view.tag == "codex-source") view.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.NORMAL)
                 view.isAllCaps = false
                 view.minWidth = 0
                 view.minimumWidth = 0
@@ -1012,7 +1013,13 @@ class ReaderActivity : FragmentActivity() {
                 view.background = brainSurface()
                 view.setPadding(dp(14), dp(12), dp(14), dp(12))
             }
-            is TextView -> view.setTextColor(theme.chromeForegroundColor)
+            is TextView -> view.setTextColor(when (view.tag) {
+                "codex-accent" -> brainAccent()
+                "codex-muted" -> androidx.core.graphics.ColorUtils.blendARGB(
+                    theme.chromeForegroundColor, theme.chromeBackgroundColor, 0.32f,
+                )
+                else -> theme.chromeForegroundColor
+            })
         }
         if (view is android.view.ViewGroup) {
             for (i in 0 until view.childCount) styleBrainContent(view.getChildAt(i))
@@ -1055,7 +1062,7 @@ class ReaderActivity : FragmentActivity() {
         layout.addView(filterRow)
         layout.addView(results)
         val dialog = AlertDialog.Builder(this)
-            .setCustomTitle(brainDialogTitle("Book Brain"))
+            .setCustomTitle(brainDialogTitle("Living Codex"))
             .setView(ScrollView(this).apply { addView(layout) })
             .setNegativeButton("Close", null)
             .create()
@@ -1097,7 +1104,7 @@ class ReaderActivity : FragmentActivity() {
                                 append(" · ").append(entry.entity.type.label)
                                 append(" · ").append(entry.mentionCount).append(" mentions")
                                 append("\nFirst known: ").append(entry.firstChapter)
-                                entry.latestFact?.let { append("\n").append(it) }
+
                             }
                             isAllCaps = false
                             gravity = Gravity.START or Gravity.CENTER_VERTICAL
@@ -1274,6 +1281,40 @@ class ReaderActivity : FragmentActivity() {
             .show()
     }
 
+    private fun codexText(value: String, size: Float = 14f, muted: Boolean = false): TextView =
+        dialogText(value, size).apply {
+            if (muted) tag = "codex-muted"
+            setLineSpacing(dp(2).toFloat(), 1.05f)
+        }
+
+    private fun codexSection(layout: LinearLayout, title: String) {
+        layout.addView(View(this).apply {
+            setBackgroundColor(androidx.core.graphics.ColorUtils.blendARGB(
+                brainTheme().chromeBackgroundColor, brainTheme().chromeForegroundColor, 0.14f,
+            ))
+        }, LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(15); bottomMargin = dp(8) })
+        layout.addView(dialogText(title, 17f, bold = true))
+    }
+
+    private fun codexExpandable(layout: LinearLayout, label: String, fill: (LinearLayout) -> Unit) {
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        val toggle = Button(this).apply {
+            text = "$label  ▾"
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setOnClickListener {
+                val opening = content.visibility != View.VISIBLE
+                content.visibility = if (opening) View.VISIBLE else View.GONE
+                text = if (opening) "$label  ▴" else "$label  ▾"
+            }
+        }
+        layout.addView(toggle, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        layout.addView(content)
+        fill(content)
+    }
+
     private suspend fun renderBrainCard(
         layout: LinearLayout,
         dialog: AlertDialog,
@@ -1283,158 +1324,126 @@ class ReaderActivity : FragmentActivity() {
         wholeBook: Boolean,
     ) {
         val entity = card.entity ?: return
+        val profile = LivingCodex.profile(card) ?: return
         layout.removeAllViews()
-        layout.addView(dialogText(entity.name, 21f, bold = true))
-        layout.addView(
-            dialogText(
-                "${entity.type.label} · " +
-                    "${card.mentionCount} mention${if (card.mentionCount == 1) "" else "s"} " +
-                    if (wholeBook) "in the whole book" else "up to here",
-                13f,
-            ),
-        )
-        layout.addView(
-            dialogText(
-                if (wholeBook) {
-                    "Whole-book Book Brain: may reveal future events."
-                } else {
-                    "Spoiler shield on · up to ${cutoff?.label ?: "current page"}."
-                },
-                13f,
-            ),
-        )
-        if (card.aliases.isNotEmpty()) {
-            layout.addView(dialogText("Also known as: ${card.aliases.joinToString(", ")}.", 13f))
+        layout.addView(dialogText(profile.name, 28f, bold = true))
+        layout.addView(codexText(profile.category, 16f).apply { tag = "codex-accent" })
+        val introduced = card.firstIntroduced?.chapter?.let { " · Introduced in $it" }.orEmpty()
+        layout.addView(codexText("${card.mentionCount} mentions$introduced", 12f, muted = true))
+        layout.addView(codexText(
+            if (wholeBook) "Whole book · future spoilers visible"
+            else "Spoiler shield active · ${cutoff?.label ?: "current page"}",
+            13f,
+        ).apply { if (!wholeBook) tag = "codex-accent" })
+
+        codexSection(layout, if (wholeBook) "What the book shows" else "What you know")
+        if (profile.overview.isEmpty()) {
+            layout.addView(codexText("No clear description has been established yet."))
+        } else {
+            profile.overview.forEach { statement ->
+                layout.addView(codexText(statement, 16f))
+            }
+        }
+        if (profile.names.size > 1) {
+            codexSection(layout, "Known names")
+            profile.names.forEach { name ->
+                layout.addView(codexText(name, 14f).apply {
+                    background = brainSurface()
+                    setPadding(dp(12), dp(8), dp(12), dp(8))
+                }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+            }
         }
 
-        if (card.knowledge == ContextKnowledge.UNKNOWN_YET) {
-            layout.addView(dialogText("The book hasn't explained this yet.", 17f, bold = true))
-            layout.addView(
-                dialogText(
-                    "Book Brain knows the name, but the story and premise have not " +
-                        "revealed what it is by this point.",
-                ),
-            )
-        } else {
-            val summary = brainSummaryProvider.summarize(
-                BrainSummaryRequest(
-                    query = card.query,
-                    entity = entity,
-                    facts = card.factBullets.map { it.first },
-                    evidence = card.evidencePassages,
-                    cutoffLabel = cutoff?.label.orEmpty(),
-                    wholeBook = wholeBook,
-                ),
-            )
-            layout.addView(
-                dialogText(
-                    if (wholeBook) "What the book shows" else "What the book has shown so far",
-                    17f,
-                    bold = true,
-                ),
-            )
-            if (card.factBullets.isEmpty()) {
-                layout.addView(
-                    dialogText(
-                        "No clear description yet. Read the relevant passages below.",
-                        13f,
-                    ),
-                )
-            } else {
-                card.factBullets.forEachIndexed { index, (fact, evidence) ->
-                    val bullet = summary.bullets.getOrNull(index) ?: fact.statement
-                    layout.addView(
-                        evidenceButton("• $bullet", evidence) { dialog.dismiss() },
-                        LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) },
-                    )
+        fun addDiscovery(target: LinearLayout, discovery: CodexDiscovery) {
+            target.addView(codexText(discovery.evidence.chapter, 12f, muted = true))
+            target.addView(codexText(discovery.title, 15f))
+        }
+        if (profile.discoveries.isNotEmpty() || card.firstIntroduced != null) {
+            codexSection(layout, "Your discoveries")
+            card.firstIntroduced?.let { first ->
+                layout.addView(codexText(first.chapter, 12f, muted = true))
+                layout.addView(codexText("First recorded mention", 15f))
+            }
+            profile.discoveries.take(3).forEach { addDiscovery(layout, it) }
+            if (profile.discoveries.size > 3) {
+                codexExpandable(layout, "More discoveries (${profile.discoveries.size - 3})") { target ->
+                    profile.discoveries.drop(3).forEach { addDiscovery(target, it) }
                 }
             }
-            if (card.premiseFacts.isNotEmpty()) {
-                layout.addView(dialogText("Premise-safe context", 17f, bold = true))
-                card.premiseFacts.forEach { (fact, evidence) ->
-                    layout.addView(
-                        evidenceButton("• ${fact.statement}", evidence) { dialog.dismiss() },
-                        LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) },
-                    )
+        }
+
+        fun addConnection(target: LinearLayout, relationship: BrainRelationship) {
+            target.addView(Button(this@ReaderActivity).apply {
+                text = "${relationship.name}\n${relationship.label}"
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setOnClickListener {
+                    dialog.dismiss()
+                    showContext(relationship.name, anchorLocator, selectedText = null,
+                        preservedCutoff = cutoff, wholeBook = wholeBook)
                 }
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        }
+        if (profile.confirmedConnections.isNotEmpty()) {
+            codexSection(layout, "Established connections")
+            profile.confirmedConnections.forEach { addConnection(layout, it) }
+        }
+        if (profile.nearbyMentions.isNotEmpty()) {
+            codexExpandable(layout, "Mentioned together (${profile.nearbyMentions.size})") { target ->
+                target.addView(codexText("Shared passages, not established relationships.", 12f, muted = true))
+                profile.nearbyMentions.forEach { addConnection(target, it) }
             }
-            if (card.relationships.isNotEmpty()) {
-                layout.addView(dialogText("Connections", 17f, bold = true))
-                card.relationships.forEach { relationship ->
-                    layout.addView(Button(this@ReaderActivity).apply {
-                        text = "${relationship.name}\n${relationship.label}"
-                        isAllCaps = false
-                        gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                        setOnClickListener {
-                            dialog.dismiss()
-                            showContext(
-                                relationship.name,
-                                anchorLocator,
-                                selectedText = null,
-                                preservedCutoff = cutoff,
-                                wholeBook = wholeBook,
-                            )
-                        }
+        }
+        if (profile.sources.isNotEmpty()) {
+            codexSection(layout, "Sources")
+            codexExpandable(layout, "Read source passages (${profile.sources.size})") { target ->
+                profile.sources.forEach { evidence ->
+                    target.addView(evidenceButton("Open passage", evidence) { dialog.dismiss() }.apply {
+                        tag = "codex-source"
                     }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
                 }
             }
-            card.firstIntroduced?.let { evidence ->
-                layout.addView(dialogText("First introduced", 16f, bold = true))
-                layout.addView(evidenceButton("Read passage", evidence) { dialog.dismiss() })
-            }
-            card.latestDevelopment?.takeIf { it.text != card.firstIntroduced?.text }?.let { evidence ->
-                layout.addView(dialogText("Latest development", 16f, bold = true))
-                layout.addView(evidenceButton(evidence.label, evidence) { dialog.dismiss() })
-            }
-            val extraEvidence = card.evidencePassages.filterNot {
-                it.text == card.firstIntroduced?.text || it.text == card.latestDevelopment?.text ||
-                    card.factBullets.any { pair -> pair.second.text == it.text }
-            }
-            if (extraEvidence.isNotEmpty()) {
-                layout.addView(dialogText("Evidence", 16f, bold = true))
-                extraEvidence.forEach { evidence ->
-                    layout.addView(
-                        evidenceButton("Read passage", evidence) { dialog.dismiss() },
-                        LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) },
-                    )
-                }
+        }
+        if (card.premiseFacts.isNotEmpty()) {
+            codexExpandable(layout, "Premise context") { target ->
+                card.premiseFacts.forEach { (fact, _) -> target.addView(codexText(fact.statement)) }
             }
         }
 
+        codexSection(layout, "Codex tools")
         layout.addView(Button(this@ReaderActivity).apply {
             text = "Edit entity"
-            isAllCaps = false
             setOnClickListener {
                 dialog.dismiss()
                 showBrainEntityEditor(entity, anchorLocator, cutoff, wholeBook)
             }
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        }, LinearLayout.LayoutParams(-1, -2))
         card.narrowerQuerySuggestion?.let { suggestion ->
             layout.addView(Button(this@ReaderActivity).apply {
                 text = "Try '$suggestion'"
-                isAllCaps = false
                 setOnClickListener {
                     dialog.dismiss()
-                    showContext(
-                        suggestion, anchorLocator, selectedText = null,
-                        preservedCutoff = cutoff, wholeBook = wholeBook,
-                    )
+                    showContext(suggestion, anchorLocator, selectedText = null,
+                        preservedCutoff = cutoff, wholeBook = wholeBook)
                 }
             }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         }
         if (!wholeBook) {
             layout.addView(Button(this@ReaderActivity).apply {
-                text = "Show whole-book context (future spoilers)"
-                isAllCaps = false
+                text = "Reveal whole-book context…"
                 setOnClickListener {
-                    dialog.dismiss()
-                    showContext(
-                        card.query, anchorLocator, selectedText = null,
-                        preservedCutoff = cutoff, wholeBook = true,
-                    )
+                    AlertDialog.Builder(this@ReaderActivity)
+                        .setTitle("Reveal future spoilers?")
+                        .setMessage("This lookup will include unread chapters, names and events.")
+                        .setNegativeButton("Keep shield on", null)
+                        .setPositiveButton("Reveal") { _, _ ->
+                            dialog.dismiss()
+                            showContext(card.query, anchorLocator, selectedText = null,
+                                preservedCutoff = cutoff, wholeBook = true)
+                        }.show()
                 }
             }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         }
+        layout.addView(codexText("Processed locally · no external AI", 12f, muted = true))
         styleBrainContent(layout)
     }
 
@@ -1456,7 +1465,7 @@ class ReaderActivity : FragmentActivity() {
         val loadingText = dialogText("Preparing local book text…")
         layout.addView(loadingText)
         val dialog = AlertDialog.Builder(this)
-            .setCustomTitle(brainDialogTitle("Who / what is this?"))
+            .setCustomTitle(brainDialogTitle("Living Codex"))
             .setView(ScrollView(this).apply { addView(layout) })
             .setNegativeButton("Close", null)
             .create()
