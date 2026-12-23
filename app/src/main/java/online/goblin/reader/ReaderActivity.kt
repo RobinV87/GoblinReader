@@ -299,6 +299,7 @@ class ReaderActivity : FragmentActivity() {
             setPadding(dp(12), dp(3), dp(12), dp(4))
             visibility = View.GONE
             setOnClickListener { showProgressSettings() }
+            isFocusable = true
         }
 
         pageFrame = FrameLayout(this)
@@ -2578,15 +2579,21 @@ class ReaderActivity : FragmentActivity() {
                         const rtl = getComputedStyle(document.documentElement).direction === 'rtl';
                         const vertical = getComputedStyle(document.documentElement).writingMode !== 'horizontal-tb';
                         if (vertical) return -2;
-                        let last = -1, found = 0;
+                        let previous = -1, visible = -1, found = 0;
                         for (let i=0; i<ids.length; i++) {
                             const el = ids[i] ? (document.getElementById(ids[i]) || document.getElementsByName(ids[i])[0]) : document.body;
-                            if (!el) continue;
+                            if (!el || !el.getClientRects().length) continue;
                             found++;
                             const r = el.getBoundingClientRect();
-                            if (rtl ? r.right >= window.innerWidth - 3 : r.left <= 3) last = i;
+                            const before = rtl ? r.left >= window.innerWidth : r.right <= 0;
+                            const onScreen = r.right >= 0 && r.left < window.innerWidth &&
+                                r.bottom >= 0 && r.top < window.innerHeight;
+                            if (before) previous = i;
+                            if (onScreen && visible < 0) visible = i;
                         }
-                        return found ? last : -2;
+                        // Prefer the first publisher marker on the displayed screen;
+                        // otherwise keep the last marker before it.
+                        return found ? (visible >= 0 ? visible : previous) : -2;
                     })()
                 """.trimIndent()
                 val index = nav.evaluateJavascript(script)?.trim()?.toIntOrNull()
