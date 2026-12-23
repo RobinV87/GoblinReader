@@ -2563,6 +2563,8 @@ class ReaderActivity : FragmentActivity() {
     }
 
     private fun lexicon() = DictionaryPacks(File(filesDir, "lexicon"))
+    private fun customDictionaries() = CustomDictionaries(File(filesDir, "lexicon/custom"))
+    private fun openCustomDictionaries() = startActivity(Intent(this, CustomDictionaryActivity::class.java))
 
     private fun lexiconLayout() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
@@ -2586,7 +2588,7 @@ class ReaderActivity : FragmentActivity() {
     }
 
     private fun saveVocabulary(selected: String, anchor: Locator?, source: String, target: String = "",
-                               definition: String = "", translation: String = "") {
+                               definition: String = "", translation: String = "", dictionaryAttribution: String = "", dictionarySource: String = "") {
         if (anchor?.text?.highlight.isNullOrBlank()) {
             Toast.makeText(this, "Select a passage in the book first", Toast.LENGTH_SHORT).show()
             return
@@ -2601,7 +2603,8 @@ class ReaderActivity : FragmentActivity() {
         val entry = VocabularyEntry(java.util.UUID.randomUUID().toString(), selected.trim(), source, target,
             definition, translation, bookId = id,
             bookTitle = (publication?.metadata?.title ?: "Untitled book").take(VocabularyRules.MAX_TEXT),
-            locator = loc.toJSON().toString(), created = now, modified = now)
+            locator = loc.toJSON().toString(), created = now, modified = now,
+            dictionaryAttribution = dictionaryAttribution, dictionarySource = dictionarySource)
         lifecycleScope.launch {
             try {
                 withContext(Dispatchers.IO) { VocabularyStore(prefs).add(entry) }
@@ -2611,71 +2614,92 @@ class ReaderActivity : FragmentActivity() {
         }
     }
 
+    private data class DictionaryResult(val language: String, val name: String, val attribution: String,
+        val source: String, val definitions: List<LexiconDefinition>)
+
     private fun showLexicon(selected: String, anchor: Locator? = currentLocator) {
         val layout = lexiconLayout()
         layout.addView(dialogText(selected.take(160), 22f, bold = true))
         var language = DictionaryCatalog.choose(prefs.getString("dictionaryLanguage:$id", null), publication?.metadata?.languages.orEmpty())
+        var all = prefs.getBoolean("dictionarySearchAll:$id", false)
         val selector = Button(this)
         layout.addView(selector)
         val body = lexiconLayout().apply { setPadding(0, dp(8), 0, 0) }
         layout.addView(body)
         val dialog = lexiconDialog("Dictionary", layout)
         var job: Job? = null
+        var generation = 0
         fun lookup(download: Boolean = false) {
             job?.cancel()
+            val request = ++generation
             body.removeAllViews()
             val code = language
-            selector.text = "Dictionary: " + DictionaryCatalog.languages.getValue(code)
-            if (!download && !lexicon().installed(code)) {
-                body.addView(codexText("Optional dictionary pack. Download once, then look up words offline."))
-                lexiconAction(body, "Download " + DictionaryCatalog.languages.getValue(code)) { lookup(true) }
-                styleBrainContent(layout)
-                return
-            }
+            val searchAll = all
+            selector.text = if (searchAll) "Dictionary: All installed" else "Dictionary: " + DictionaryCatalog.languages.getValue(code)
             body.addView(codexText(if (download) "Downloading and verifying dictionary…" else "Looking up locally…"))
             job = lifecycleScope.launch {
                 try {
                     val results = withContext(Dispatchers.IO) {
                         val dictionary = lexicon()
-                        if (download) dictionary.install(code)
-                        dictionary.lookup(code, selected)
-                    }
-                    if (!dialog.isShowing || language != code) return@launch
-                    body.removeAllViews()
-                    if (results.isEmpty()) {
-                        body.addView(codexText("No matching entry. Try selecting a single word, or translate the passage instead."))
-                        lexiconAction(body, "Translate selection") { dialog.dismiss(); showTranslation(selected, anchor) }
-                    } else {
-                        results.groupBy { it.partOfSpeech }.forEach { (part, entries) ->
-                            codexSection(body, when (part) { "adj" -> "Adjective"; "adv" -> "Adverb"; else -> part.replaceFirstChar { it.uppercase() } })
-                            entries.forEachIndexed { index, definition ->
-                                body.addView(codexText("${index + 1}. ${definition.gloss}", 15f))
-                                body.addView(codexText(definition.lemma, 12f, muted = true))
-                                lexiconAction(body, "Save this meaning") {
-                                    saveVocabulary(selected, anchor, code, definition = definition.partOfSpeech + ": " + definition.gloss)
+                        if (download && !searchAll) dictionary.install(code)
+                        val custom = customDictionaries().lookup(selected, if (searchAll) null else code)
+                            .groupBy { it.dictionary }.map { (pack, matches) ->
+                                DictionaryResult(pack.language, pack.name, "Imported dictionary: " + pack.name,
+                                    pack.attribution, matches.map { it.definition })
+                            }
+                        val builtin = (if (searchAll) DictionaryCatalog.languages.keys.toList() else listOf(code))
+                            .filter { dictionary.installed(it) }
+                            .mapNotNull { lang ->
+                                val definitions = dictionary.lookup(lang, selected)
+                                definitions.takeIf { it.isNotEmpty() }?.let {
+                                    DictionaryResult(lang, DictionaryCatalog.languages.getValue(lang), DictionaryCatalog.attribution(lang),
+                                        DictionaryCatalog.source(lang), it)
                                 }
                             }
-                        }
+                        custom + builtin
                     }
-                    body.addView(codexText(DictionaryCatalog.attribution(code) + " · Offline", 12f, muted = true))
-                    body.addView(codexText(DictionaryCatalog.source(code), 12f, muted = true))
+                    if (!dialog.isShowing || request != generation) return@launch
+                    body.removeAllViews()
+                    if (results.isEmpty()) body.addView(codexText("No matching entry in installed dictionaries. Try another word, language or translation."))
+                    for (result in results) {
+                        codexSection(body, result.name)
+                        for (definition in result.definitions) {
+                            if (definition.partOfSpeech.isNotBlank()) body.addView(codexText(definition.partOfSpeech, 12f, muted = true))
+                            body.addView(codexText(definition.gloss, 15f))
+                            body.addView(codexText(definition.lemma, 12f, muted = true))
+                            lexiconAction(body, "Save this meaning") {
+                                val meaning = listOf(definition.partOfSpeech, definition.gloss).filter { it.isNotBlank() }.joinToString(": ")
+                                saveVocabulary(selected, anchor, result.language, definition = meaning,
+                                    dictionaryAttribution = result.attribution, dictionarySource = result.source)
+                            }
+                        }
+                        body.addView(codexText(result.attribution + " · Offline", 12f, muted = true))
+                        if (result.source.isNotBlank()) body.addView(codexText(result.source, 12f, muted = true))
+                    }
+                    if (!searchAll && !lexicon().installed(code)) lexiconAction(body, "Download " + DictionaryCatalog.languages.getValue(code)) { lookup(true) }
+                    lexiconAction(body, "Translate selection") { dialog.dismiss(); showTranslation(selected, anchor) }
+                    lexiconAction(body, "Custom dictionaries") { dialog.dismiss(); openCustomDictionaries() }
                     lexiconAction(body, "My vocabulary") { dialog.dismiss(); openVocabulary() }
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) {
-                    if (dialog.isShowing) {
+                    if (dialog.isShowing && request == generation) {
                         body.removeAllViews()
                         body.addView(codexText(e.message ?: "Dictionary unavailable"))
                         lexiconAction(body, "Retry") { lookup(download) }
+                        lexiconAction(body, "Search installed only") { lookup(false) }
                     }
-                } finally { if (dialog.isShowing) styleBrainContent(layout) }
+                } finally { if (dialog.isShowing && request == generation) styleBrainContent(layout) }
             }
         }
         selector.setOnClickListener {
             val codes = DictionaryCatalog.languages.keys.toList()
-            val labels = listOf("Automatic (book language)") + codes.map { DictionaryCatalog.languages.getValue(it) }
+            val labels = listOf("Automatic (book language)", "All installed dictionaries") + codes.map { DictionaryCatalog.languages.getValue(it) }
             AlertDialog.Builder(this).setTitle("Dictionary language").setItems(labels.toTypedArray()) { _, index ->
-                val manual = codes.getOrNull(index - 1)
-                prefs.edit().apply { if (manual == null) remove("dictionaryLanguage:$id") else putString("dictionaryLanguage:$id", manual) }.apply()
+                val manual = codes.getOrNull(index - 2)
+                all = index == 1
+                prefs.edit().putBoolean("dictionarySearchAll:$id", all).apply {
+                    if (manual == null) remove("dictionaryLanguage:$id") else putString("dictionaryLanguage:$id", manual)
+                }.apply()
                 language = DictionaryCatalog.choose(manual, publication?.metadata?.languages.orEmpty())
                 lookup()
             }.setNegativeButton("Cancel", null).show()
@@ -2783,6 +2807,7 @@ class ReaderActivity : FragmentActivity() {
             job?.cancel()
             layout.removeAllViews()
             lexiconAction(layout, "My vocabulary · all books") { dialog.dismiss(); openVocabulary() }
+            lexiconAction(layout, "Custom dictionaries · import or create") { dialog.dismiss(); openCustomDictionaries() }
             val dictionary = lexicon()
             codexSection(layout, "Offline dictionaries")
             layout.addView(codexText("Install only the languages you need. Downloads and updates are manual; lookups never send selected words online."))
