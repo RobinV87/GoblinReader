@@ -324,6 +324,126 @@ class ReaderSearchTest {
     }
 
     @Test
+    fun selectedHeadingOnlyIsUnknownYetNotAReport() {
+        // RobinV's alpha.26 screenshot: selected chapter heading at 1%,
+        // no premise mention, the heading itself as the only "evidence".
+        val heading = "“The InGen Incident"
+        val local = listOf(
+            IndexedTextElement(
+                ordinal = 0,
+                resourceIndex = 0,
+                href = "chapter1.xhtml",
+                chapter = "Jurassic Park",
+                text = heading,
+                progression = 0.0,
+                totalProgression = 0.01,
+                role = "body",
+            ),
+        )
+        val summary = ReaderSearch.context(
+            local,
+            "The InGen Incident",
+            ReadingCutoff(0, heading.length, chapter = "Jurassic Park", totalProgression = 0.01),
+            queryWasSelected = true,
+        )
+        assertEquals(ContextKnowledge.UNKNOWN_YET, summary.knowledge)
+        assertEquals(0, summary.informativeMentionCount)
+        assertEquals("InGen", summary.narrowerQuerySuggestion)
+        assertTrue(summary.possibleShorterForms.isEmpty())
+        assertTrue(summary.displayPassages.isEmpty())
+        assertTrue(summary.coOccurringTerms.isEmpty())
+        assertEquals(1, summary.cutoffPercent)
+        assertTrue(summary.queryWasSelected)
+    }
+
+    @Test
+    fun zeroMentionsAndTitleOnlyPremiseAreUnknownYet() {
+        val local = singleElement("The helicopter crossed the island.")
+        val premise = listOf(
+            PremiseSource(
+                PremiseSourceType.METADATA_TITLE_AUTHOR,
+                "Title / author metadata",
+                "The InGen Incident",
+            ),
+        )
+        val summary = ReaderSearch.context(
+            local, "The InGen Incident", ReadingCutoff(0, local[0].text.length),
+            premiseSources = premise,
+        )
+        assertEquals(ContextKnowledge.UNKNOWN_YET, summary.knowledge)
+        assertEquals("InGen", summary.narrowerQuerySuggestion)
+    }
+
+    @Test
+    fun explanatoryEvidenceStaysKnownAndDetailed() {
+        val text = "InGen, a bioengineering company, built the park on the island. " +
+            "InGen hired Grant to inspect it."
+        val local = singleElement(text)
+        val premise = listOf(
+            PremiseSource(
+                PremiseSourceType.METADATA_DESCRIPTION,
+                "Book description / blurb metadata",
+                "International Genetic Technologies (InGen), a bioengineering company, " +
+                    "has created a dinosaur park.",
+            ),
+        )
+        val summary = ReaderSearch.context(
+            local, "ingen", ReadingCutoff(0, text.length), premiseSources = premise,
+        )
+        assertEquals(ContextKnowledge.KNOWN, summary.knowledge)
+        assertTrue(summary.informativeMentionCount >= 1)
+        assertTrue(summary.premiseEvidence.isNotEmpty())
+    }
+
+    @Test
+    fun shorterFormsExcludeStopwordsAndPhraseInternalTokens() {
+        val text = "The InGen Incident began. The island slept. The boats waited. " +
+            "The rain fell over the harbour."
+        val local = singleElement(text)
+        val summary = ReaderSearch.context(
+            local, "The InGen Incident", ReadingCutoff(0, text.length),
+        )
+        assertTrue(summary.possibleShorterForms.none { it.first == "The" })
+        // InGen and Incident only occur inside the phrase itself here.
+        assertTrue(summary.possibleShorterForms.isEmpty())
+    }
+
+    @Test
+    fun shorterFormCountsOnlyIndependentAppearances() {
+        val text = "Maia Drazhar arrived at court. Maia smiled. Maia left early."
+        val local = singleElement(text)
+        val summary = ReaderSearch.context(
+            local, "Maia Drazhar", ReadingCutoff(0, text.length),
+        )
+        assertEquals(listOf("Maia" to 2), summary.possibleShorterForms)
+    }
+
+    @Test
+    fun displayPassagesDoNotRepeatFirstAndLatest() {
+        val singleText = "InGen built the park on the island."
+        val single = ReaderSearch.context(
+            singleElement(singleText), "ingen", ReadingCutoff(0, singleText.length),
+        )
+        assertEquals(1, single.passages.size)
+        assertTrue(single.displayPassages.isEmpty())
+
+        val many = ReaderSearch.context(
+            elements, "Maia",
+            ReadingCutoff(elementOrdinal = 1, charLimit = elements[1].text.length),
+        )
+        assertTrue(many.displayPassages.none { it == many.first || it == many.latest })
+    }
+
+    @Test
+    fun narrowerSuggestionNeedsDistinctiveToken() {
+        assertEquals("InGen", ReaderSearch.narrowerQuerySuggestion("The InGen Incident"))
+        assertEquals("NASA", ReaderSearch.narrowerQuerySuggestion("The NASA Files"))
+        assertNull(ReaderSearch.narrowerQuerySuggestion("The Incident"))
+        assertNull(ReaderSearch.narrowerQuerySuggestion("Maia Drazhar"))
+        assertNull(ReaderSearch.narrowerQuerySuggestion("InGen"))
+    }
+
+    @Test
     fun exactMatchesRankAheadOfFuzzyInBreakdown() {
         val text = "Ingem was a typo. InGen was the company."
         val local = singleElement(text)
