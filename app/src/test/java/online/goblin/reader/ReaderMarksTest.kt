@@ -71,4 +71,39 @@ class ReaderMarksTest {
         assertTrue(ReaderMarks.isKey("marks:" + "a".repeat(64)))
         assertFalse(ReaderMarks.isKey("marks:../invalid"))
     }
+
+    @Test fun highlightColorAndRangeSurviveBackupAndLegacyNotes() {
+        val highlight = note().copy(kind = MarkRules.HIGHLIGHT, color = "purple")
+        val saved = ReaderMarks.decode(ReaderMarks.encode(listOf(highlight))).single()
+        assertEquals("purple", saved.color)
+        assertEquals(MarkRules.HIGHLIGHT, saved.kind)
+        assertEquals("the moon", JSONObject(saved.locator).getJSONObject("text").getString("highlight"))
+        val legacy = ReaderMarks.decode("""[{"id":"$id","locator":$locator,"note":"Old note"}]""").single()
+        assertEquals(MarkRules.NOTE, legacy.kind)
+        assertEquals("yellow", legacy.color)
+        assertEquals(listOf(saved), MarkRules.search(listOf(saved), "silver", MarkRules.HIGHLIGHT))
+    }
+
+    @Test fun highlightColorEditsAreNotLostInBackupConflicts() {
+        val old = note().copy(kind = MarkRules.HIGHLIGHT, color = "yellow")
+        val changed = old.copy(color = "green", modified = 2L)
+        val result = MarkRules.merge(listOf(old), listOf(changed))
+        assertEquals("green", result.first { it.id == id }.color)
+        assertEquals(setOf("green", "yellow"), result.map { it.color }.toSet())
+        val removed = changed.copy(deleted = true, modified = 3L, excerpt = "", note = "", title = "")
+        assertTrue(MarkRules.merge(listOf(removed), listOf(old)).single().deleted)
+    }
+
+    @Test fun highlightsRequireRangeAndKnownColor() {
+        val mark = note().copy(kind = MarkRules.HIGHLIGHT)
+        assertThrows(IllegalArgumentException::class.java) {
+            ReaderMarks.encode(listOf(mark.copy(color = "unknown")))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ReaderMarks.encode(listOf(mark.copy(locator = """{"href":"chapter.xhtml","type":"application/xhtml+xml"}""")))
+        }
+        assertEquals(6, HighlightPalette.choices.map { it.id }.distinct().size)
+        assertTrue(HighlightPalette.choices.all { it.light != it.dark })
+    }
+
 }
