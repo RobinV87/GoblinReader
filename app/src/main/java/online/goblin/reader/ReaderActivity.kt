@@ -1898,11 +1898,24 @@ class ReaderActivity : FragmentActivity() {
 
     private fun showSettings() {
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), 0, dp(16), dp(12)) }
+        var settingsDialog: AlertDialog? = null
+        val settingsTitle = brainDialogTitle("Reading settings")
+        fun refreshSettingsTheme() {
+            settingsDialog?.let { dialog ->
+                dialog.window?.setBackgroundDrawable(GradientDrawable().apply {
+                    setColor(brainTheme().chromeBackgroundColor)
+                    cornerRadius = dp(22).toFloat()
+                })
+                settingsTitle.setTextColor(brainTheme().chromeForegroundColor)
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(brainAccent())
+                styleBrainContent(layout)
+            }
+        }
         fun choice(label: String, key: String, names: List<String>) {
             layout.addView(Button(this).apply {
                 fun update() { text = "$label: ${names[prefs.getInt(key, 0).coerceIn(names.indices)]}" }
                 update()
-                setOnClickListener { prefs.edit().putInt(key, (prefs.getInt(key, 0) + 1) % names.size).apply(); update(); navigator?.submitPreferences(preferences()); applyChrome() }
+                setOnClickListener { prefs.edit().putInt(key, (prefs.getInt(key, 0) + 1) % names.size).apply(); update(); navigator?.submitPreferences(preferences()); applyChrome(); if (key == "theme") refreshSettingsTheme() }
             })
         }
         fun slider(label: String, key: String, default: Int, min: Int, max: Int) {
@@ -1927,17 +1940,18 @@ class ReaderActivity : FragmentActivity() {
         choice("Font", "font", listOf("Serif", "Sans serif", "OpenDyslexic"))
         layout.addView(Button(this).apply {
             fun update() { text = "Two pages in landscape: ${if (prefs.getBoolean("two_pages", false)) "On" else "Off"}" }
-            update(); setOnClickListener { prefs.edit().putBoolean("two_pages", !prefs.getBoolean("two_pages", false)).apply(); update(); navigator?.submitPreferences(preferences()); applyChrome(); val area = container.parent as? FrameLayout; area?.let { val spread = prefs.getBoolean("two_pages", false) && resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE; val params = container.layoutParams as FrameLayout.LayoutParams; params.width = if (spread) it.width else it.width.coerceAtMost(dp(680)); container.layoutParams = params } }
+            update(); setOnClickListener { prefs.edit().putBoolean("two_pages", !prefs.getBoolean("two_pages", false)).apply(); update(); navigator?.submitPreferences(preferences()); applyChrome() }
         })
         slider("Font size %", "zoom", 100, 70, 220)
         slider("Margins", "margin", 20, 8, 48)
         slider("Line spacing %", "spacing", 150, 110, 200)
         val dialog = AlertDialog.Builder(this)
-            .setCustomTitle(brainDialogTitle("Reading settings"))
+            .setCustomTitle(settingsTitle)
             .setView(ScrollView(this).apply { addView(layout) })
             .setPositiveButton("Done", null).create()
+        settingsDialog = dialog
         showBrainDialog(dialog, layout)
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(brainAccent())
+        refreshSettingsTheme()
     }
 
     override fun onUserInteraction() {
