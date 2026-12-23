@@ -77,8 +77,6 @@ internal object ReaderPageProgress {
             val page = publisherLabel?.toIntOrNull()
             if (page != null && publisherTotal != null && page in 1..publisherTotal)
                 return compactCount("Book", Count(page, publisherTotal), remaining)
-            if (page != null && validEditionCount(physicalCount) && page in 1..physicalCount)
-                return compactCount("Book", Count(page, physicalCount), remaining)
             estimatedPage(fraction, physicalCount)?.let { return compactCount("Book", it, remaining, true) }
             if (!publisherLabel.isNullOrBlank() && !remaining) return "Book: p. $publisherLabel"
         }
