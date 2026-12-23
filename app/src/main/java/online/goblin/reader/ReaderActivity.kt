@@ -81,8 +81,6 @@ class ReaderActivity : FragmentActivity() {
     private lateinit var toolbarRule: View
     private lateinit var returnBar: LinearLayout
     private lateinit var readingProgress: android.widget.ProgressBar
-    private lateinit var progressLabel: TextView
-    private lateinit var footer: LinearLayout
     private var currentLocator: Locator? = null
     private var returnLocator: Locator? = null
     private var indexedElements: List<IndexedTextElement>? = null
@@ -109,7 +107,6 @@ class ReaderActivity : FragmentActivity() {
         header.visibility = if (value) View.GONE else View.VISIBLE
         toolbarRule.visibility = if (value) View.GONE else View.VISIBLE
         readingProgress.visibility = if (!value && progressLabel.visibility == View.VISIBLE) View.VISIBLE else View.GONE
-        footer.visibility = if (value) View.GONE else View.VISIBLE
         if (::returnBar.isInitialized) {
             returnBar.visibility = if (!value && returnLocator != null) View.VISIBLE else View.GONE
         }
