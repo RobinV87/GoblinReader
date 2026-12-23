@@ -18,7 +18,7 @@ See [TODO.md](TODO.md) for the active checklist, priorities and acceptance crite
 
 | Phase | Scope |
 | --- | --- |
-| 7A | Reading essentials: bookmarks, notes, highlights and chapter estimates |
+| 7A | Reading essentials: bookmarks, notes, highlights and page-based progress |
 | 7B | Goblin Lexicon: vocabulary and additional dictionary packs |
 | 7C | Living Codex: accuracy, discoveries, spoiler safety and performance |
 | 7D | Comics and manga: feature audit and device testing |
