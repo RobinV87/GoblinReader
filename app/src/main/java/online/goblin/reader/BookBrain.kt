@@ -818,9 +818,10 @@ internal object BookBrain {
         val nameAlternation = names.joinToString("|") { Regex.escape(it) }
         val facts = mutableListOf<BrainFact>()
 
+        val entitiesById = entities.associateBy { it.id }
         fun resolve(name: String): BrainEntity? {
             val id = aliasToEntity[normalize(name)] ?: aliasToEntity[compact(name)] ?: return null
-            return entities.firstOrNull { it.id == id }
+            return entitiesById[id]
         }
         fun addFact(
             source: FactSource,
@@ -854,21 +855,36 @@ internal object BookBrain {
             )
         }
 
+        // Compile the potentially large name alternation once per graph, not once per sentence.
+        val relation = """(wife|husband|sister|brother|mother|father|daughter|son|friend|partner|mentor|student|servant|secretary|assistant)"""
+        val factPattern0 = Regex("""\b($nameAlternation)\b(?:\s*\([^)]{1,60}\))?\s*,\s+((?:a|an|the)\s+[^,.;:]{3,100})(?:,|\.|;|:)""", RegexOption.IGNORE_CASE)
+        val factPattern1 = Regex("""\b($nameAlternation)\b(?:\s*\([^)]{1,60}\))?\s+(?:is|was|are|were)\s+((?:a|an|the)\s+[^.;:]{3,110})""", RegexOption.IGNORE_CASE)
+        val factPattern2 = Regex("""\b(chief|director|manager|leader|king|queen|captain|doctor|scientist|engineer|founder|owner|head)\b""", RegexOption.IGNORE_CASE)
+        val factPattern3 = Regex("""^($nameAlternation)\s*(?:—|–|-|:)\s+(.+)$""", RegexOption.IGNORE_CASE)
+        val factPattern4 = Regex("""\b($nameAlternation)\b[^.;:]{0,60}\b(?:works|worked|working)\s+for\s+($nameAlternation)\b""", RegexOption.IGNORE_CASE)
+        val factPattern5 = Regex("""\b($nameAlternation)\b\s*,\s+(?:the\s+)?([A-Za-z][A-Za-z -]{2,50}?)\s+(?:of|at|for)\s+($nameAlternation)\b""", RegexOption.IGNORE_CASE)
+        val factPattern6 = Regex("""\b($nameAlternation)\b[^.;:]{0,50}\b(?:is|was)\s+(?:a\s+)?member\s+of\s+($nameAlternation)\b""", RegexOption.IGNORE_CASE)
+        val factPattern7 = Regex("""\b($nameAlternation)\b[^.;:]{0,40}\b(founded|created|built|owns|owned|operates|operated|runs|ran)\s+($nameAlternation)\b""", RegexOption.IGNORE_CASE)
+        val factPattern8 = Regex("""\b($nameAlternation)\b[^.;:]{0,40}\b(?:was|were)\s+(founded|created|built|owned|operated|run)\s+by\s+($nameAlternation)\b""", RegexOption.IGNORE_CASE)
+        val factPattern9 = Regex("""\b($nameAlternation)\b[^.;:]{0,50}\b(?:lives|lived|located|based|situated)\s+(?:in|at|on)\s+($nameAlternation)\b""", RegexOption.IGNORE_CASE)
+        val factPattern10 = Regex("""\b($nameAlternation)(?:['’]s)\s+$relation\s+(?:is|was)\s+($nameAlternation)\b""", RegexOption.IGNORE_CASE)
+        val factPattern11 = Regex("""\b($nameAlternation)\b[^.;:]{0,30}\b(?:is|was)\s+($nameAlternation)(?:['’]s)\s+$relation\b""", RegexOption.IGNORE_CASE)
+
         sources.forEach { source ->
             sentences(source.element.text).forEach { sentence ->
                 val text = sentence.text
                 // Definition / apposition.
-                Regex("""\b($nameAlternation)\b(?:\s*\([^)]{1,60}\))?\s*,\s+((?:a|an|the)\s+[^,.;:]{3,100})(?:,|\.|;|:)""", RegexOption.IGNORE_CASE)
+                factPattern0
                     .findAll(text).forEach { match ->
                         addFact(
                             source, sentence, match.groupValues[1], BrainFactKind.DEFINITION,
                             "${match.groupValues[1]} is ${match.groupValues[2]}",
                         )
                     }
-                Regex("""\b($nameAlternation)\b(?:\s*\([^)]{1,60}\))?\s+(?:is|was|are|were)\s+((?:a|an|the)\s+[^.;:]{3,110})""", RegexOption.IGNORE_CASE)
+                factPattern1
                     .findAll(text).forEach { match ->
                         val description = match.groupValues[2].trim()
-                        val kind = if (Regex("""\b(chief|director|manager|leader|king|queen|captain|doctor|scientist|engineer|founder|owner|head)\b""", RegexOption.IGNORE_CASE).containsMatchIn(description)) {
+                        val kind = if (factPattern2.containsMatchIn(description)) {
                             BrainFactKind.ROLE
                         } else {
                             BrainFactKind.DEFINITION
@@ -880,7 +896,7 @@ internal object BookBrain {
                     }
                 // Dramatis/glossary definition.
                 if (source.premise) {
-                    Regex("""^($nameAlternation)\s*(?:—|–|-|:)\s+(.+)$""", RegexOption.IGNORE_CASE)
+                    factPattern3
                         .find(text)?.let { match ->
                             addFact(
                                 source, sentence, match.groupValues[1], BrainFactKind.DEFINITION,
@@ -890,7 +906,7 @@ internal object BookBrain {
                         }
                 }
                 // Affiliation / role at organisation.
-                Regex("""\b($nameAlternation)\b[^.;:]{0,60}\b(?:works|worked|working)\s+for\s+($nameAlternation)\b""", RegexOption.IGNORE_CASE)
+                factPattern4
                     .findAll(text).forEach { match ->
                         addFact(
                             source, sentence, match.groupValues[1], BrainFactKind.AFFILIATION,
@@ -898,7 +914,7 @@ internal object BookBrain {
                             objectName = match.groupValues[2],
                         )
                     }
-                Regex("""\b($nameAlternation)\b\s*,\s+(?:the\s+)?([A-Za-z][A-Za-z -]{2,50}?)\s+(?:of|at|for)\s+($nameAlternation)\b""", RegexOption.IGNORE_CASE)
+                factPattern5
                     .findAll(text).forEach { match ->
                         addFact(
                             source, sentence, match.groupValues[1], BrainFactKind.ROLE,
@@ -906,7 +922,7 @@ internal object BookBrain {
                             objectName = match.groupValues[3],
                         )
                     }
-                Regex("""\b($nameAlternation)\b[^.;:]{0,50}\b(?:is|was)\s+(?:a\s+)?member\s+of\s+($nameAlternation)\b""", RegexOption.IGNORE_CASE)
+                factPattern6
                     .findAll(text).forEach { match ->
                         addFact(
                             source, sentence, match.groupValues[1], BrainFactKind.MEMBERSHIP,
@@ -915,7 +931,7 @@ internal object BookBrain {
                         )
                     }
                 // Creator / owner / operator, both directions.
-                Regex("""\b($nameAlternation)\b[^.;:]{0,40}\b(founded|created|built|owns|owned|operates|operated|runs|ran)\s+($nameAlternation)\b""", RegexOption.IGNORE_CASE)
+                factPattern7
                     .findAll(text).forEach { match ->
                         val verb = match.groupValues[2].lowercase(Locale.ROOT)
                         val kind = if (verb in setOf("owns", "owned")) {
@@ -935,7 +951,7 @@ internal object BookBrain {
                             confidence = 0.8,
                         )
                     }
-                Regex("""\b($nameAlternation)\b[^.;:]{0,40}\b(?:was|were)\s+(founded|created|built|owned|operated|run)\s+by\s+($nameAlternation)\b""", RegexOption.IGNORE_CASE)
+                factPattern8
                     .findAll(text).forEach { match ->
                         addFact(
                             source, sentence, match.groupValues[1], BrainFactKind.CREATOR_OPERATOR,
@@ -944,7 +960,7 @@ internal object BookBrain {
                         )
                     }
                 // Location.
-                Regex("""\b($nameAlternation)\b[^.;:]{0,50}\b(?:lives|lived|located|based|situated)\s+(?:in|at|on)\s+($nameAlternation)\b""", RegexOption.IGNORE_CASE)
+                factPattern9
                     .findAll(text).forEach { match ->
                         addFact(
                             source, sentence, match.groupValues[1], BrainFactKind.LOCATION,
@@ -953,8 +969,7 @@ internal object BookBrain {
                         )
                     }
                 // Family / relationship.
-                val relation = """(wife|husband|sister|brother|mother|father|daughter|son|friend|partner|mentor|student|servant|secretary|assistant)"""
-                Regex("""\b($nameAlternation)(?:['’]s)\s+$relation\s+(?:is|was)\s+($nameAlternation)\b""", RegexOption.IGNORE_CASE)
+                factPattern10
                     .findAll(text).forEach { match ->
                         addFact(
                             source, sentence, match.groupValues[1], BrainFactKind.RELATIONSHIP,
@@ -967,7 +982,7 @@ internal object BookBrain {
                             objectName = match.groupValues[1],
                         )
                     }
-                Regex("""\b($nameAlternation)\b[^.;:]{0,30}\b(?:is|was)\s+($nameAlternation)(?:['’]s)\s+$relation\b""", RegexOption.IGNORE_CASE)
+                factPattern11
                     .findAll(text).forEach { match ->
                         addFact(
                             source, sentence, match.groupValues[1], BrainFactKind.RELATIONSHIP,
@@ -1083,12 +1098,27 @@ internal object BookBrain {
 
     // Derive identities, facts and relationship weights from the readable prefix,
     // never from the full-book graph. Exclude unread partial paragraphs entirely.
-    private fun readablePrefix(data: BookBrainData, cutoff: ReadingCutoff?): BookBrainData {
+    // One bounded, unmodified graph cache. Identity protects against stale data after
+    // re-extraction, even when book key/hash are identical. Overrides are applied afterwards.
+    private var prefixSource: BookBrainData? = null
+    private var prefixLastOrdinal: Int? = null
+    private var prefixGraph: BookBrainData? = null
+
+    @Synchronized
+    internal fun readablePrefix(data: BookBrainData, cutoff: ReadingCutoff?): BookBrainData {
         val elements = if (cutoff == null) emptyList() else data.elements.filter {
             it.ordinal < cutoff.elementOrdinal ||
                 (it.ordinal == cutoff.elementOrdinal && cutoff.charLimit >= it.text.length)
         }
-        return build(data.bookKey, data.fileHash, elements, emptyList(), emptyList())
+        val lastOrdinal = elements.maxOfOrNull { it.ordinal }
+        if (prefixSource === data && prefixLastOrdinal == lastOrdinal) {
+            prefixGraph?.let { return it }
+        }
+        val graph = build(data.bookKey, data.fileHash, elements, emptyList(), emptyList())
+        prefixSource = data
+        prefixLastOrdinal = lastOrdinal
+        prefixGraph = graph
+        return graph
     }
 
     fun resolveEntity(
