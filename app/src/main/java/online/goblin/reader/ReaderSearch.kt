@@ -542,9 +542,9 @@ internal object ReaderSearch {
     private fun identityHint(sentence: String, matchedTerm: String): String? {
         val term = Regex.escape(matchedTerm)
         val patterns = listOf(
-            Regex("""(?i)\b$term\b\s+(?:is|was|are|were)\s+((?:a|an|the)\s+[^,.;:]{3,90})"""),
-            Regex("""(?i)\b$term\b\s*,\s+((?:a|an|the)\s+[^,.;:]{3,90})"""),
-            Regex("""(?i)\b$term\b\s*[-—:]\s+([^.;:]{3,90})"""),
+            Regex("""(?i)\b$term\b\)?\s+(?:is|was|are|were)\s+((?:a|an|the)\s+[^,.;:]{3,90})"""),
+            Regex("""(?i)\b$term\b\)?\s*,\s+((?:a|an|the)\s+[^,.;:]{3,90})"""),
+            Regex("""(?i)\b$term\b\)?\s*[-—:]\s+([^.;:]{3,90})"""),
         )
         return patterns.firstNotNullOfOrNull { pattern ->
             pattern.find(sentence)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.length >= 3 }
