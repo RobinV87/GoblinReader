@@ -4,7 +4,6 @@ import argparse
 import gzip
 import hashlib
 import json
-import re
 import shutil
 import sqlite3
 import unicodedata
@@ -85,7 +84,7 @@ def extract_rows(obj, lang):
             continue
         yield normalized, word, pos, gloss
 
-def build(lang, source, out, upstream, source_hash):
+def build(lang, source, out, upstream, source_hash, minimum_entries=1000):
     database = out / f"{lang}.sqlite"
     database.unlink(missing_ok=True)
     conn = sqlite3.connect(database)
@@ -112,10 +111,10 @@ def build(lang, source, out, upstream, source_hash):
                     batch.clear()
             conn.executemany("INSERT INTO entries VALUES (?,?,?,?)", batch)
             count += len(batch)
-        if count < 1000:
+        if count < minimum_entries:
             raise RuntimeError(f"Too few native-language definitions: {count}")
         conn.execute("CREATE INDEX entries_key ON entries(key)")
-        version = source_hash[:20]
+        version = hashlib.sha256((source_hash + hashlib.sha256(Path(__file__).read_bytes()).hexdigest()).encode()).hexdigest()[:20]
         source_page = f"https://{lang}.wiktionary.org/"
         license_url = "https://creativecommons.org/licenses/by-sa/4.0/"
         conn.executemany("INSERT INTO metadata VALUES (?,?)", {
