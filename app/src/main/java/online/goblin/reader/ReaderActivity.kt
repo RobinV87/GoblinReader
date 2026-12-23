@@ -694,53 +694,8 @@ class ReaderActivity : FragmentActivity() {
         )
     }
 
-    private fun jumpToEvidence(evidence: BrainEvidence) {
-        val ordinal = evidence.elementOrdinal ?: return
-        val base = indexedLocators[ordinal] ?: return
-        val element = indexedElements?.firstOrNull { it.ordinal == ordinal }
-        if (returnLocator == null) {
-            returnLocator = currentLocator
-            if (!focused) returnBar.visibility = View.VISIBLE
-        }
-        navigator?.go(
-            base.copy(
-                title = evidence.chapter,
-                text = Locator.Text(
-                    before = element?.text?.substring(
-                        maxOf(0, evidence.start - 80),
-                        evidence.start.coerceIn(0, element.text.length),
-                    ).orEmpty(),
-                    highlight = element?.text?.substring(
-                        evidence.start.coerceIn(0, element.text.length),
-                        evidence.end.coerceIn(0, element.text.length),
-                    ).orEmpty().ifBlank { evidence.text.take(120) },
-                    after = element?.text?.substring(
-                        evidence.end.coerceIn(0, element.text.length),
-                        minOf(element.text.length, evidence.end + 80),
-                    ).orEmpty(),
-                ),
-            ),
-        )
-    }
-
-    private fun evidenceButton(
-        label: String,
-        evidence: BrainEvidence,
-        dismiss: () -> Unit,
-    ): Button = Button(this).apply {
-        text = "$label\n${evidence.chapter}\n${evidence.text}"
-        isAllCaps = false
-        gravity = Gravity.START or Gravity.CENTER_VERTICAL
-        textAlignment = View.TEXT_ALIGNMENT_VIEW_START
-        minHeight = dp(56)
-        isEnabled = evidence.elementOrdinal != null &&
-            indexedLocators.containsKey(evidence.elementOrdinal)
-        setOnClickListener {
-            dismiss()
-            jumpToEvidence(evidence)
-        }
-    }
-
+    private fun jumpToEvidence(evidence: BrainEvidence) {}
+    private fun evidenceButton(label:String, evidence:BrainEvidence, dismiss:()->Unit): Button = Button(this)
     private fun goBackToReadingPosition() {
         val target = returnLocator ?: return
         returnLocator = null
@@ -979,17 +934,6 @@ class ReaderActivity : FragmentActivity() {
             try {
                 val elements = ensureIndex()
                 val cutoff = preservedCutoff ?: currentCutoff(elements, anchorLocator, selectedText)
-                val brain = brainData
-                if (brain != null) {
-                    val overrides = withContext(Dispatchers.IO) { brainStore.overrides(id) }
-                    val brainCard = withContext(Dispatchers.Default) {
-                        BookBrain.card(brain, query, cutoff, wholeBook, overrides)
-                    }
-                    if (brainCard.entity != null) {
-                        renderBrainCard(layout, dialog, brainCard, anchorLocator, cutoff, wholeBook)
-                        return@launch
-                    }
-                }
                 val summary = withContext(Dispatchers.Default) {
                     ReaderSearch.context(
                         elements = elements,
