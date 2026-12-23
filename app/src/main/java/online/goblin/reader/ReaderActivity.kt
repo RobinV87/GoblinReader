@@ -329,6 +329,7 @@ class ReaderActivity : FragmentActivity() {
         button(ReaderTool.CONTENTS) { showContents() }
         button(ReaderTool.SEARCH) { showSearch() }
         button(ReaderTool.CODEX) { showBookBrain() }
+        button(ReaderTool.NOTES) { showMarks() }
         button(ReaderTool.SETTINGS) { showSettings() }
         root.addView(controls, LinearLayout.LayoutParams(-1, -2))
         setContentView(root)
@@ -428,7 +429,9 @@ class ReaderActivity : FragmentActivity() {
                     .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
                 menu.add(0, MENU_COPY, 4, "Copy")
                     .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
-                menu.add(0, MENU_SHARE, 5, "Share")
+                menu.add(0, MENU_NOTE, 5, "Add note")
+                    .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                menu.add(0, MENU_SHARE, 6, "Share")
                     .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
                 return true
             }
@@ -436,7 +439,7 @@ class ReaderActivity : FragmentActivity() {
             override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = false
 
             override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-                if (item.itemId !in listOf(MENU_CONTEXT, MENU_SEARCH, MENU_COPY, MENU_SHARE, MENU_DICTIONARY, MENU_TRANSLATE)) {
+                if (item.itemId !in listOf(MENU_CONTEXT, MENU_SEARCH, MENU_COPY, MENU_SHARE, MENU_DICTIONARY, MENU_TRANSLATE, MENU_NOTE)) {
                     return false
                 }
                 lifecycleScope.launch {
@@ -453,6 +456,7 @@ class ReaderActivity : FragmentActivity() {
                         return@launch
                     }
                     when (item.itemId) {
+                        MENU_NOTE -> showMarkEditor(MarkRules.NOTE, anchor, selectedText)
                         MENU_DICTIONARY -> showLexicon(selectedText)
                         MENU_TRANSLATE -> showTranslation(selectedText)
                         MENU_CONTEXT -> showContext(selectedText, anchor, selectedText)
@@ -1904,6 +1908,219 @@ class ReaderActivity : FragmentActivity() {
         AlertDialog.Builder(this).setTitle("Contents").setItems(links.map { (depth, link) -> "  ".repeat(depth) + (link.title ?: link.href.toString()) }.toTypedArray()) { _, index -> navigator?.go(links[index].second) }.setNegativeButton("Close", null).show()
     }
 
+    private fun marks() = ReaderMarks(prefs, id)
+
+    private fun markLocation(mark: ReaderMark): String {
+        val locator = JSONObject(mark.locator)
+        val title = locator.optString("title").ifBlank { locator.optString("href") }
+        val percent = locator.optJSONObject("locations")?.optDouble("totalProgression")
+            ?.takeIf { it.isFinite() && it in 0.0..1.0 }
+            ?.let { ReaderChromeLayout.progressPercent(it) }
+        return title + (percent?.let { " · $it%" } ?: "")
+    }
+
+    private fun markHeading(mark: ReaderMark): String =
+        mark.title.ifBlank {
+            if (mark.kind == MarkRules.BOOKMARK) "Bookmark" else mark.note.lineSequence().firstOrNull()
+                ?.take(70)?.ifBlank { "Note" } ?: "Note"
+        }
+
+    private fun openMark(mark: ReaderMark) {
+        try {
+            val locator = Locator.fromJSON(JSONObject(mark.locator)) ?: error("Invalid saved reading position")
+            val nav = navigator ?: error("Book is still opening")
+            if (returnLocator == null) {
+                returnLocator = currentLocator
+                if (!focused) returnBar.visibility = View.VISIBLE
+            }
+            nav.go(locator)
+        } catch (e: Exception) {
+            Toast.makeText(this, e.message ?: "Cannot open saved position", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun showMarks(initialKind: String? = null) {
+        val layout = lexiconLayout()
+        val search = EditText(this).apply {
+            hint = "Search titles, notes or passages"
+            isSingleLine = true
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
+        }
+        layout.addView(search)
+        val addRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        layout.addView(addRow)
+        val filters = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        layout.addView(filters)
+        val results = lexiconLayout().apply { setPadding(0, dp(8), 0, 0) }
+        layout.addView(results)
+        val dialog = lexiconDialog("Bookmarks & notes", layout)
+        var kind = initialKind
+        fun refresh() {
+            results.removeAllViews()
+            try {
+                val rows = MarkRules.search(marks().list(), search.text.toString(), kind)
+                results.addView(codexText("${rows.size} saved entries · This book", 13f, muted = true))
+                if (rows.isEmpty()) results.addView(codexText("Nothing here yet. Save your page or add a note."))
+                for (mark in rows) {
+                    val card = lexiconLayout().apply {
+                        background = brainSurface()
+                        setPadding(dp(12), dp(10), dp(12), dp(10))
+                    }
+                    card.addView(dialogText(markHeading(mark), 17f, bold = true))
+                    card.addView(codexText((if (mark.kind == MarkRules.BOOKMARK) "Bookmark" else "Note") +
+                        " · " + markLocation(mark), 12f, muted = true))
+                    if (mark.excerpt.isNotBlank()) card.addView(codexText("“${mark.excerpt.take(180)}”", 13f, muted = true))
+                    if (mark.note.isNotBlank()) card.addView(codexText(mark.note.take(240), 15f))
+                    val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                    listOf("Open" to { dialog.dismiss(); openMark(mark) },
+                        "Edit" to { dialog.dismiss(); showMarkEditor(mark.kind, existing = mark, returnToList = true) })
+                        .forEach { (label, action) ->
+                            actions.addView(Button(this).apply { text = label; setOnClickListener { action() } },
+                                LinearLayout.LayoutParams(0, -2, 1f))
+                        }
+                    card.addView(actions)
+                    results.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+                }
+            } catch (e: Exception) {
+                results.addView(codexText(e.message ?: "Unable to load saved entries"))
+            }
+            styleBrainContent(layout)
+        }
+        for ((label, type) in listOf("All" to null, "Bookmarks" to MarkRules.BOOKMARK, "Notes" to MarkRules.NOTE)) {
+            filters.addView(Button(this).apply {
+                text = label; isSelected = kind == type
+                setOnClickListener {
+                    kind = type
+                    for (i in 0 until filters.childCount) filters.getChildAt(i).isSelected = filters.getChildAt(i) === this
+                    refresh()
+                }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        for ((label, type) in listOf("+ Bookmark" to MarkRules.BOOKMARK, "+ Note" to MarkRules.NOTE)) {
+            addRow.addView(Button(this).apply {
+                text = label
+                setOnClickListener {
+                    val anchor = currentLocator
+                    if (anchor == null) Toast.makeText(this@ReaderActivity, "Book is still opening", Toast.LENGTH_SHORT).show()
+                    else { dialog.dismiss(); showMarkEditor(type, anchor, returnToList = true) }
+                }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { refresh() }
+            override fun afterTextChanged(s: android.text.Editable?) = Unit
+        })
+        refresh()
+    }
+
+    private fun showMarkEditor(
+        kind: String,
+        anchor: Locator? = null,
+        selected: String = "",
+        existing: ReaderMark? = null,
+        returnToList: Boolean = false,
+    ) {
+        val locator = existing?.let { JSONObject(it.locator) } ?: anchor?.toJSON()
+        if (locator == null) {
+            Toast.makeText(this, "No reading position available", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val excerpt = existing?.excerpt ?: selected.take(MarkRules.MAX_EXCERPT)
+        val layout = lexiconLayout()
+        layout.addView(codexText(locator.optString("title").ifBlank { locator.optString("href") }, 13f, muted = true))
+        if (excerpt.isNotBlank()) {
+            codexExpandable(layout, "Selected passage") { target -> target.addView(codexText(excerpt, 15f)) }
+        }
+        val title = EditText(this).apply {
+            hint = "Title (optional)"
+            isSingleLine = true
+            filters = arrayOf(android.text.InputFilter.LengthFilter(MarkRules.MAX_TITLE))
+            setText(existing?.title.orEmpty())
+        }
+        val note = EditText(this).apply {
+            hint = if (kind == MarkRules.BOOKMARK) "Optional note" else "Write your thoughts…"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            gravity = Gravity.TOP or Gravity.START
+            minLines = 5
+            maxLines = 12
+            filters = arrayOf(android.text.InputFilter.LengthFilter(MarkRules.MAX_NOTE))
+            setText(existing?.note.orEmpty())
+        }
+        layout.addView(title)
+        layout.addView(note)
+        val count = codexText("${note.length()} / ${MarkRules.MAX_NOTE} characters", 12f, muted = true)
+        layout.addView(count)
+        note.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, changed: Int) {
+                count.text = "${s?.length ?: 0} / ${MarkRules.MAX_NOTE} characters"
+            }
+            override fun afterTextChanged(s: android.text.Editable?) = Unit
+        })
+        val dialog = AlertDialog.Builder(this)
+            .setCustomTitle(brainDialogTitle(if (existing != null) "Edit entry" else if (kind == MarkRules.NOTE) "New note" else "New bookmark"))
+            .setView(ScrollView(this).apply { addView(layout) })
+            .setPositiveButton("Save", null).setNegativeButton("Cancel", null).create()
+        var completed = false
+        fun closeEditor() {
+            completed = true
+            dialog.dismiss()
+            if (returnToList) showMarks()
+        }
+        if (existing != null) {
+            lexiconAction(layout, "Copy note") {
+                val text = listOf(title.text.toString(), note.text.toString(), excerpt).filter { it.isNotBlank() }.joinToString("\n\n")
+                getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("GoblinReader note", text))
+                Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show()
+            }
+            lexiconAction(layout, "Share note") {
+                val text = listOf(title.text.toString(), note.text.toString(), excerpt).filter { it.isNotBlank() }.joinToString("\n\n")
+                startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"; putExtra(Intent.EXTRA_TEXT, text)
+                }, "Share note"))
+            }
+            lexiconAction(layout, "Delete entry") {
+                AlertDialog.Builder(this).setTitle("Delete saved entry?")
+                    .setMessage("This removes the bookmark or note, not the book.")
+                    .setNegativeButton("Keep", null).setPositiveButton("Delete") { _, _ ->
+                        try { marks().remove(existing.id); closeEditor() }
+                        catch (e: Exception) { Toast.makeText(this, e.message ?: "Delete failed", Toast.LENGTH_LONG).show() }
+                    }.show()
+            }
+        }
+        showBrainDialog(dialog, layout)
+        dialog.setCancelable(false)
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).apply {
+            setTextColor(brainAccent())
+            setOnClickListener {
+                val heading = title.text.toString()
+                val body = note.text.toString()
+                if (kind == MarkRules.NOTE && body.isBlank() && heading.isBlank()) {
+                    note.error = "Write a note or title first"
+                    return@setOnClickListener
+                }
+                try {
+                    if (existing == null) marks().add(kind, locator, heading, body, excerpt)
+                    else marks().update(existing.id, heading, body)
+                    Toast.makeText(this@ReaderActivity, "Saved", Toast.LENGTH_SHORT).show()
+                    closeEditor()
+                } catch (e: Exception) {
+                    Toast.makeText(this@ReaderActivity, e.message ?: "Unable to save", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+            if (completed) return@setOnClickListener
+            val changed = title.text.toString() != existing?.title.orEmpty() || note.text.toString() != existing?.note.orEmpty()
+            if (!changed) closeEditor()
+            else AlertDialog.Builder(this).setTitle("Discard unsaved changes?")
+                .setNegativeButton("Keep editing", null)
+                .setPositiveButton("Discard") { _, _ -> closeEditor() }.show()
+        }
+    }
+
     private fun lexicon() = OfflineLexicon(File(filesDir, "lexicon"))
 
     private fun lexiconLayout() = LinearLayout(this).apply {
@@ -2226,5 +2443,6 @@ class ReaderActivity : FragmentActivity() {
         const val MENU_SHARE = 7104
         const val MENU_DICTIONARY = 7105
         const val MENU_TRANSLATE = 7106
+        const val MENU_NOTE = 7107
     }
 }
