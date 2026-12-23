@@ -2562,7 +2562,7 @@ class ReaderActivity : FragmentActivity() {
         }
     }
 
-    private fun lexicon() = OfflineLexicon(File(filesDir, "lexicon"))
+    private fun lexicon() = DictionaryPacks(File(filesDir, "lexicon"))
 
     private fun lexiconLayout() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
@@ -2614,7 +2614,9 @@ class ReaderActivity : FragmentActivity() {
     private fun showLexicon(selected: String, anchor: Locator? = currentLocator) {
         val layout = lexiconLayout()
         layout.addView(dialogText(selected.take(160), 22f, bold = true))
-        layout.addView(codexText("English dictionary · WordNet 3.0", 13f, muted = true))
+        var language = DictionaryCatalog.choose(prefs.getString("dictionaryLanguage:$id", null), publication?.metadata?.languages.orEmpty())
+        val selector = Button(this)
+        layout.addView(selector)
         val body = lexiconLayout().apply { setPadding(0, dp(8), 0, 0) }
         layout.addView(body)
         val dialog = lexiconDialog("Dictionary", layout)
@@ -2622,9 +2624,11 @@ class ReaderActivity : FragmentActivity() {
         fun lookup(download: Boolean = false) {
             job?.cancel()
             body.removeAllViews()
-            if (!download && !lexicon().installed()) {
-                body.addView(codexText("Download the optional English dictionary (about 11 MB; about 36 MB installed). Future lookups work offline."))
-                lexiconAction(body, "Download English dictionary") { lookup(true) }
+            val code = language
+            selector.text = "Dictionary: " + DictionaryCatalog.languages.getValue(code)
+            if (!download && !lexicon().installed(code)) {
+                body.addView(codexText("Optional dictionary pack. Download once, then look up words offline."))
+                lexiconAction(body, "Download " + DictionaryCatalog.languages.getValue(code)) { lookup(true) }
                 styleBrainContent(layout)
                 return
             }
@@ -2633,10 +2637,10 @@ class ReaderActivity : FragmentActivity() {
                 try {
                     val results = withContext(Dispatchers.IO) {
                         val dictionary = lexicon()
-                        if (download) dictionary.install()
-                        dictionary.lookup(selected)
+                        if (download) dictionary.install(code)
+                        dictionary.lookup(code, selected)
                     }
-                    if (!dialog.isShowing) return@launch
+                    if (!dialog.isShowing || language != code) return@launch
                     body.removeAllViews()
                     if (results.isEmpty()) {
                         body.addView(codexText("No matching entry. Try selecting a single word, or translate the passage instead."))
@@ -2648,12 +2652,13 @@ class ReaderActivity : FragmentActivity() {
                                 body.addView(codexText("${index + 1}. ${definition.gloss}", 15f))
                                 body.addView(codexText(definition.lemma, 12f, muted = true))
                                 lexiconAction(body, "Save this meaning") {
-                                    saveVocabulary(selected, anchor, "en", definition = definition.partOfSpeech + ": " + definition.gloss)
+                                    saveVocabulary(selected, anchor, code, definition = definition.partOfSpeech + ": " + definition.gloss)
                                 }
                             }
                         }
                     }
-                    body.addView(codexText("WordNet 3.0 · © 2006 Princeton University · Offline", 12f, muted = true))
+                    body.addView(codexText(DictionaryCatalog.attribution(code) + " · Offline", 12f, muted = true))
+                    body.addView(codexText(DictionaryCatalog.source(code), 12f, muted = true))
                     lexiconAction(body, "My vocabulary") { dialog.dismiss(); openVocabulary() }
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) {
@@ -2664,6 +2669,16 @@ class ReaderActivity : FragmentActivity() {
                     }
                 } finally { if (dialog.isShowing) styleBrainContent(layout) }
             }
+        }
+        selector.setOnClickListener {
+            val codes = DictionaryCatalog.languages.keys.toList()
+            val labels = listOf("Automatic (book language)") + codes.map { DictionaryCatalog.languages.getValue(it) }
+            AlertDialog.Builder(this).setTitle("Dictionary language").setItems(labels.toTypedArray()) { _, index ->
+                val manual = codes.getOrNull(index - 1)
+                prefs.edit().apply { if (manual == null) remove("dictionaryLanguage:$id") else putString("dictionaryLanguage:$id", manual) }.apply()
+                language = DictionaryCatalog.choose(manual, publication?.metadata?.languages.orEmpty())
+                lookup()
+            }.setNegativeButton("Cancel", null).show()
         }
         dialog.setOnDismissListener { job?.cancel() }
         lookup()
@@ -2769,28 +2784,47 @@ class ReaderActivity : FragmentActivity() {
             layout.removeAllViews()
             lexiconAction(layout, "My vocabulary · all books") { dialog.dismiss(); openVocabulary() }
             val dictionary = lexicon()
-            layout.addView(dialogText("English dictionary", 18f, bold = true))
-            layout.addView(codexText(if (dictionary.installed()) "Installed · WordNet 3.0" else "Not installed · optional 11 MB download"))
-            lexiconAction(layout, if (dictionary.installed()) "Remove dictionary" else "Download dictionary") {
-                val remove = dictionary.installed()
-                layout.removeAllViews()
-                layout.addView(codexText(if (remove) "Removing…" else "Downloading and verifying…"))
-                job = lifecycleScope.launch {
-                    try {
-                        withContext(Dispatchers.IO) { if (remove) dictionary.remove() else dictionary.install() }
-                        if (dialog.isShowing) refresh()
-                    } catch (e: CancellationException) { throw e }
-                    catch (e: Exception) {
-                        if (dialog.isShowing) {
-                            layout.addView(codexText(e.message ?: "Dictionary operation failed"))
-                            lexiconAction(layout, "Back") { refresh() }
-                            styleBrainContent(layout)
+            codexSection(layout, "Offline dictionaries")
+            layout.addView(codexText("Install only the languages you need. Downloads and updates are manual; lookups never send selected words online."))
+            for ((code, name) in DictionaryCatalog.languages) {
+                val installed = dictionary.installed(code)
+                val card = lexiconLayout().apply { background = brainSurface(); setPadding(dp(12), dp(10), dp(12), dp(10)) }
+                card.addView(dialogText(name, 18f, bold = true))
+                card.addView(codexText(if (installed) "Installed · %.1f MB".format(dictionary.size(code) / 1048576.0)
+                    else if (code == "en") "Optional WordNet download" else "Optional native-language Wiktionary pack", 13f, muted = true))
+                fun operation(remove: Boolean, update: Boolean = false) {
+                    layout.removeAllViews()
+                    layout.addView(codexText(if (remove) "Removing $name…" else "Downloading and verifying $name…"))
+                    styleBrainContent(layout)
+                    job = lifecycleScope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                if (remove) dictionary.remove(code) else dictionary.install(code, update)
+                            }
+                            if (dialog.isShowing) refresh()
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: Exception) {
+                            if (dialog.isShowing) {
+                                layout.addView(codexText(e.message ?: "Dictionary operation failed"))
+                                lexiconAction(layout, "Back") { refresh() }
+                                styleBrainContent(layout)
+                            }
                         }
                     }
                 }
-            }
-            if (dictionary.installed()) lexiconAction(layout, "WordNet license") {
-                AlertDialog.Builder(this).setTitle("WordNet license").setMessage(dictionary.license()).setPositiveButton("Close", null).show()
+                if (!installed) lexiconAction(card, "Download") { operation(false) }
+                else {
+                    if (code != "en") lexiconAction(card, "Check / install update") { operation(false, true) }
+                    lexiconAction(card, "Remove") {
+                        AlertDialog.Builder(this).setTitle("Remove $name dictionary?")
+                            .setMessage("Saved vocabulary will remain available.")
+                            .setNegativeButton("Cancel", null).setPositiveButton("Remove") { _, _ -> operation(true) }.show()
+                    }
+                }
+                lexiconAction(card, "Source & license") {
+                    AlertDialog.Builder(this).setTitle("$name dictionary").setMessage(dictionary.license(code)).setPositiveButton("Close", null).show()
+                }
+                layout.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
             }
             codexSection(layout, "Translation language models")
             layout.addView(codexText("Download a language when needed. Models are stored on your device."))
