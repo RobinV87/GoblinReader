@@ -128,12 +128,13 @@ internal object VocabularyRules {
             return "\"" + safe.replace("\"", "\"\"") + "\""
         }
         return buildString {
-            append("Term,Source language,Target language,Definition,Translation,Note,Book,Passage,Chapter\r\n")
+            append("Term,Source language,Target language,Definition,Translation,Note,Book,Passage,Chapter,Dictionary attribution,Dictionary source\r\n")
             rows.filterNot { it.deleted }.forEach { row ->
                 val locator = JSONObject(row.locator)
                 append(listOf(row.term, row.source, row.target, row.definition, row.translation, row.note,
                     row.bookTitle, locator.optJSONObject("text")?.optString("highlight").orEmpty(),
-                    locator.optString("title")).joinToString(",") { cell(it) })
+                    locator.optString("title"), DictionaryCatalog.attribution(row.source).takeIf { row.definition.isNotBlank() }.orEmpty(),
+                    DictionaryCatalog.source(row.source).takeIf { row.definition.isNotBlank() }.orEmpty()).joinToString(",") { cell(it) })
                 append("\r\n")
             }
         }
