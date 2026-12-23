@@ -190,6 +190,7 @@ class MainActivity : ComponentActivity() {
                                             key == "readerProgressMode" && value is Int && value in 0..2 -> editor.putInt(key, value)
                                             key == "readerProgressFields" && value is Int && value in 0..7 -> editor.putInt(key, value)
                                             key == "readerProgressRemaining" && value is Boolean -> editor.putBoolean(key, value)
+                                            key.matches(Regex("dictionarySearchAll:[a-f0-9]{64}")) && value is Boolean -> editor.putBoolean(key, value)
                                             key.matches(Regex("dictionaryLanguage:[a-f0-9]{64}")) && value is String && value in DictionaryCatalog.languages -> editor.putString(key, value)
                                             key.matches(Regex("editionPages:[a-f0-9]{64}")) && value is Int && ReaderPageProgress.validEditionCount(value) -> editor.putInt(key, value)
                                             (key in listOf("theme", "font", "zoom", "spacing", "margin") || key.matches(Regex("[a-f0-9]{64}"))) && value is Int -> editor.putInt(key, value)
@@ -306,6 +307,7 @@ class MainActivity : ComponentActivity() {
                                 Text("Local library · ${library.size} books")
                                 Text("Reading preferences are available inside each book.")
                                 OutlinedButton(onClick = { startActivity(Intent(this@MainActivity, VocabularyActivity::class.java)) }) { Text("My vocabulary") }
+                                OutlinedButton(onClick = { startActivity(Intent(this@MainActivity, CustomDictionaryActivity::class.java)) }) { Text("Custom dictionaries") }
                                 Button(enabled = !busy, onClick = { backupPicker.launch("GoblinReader-backup.zip") }) { Text("Export library backup") }
                                 OutlinedButton(enabled = !busy, onClick = { restorePicker.launch(arrayOf("application/zip", "application/octet-stream")) }) { Text("Restore library backup") }
                                 Text("Installed version: " + packageManager.getPackageInfo(packageName, 0).versionName.orEmpty())
