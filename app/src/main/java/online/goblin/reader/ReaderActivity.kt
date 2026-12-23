@@ -54,6 +54,8 @@ import org.readium.r2.shared.ExperimentalReadiumApi
 import org.readium.r2.shared.publication.Link
 import org.readium.r2.shared.publication.Locator
 import org.readium.r2.shared.publication.epub.landmarks
+import org.readium.r2.shared.publication.epub.pageList
+import org.readium.r2.shared.publication.services.positions
 import org.readium.r2.shared.publication.html.cssSelector
 import org.readium.r2.shared.publication.services.content.Content
 import org.readium.r2.shared.publication.services.content.content
@@ -79,6 +81,15 @@ class ReaderActivity : FragmentActivity() {
     private lateinit var controls: LinearLayout
     private lateinit var header: LinearLayout
     private lateinit var progressLabel: TextView
+    private lateinit var pageDetails: TextView
+    private var digitalTotal = 0
+    private var screenPage: ReaderPageProgress.Count? = null
+    private var screenHref: String? = null
+    private data class PrintMarker(val resource: String, val fragment: String, val label: String)
+    private var printMarkers = emptyList<PrintMarker>()
+    private var printMarkerTotal: Int? = null
+    private var publisherLabel: String? = null
+    private var publisherJob: Job? = null
     private lateinit var pageFrame: FrameLayout
     private lateinit var toolbarRule: View
     private lateinit var returnBar: LinearLayout
@@ -109,6 +120,7 @@ class ReaderActivity : FragmentActivity() {
         focused = value
         controls.visibility = if (value) View.GONE else View.VISIBLE
         header.visibility = if (value) View.GONE else View.VISIBLE
+        updateReaderProgress(currentLocator)
         toolbarRule.visibility = if (value) View.GONE else View.VISIBLE
         readingProgress.visibility = if (!value && progressLabel.visibility == View.VISIBLE) View.VISIBLE else View.GONE
         if (::returnBar.isInitialized) {
@@ -189,6 +201,7 @@ class ReaderActivity : FragmentActivity() {
         root.setBackgroundColor(bg)
         status.setTextColor(fg)
         progressLabel.setTextColor(muted)
+        pageDetails.setTextColor(muted)
         readingProgress.progressTintList = android.content.res.ColorStateList.valueOf(brainAccent())
         readingProgress.progressBackgroundTintList = android.content.res.ColorStateList.valueOf(androidx.core.graphics.ColorUtils.blendARGB(bg, fg, 0.12f))
         toolbarRule.setBackgroundColor(androidx.core.graphics.ColorUtils.blendARGB(bg, fg, 0.13f))
@@ -225,14 +238,25 @@ class ReaderActivity : FragmentActivity() {
     }
 
     private fun updateReaderProgress(locator: Locator?) {
-        val progression = locator?.let {
-            runCatching { it.toJSON().getJSONObject("locations").getDouble("totalProgression") }.getOrNull()
-        }
-        val percent = ReaderChromeLayout.progressPercent(progression)
+        val progression = locator?.locations?.totalProgression
+        val percent = ReaderPageProgress.percent(progression)
         progressLabel.text = percent?.let { "$it%" }.orEmpty()
         progressLabel.visibility = if (percent == null) View.GONE else View.VISIBLE
         readingProgress.progress = percent ?: 0
         readingProgress.visibility = if (!focused && percent != null) View.VISIBLE else View.GONE
+
+        val mode = prefs.getInt("readerProgressMode", ReaderPageProgress.AUTO)
+        val physicalCount = prefs.getInt("editionPages:$id", 0)
+        val bookLine = ReaderPageProgress.bookLine(mode, progression, publisherLabel, printMarkerTotal,
+            physicalCount, locator?.locations?.position, digitalTotal)
+        val sectionPercent = ReaderPageProgress.percent(locator?.locations?.progression)
+        val pages = screenPage?.takeIf { screenHref == locator?.href?.toString() }
+        val sectionLine = if (mode == ReaderPageProgress.MINIMAL) null else listOfNotNull(
+            sectionPercent?.let { "Section $it%" },
+            pages?.let { "screen ${it.label()} · ${it.remaining} left" }
+        ).joinToString(" · ").ifBlank { null }
+        pageDetails.text = listOfNotNull(bookLine, sectionLine).joinToString("\n")
+        pageDetails.visibility = if (!focused && pageDetails.text.isNotBlank()) View.VISIBLE else View.GONE
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -269,6 +293,14 @@ class ReaderActivity : FragmentActivity() {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         root.addView(readingProgress, LinearLayout.LayoutParams(-1, dp(2)))
+        pageDetails = TextView(this).apply {
+            textSize = 11f
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(3), dp(12), dp(4))
+            visibility = View.GONE
+            setOnClickListener { showProgressSettings() }
+            isFocusable = true
+        }
 
         pageFrame = FrameLayout(this)
         container = FrameLayout(this).apply { id = View.generateViewId() }
@@ -335,6 +367,7 @@ class ReaderActivity : FragmentActivity() {
         button(ReaderTool.CODEX) { showBookBrain() }
         button(ReaderTool.NOTES) { showMarks() }
         button(ReaderTool.SETTINGS) { showSettings() }
+        root.addView(pageDetails, LinearLayout.LayoutParams(-1, -2))
         root.addView(controls, LinearLayout.LayoutParams(-1, -2))
         setContentView(root)
         root.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
@@ -365,6 +398,12 @@ class ReaderActivity : FragmentActivity() {
                 val asset = retriever.retrieve(File(filesDir, "books/$id.epub").toUrl()).getOrElse { error("Unable to open EPUB: $it") }
                 val book = opener.open(asset, allowUserInteraction = false).getOrElse { error("Unable to parse EPUB: $it") }
                 publication = book
+                printMarkers = book.pageList.mapNotNull { link ->
+                    val label = link.title?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val href = link.url().toString()
+                    PrintMarker(href.substringBefore('#'), android.net.Uri.decode(href.substringAfter('#', "")), label.take(40))
+                }
+                printMarkerTotal = ReaderPageProgress.contiguousPublisherTotal(printMarkers.map { it.label })
                 check(!book.isRestricted) { "This EPUB is protected and cannot be opened" }
                 val saved = prefs.getString("locator:$id", null)?.let { runCatching { Locator.fromJSON(JSONObject(it)) }.getOrNull() }
                 val legacyChapter = prefs.getInt(id, 0).coerceIn(0, book.readingOrder.lastIndex.coerceAtLeast(0))
@@ -374,6 +413,13 @@ class ReaderActivity : FragmentActivity() {
                 supportFragmentManager.fragmentFactory = EpubNavigatorFactory(book).createFragmentFactory(
                     initial,
                     initialPreferences = preferences(),
+                    paginationListener = object : EpubNavigatorFragment.PaginationListener {
+                        override fun onPageChanged(pageIndex: Int, totalPages: Int, locator: Locator) {
+                            screenHref = locator.href.toString()
+                            screenPage = ReaderPageProgress.screenPage(pageIndex, totalPages)
+                            if (currentLocator?.href == locator.href) updateReaderProgress(currentLocator)
+                        }
+                    },
                     configuration = EpubNavigatorFragment.Configuration(
                         selectionActionModeCallback = selectionActionModeCallback(),
                     ),
@@ -390,6 +436,11 @@ class ReaderActivity : FragmentActivity() {
                     }
                 })
                 refreshHighlights()
+                lifecycleScope.launch {
+                    try { digitalTotal = book.positions().size; updateReaderProgress(currentLocator) }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { /* Percentage remains available. */ }
+                }
                 status.text = book.metadata.title ?: "Reading"
                 brainJob = lifecycleScope.launch {
                     runCatching { ensureBrainIndex() }
@@ -405,8 +456,10 @@ class ReaderActivity : FragmentActivity() {
                 }
                 savedInstanceState?.getBundle("readerMarkDraft")?.let { restoreMarkDraft(it) }
                 nav.currentLocator.collect { locator ->
+                    if (currentLocator != locator) publisherLabel = null
                     currentLocator = locator
                     updateReaderProgress(locator)
+                    resolvePublisherPage(locator)
                     prefs.edit().putString("locator:$id", locator.toJSON().toString()).apply()
                     val progress = runCatching { locator.toJSON().getJSONObject("locations").getDouble("totalProgression") }.getOrNull()
                     sessions?.locator(progress)
@@ -2496,6 +2549,113 @@ class ReaderActivity : FragmentActivity() {
         refresh()
     }
 
+    private fun resolvePublisherPage(locator: Locator) {
+        publisherJob?.cancel()
+        if (prefs.getInt("readerProgressMode", ReaderPageProgress.AUTO) != ReaderPageProgress.AUTO ||
+            printMarkers.isEmpty()) return
+        val nav = navigator ?: return
+        val order = publication?.readingOrder?.map { it.url().toString().substringBefore('#') }.orEmpty()
+        val href = locator.href.toString().substringBefore('#')
+        val resourceIndex = order.indexOf(href)
+        if (resourceIndex < 0) return
+        val previous = printMarkers.lastOrNull { marker ->
+            val index = order.indexOf(marker.resource)
+            index >= 0 && index < resourceIndex
+        }
+        val local = printMarkers.filter { it.resource == href }
+        if (local.isEmpty()) {
+            publisherLabel = previous?.label
+            updateReaderProgress(locator)
+            return
+        }
+        // Query the live, paginated document. Never guess which same-file marker
+        // is current from a chapter href alone. IDs are encoded as JSON data.
+        publisherJob = lifecycleScope.launch {
+            try {
+                val ids = org.json.JSONArray(local.map { it.fragment }).toString()
+                val script = """
+                    (function() {
+                        const ids = $ids;
+                        const rtl = getComputedStyle(document.documentElement).direction === 'rtl';
+                        const vertical = getComputedStyle(document.documentElement).writingMode !== 'horizontal-tb';
+                        if (vertical) return -2;
+                        let previous = -1, visible = -1, found = 0;
+                        for (let i=0; i<ids.length; i++) {
+                            const el = ids[i] ? (document.getElementById(ids[i]) || document.getElementsByName(ids[i])[0]) : document.body;
+                            if (!el || !el.getClientRects().length) continue;
+                            found++;
+                            const r = el.getBoundingClientRect();
+                            const before = rtl ? r.left >= window.innerWidth : r.right <= 0;
+                            const onScreen = r.right >= 0 && r.left < window.innerWidth &&
+                                r.bottom >= 0 && r.top < window.innerHeight;
+                            if (before) previous = i;
+                            if (onScreen && visible < 0) visible = i;
+                        }
+                        // Prefer the first publisher marker on the displayed screen;
+                        // otherwise keep the last marker before it.
+                        return found ? (visible >= 0 ? visible : previous) : -2;
+                    })()
+                """.trimIndent()
+                val index = nav.evaluateJavascript(script)?.trim()?.toIntOrNull()
+                if (currentLocator != locator || prefs.getInt("readerProgressMode", 0) != ReaderPageProgress.AUTO) return@launch
+                publisherLabel = when {
+                    index == null || index == -2 -> null
+                    index == -1 -> previous?.label
+                    else -> local.getOrNull(index)?.label
+                }
+                updateReaderProgress(locator)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* Keep clearly labeled estimate or digital fallback. */ }
+        }
+    }
+
+    private fun showProgressSettings() {
+        val layout = lexiconLayout()
+        val mode = prefs.getInt("readerProgressMode", ReaderPageProgress.AUTO)
+        val modes = listOf("Print pages when available", "Digital locations & screen pages", "Percentage only")
+        val group = android.widget.RadioGroup(this).apply { orientation = LinearLayout.VERTICAL }
+        modes.forEachIndexed { index, name ->
+            group.addView(android.widget.RadioButton(this).apply {
+                this.id = View.generateViewId()
+                text = name
+                tag = index
+                isChecked = index == mode
+            })
+        }
+        layout.addView(group)
+        layout.addView(codexText("Print page count for this edition (optional)", 14f))
+        val count = EditText(this).apply {
+            hint = "e.g. 400"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setText(prefs.getInt("editionPages:$id", 0).takeIf { it > 0 }?.toString().orEmpty())
+        }
+        layout.addView(count)
+        layout.addView(codexText("Publisher markers take priority. Otherwise print pages are estimates. Digital locations are stable EPUB positions, not physical pages. Screen pages refer to the current loaded section and change with layout.", 13f, muted = true))
+        val dialog = AlertDialog.Builder(this).setCustomTitle(brainDialogTitle("Reading progress"))
+            .setView(ScrollView(this).apply { addView(layout) })
+            .setPositiveButton("Save", null).setNegativeButton("Cancel", null).create()
+        showBrainDialog(dialog, layout)
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).apply {
+            setTextColor(brainAccent())
+            setOnClickListener {
+                val raw = count.text.toString().trim()
+                val pages = raw.toIntOrNull()
+                if (raw.isNotEmpty() && (pages == null || !ReaderPageProgress.validEditionCount(pages))) {
+                    count.error = "Enter 1–${ReaderPageProgress.MAX_EDITION_PAGES}, or leave blank"
+                    return@setOnClickListener
+                }
+                val selected = group.findViewById<View>(group.checkedRadioButtonId)?.tag as? Int ?: mode
+                prefs.edit().putInt("readerProgressMode", selected).apply {
+                    if (pages == null) remove("editionPages:$id") else putInt("editionPages:$id", pages)
+                }.apply()
+                publisherLabel = null
+                updateReaderProgress(currentLocator)
+                currentLocator?.let { resolvePublisherPage(it) }
+                dialog.dismiss()
+            }
+        }
+    }
+
     private fun showSettings() {
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), 0, dp(16), dp(12)) }
         var settingsDialog: AlertDialog? = null
@@ -2534,6 +2694,10 @@ class ReaderActivity : FragmentActivity() {
                 })
             })
         }
+        layout.addView(Button(this).apply {
+            text = "Reading progress · percentage and pages"
+            setOnClickListener { settingsDialog?.dismiss(); showProgressSettings() }
+        })
         choice("Theme", "theme", ReaderThemes.labels)
         slider("Screen brightness %", "paperBrightness", 50, 1, 100)
         layout.addView(Button(this).apply { text = "Use system brightness"; setOnClickListener { prefs.edit().remove("paperBrightness").apply(); applyChrome() } })
@@ -2576,6 +2740,7 @@ class ReaderActivity : FragmentActivity() {
     override fun onPause() { sessions?.pause(); super.onPause() }
 
     override fun onDestroy() {
+        publisherJob?.cancel()
         highlightJob?.cancel()
         brainJob?.cancel()
         brainDeferred?.cancel()
