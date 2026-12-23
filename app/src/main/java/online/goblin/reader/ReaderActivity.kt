@@ -2377,7 +2377,9 @@ class ReaderActivity : FragmentActivity() {
             isHorizontalScrollBarEnabled = false
             addView(createActions, FrameLayout.LayoutParams(-2, -2))
         }
-        toolbar.addView(createScroll, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(4) })
+        toolbar.addView(createScroll, LinearLayout.LayoutParams(0, -2, 2f).apply { marginStart = dp(4) })
+        createActions.gravity = Gravity.END
+        createScroll.isFillViewport = true
         search.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
@@ -2395,7 +2397,7 @@ class ReaderActivity : FragmentActivity() {
             setBackgroundDrawable(GradientDrawable().apply { setColor(bg); cornerRadius = dp(20).toFloat() })
             val width = (root.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels) - dp(20)
             val height = (root.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels) - dp(24)
-            setLayout(width.coerceAtMost(dp(680)).coerceAtLeast(dp(240)), height.coerceAtMost(dp(780)).coerceAtLeast(dp(300)))
+            setLayout(width.coerceAtMost(dp(680)).coerceAtLeast(dp(240)), height.coerceAtMost(dp(780)).coerceAtLeast(dp(180)))
             setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
                 android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
         }
