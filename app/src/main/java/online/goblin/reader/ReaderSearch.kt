@@ -40,6 +40,9 @@ internal data class IndexedTextElement(
     val role: String = "body",
     val resourceTitle: String = "",
     val rels: Set<String> = emptySet(),
+    val sectionTitle: String = "",
+    val sceneIndex: Int = 0,
+    val headingKind: String = "OTHER",
 )
 
 /** Text after [elementOrdinal], or after [charLimit] inside it, is future text. */
@@ -601,8 +604,12 @@ internal object ReaderSearch {
         aliases: List<String>,
     ): List<PremiseEvidence> {
         if (query.isBlank() || sources.isEmpty()) return emptyList()
+        // Title/author repetition is catalogue data, not premise evidence.
+        val genuineSources = sources.filter {
+            it.type != PremiseSourceType.METADATA_TITLE_AUTHOR
+        }
         val evidence = mutableListOf<PremiseEvidence>()
-        sources.forEachIndexed { index, source ->
+        genuineSources.forEachIndexed { index, source ->
             val pseudo = IndexedTextElement(
                 ordinal = source.elementOrdinal ?: (-1000 - index),
                 resourceIndex = source.resourceIndex,
@@ -752,9 +759,15 @@ internal object ReaderSearch {
         val tokens = query.split(Regex("\\s+"))
             .map { it.trim('\'', '’', '"', '“', '”', ',', '.', ';', ':', '(', ')', '[', ']') }
             .filter { token ->
+                val normalized = normalize(token).text.filter { it.isLetterOrDigit() }
                 token.length > 2 &&
                     token.firstOrNull()?.isUpperCase() == true &&
-                    normalize(token).text.filter { it.isLetterOrDigit() } !in STOP_WORDS
+                    normalized !in STOP_WORDS &&
+                    normalized !in setOf(
+                        "park", "city", "town", "island", "kingdom", "empire", "world",
+                        "house", "school", "company", "incident", "project", "group",
+                        "order", "council", "court", "palace", "castle",
+                    )
             }
             .distinctBy { compact(it) }
         if (tokens.size < 2) return emptyList()
