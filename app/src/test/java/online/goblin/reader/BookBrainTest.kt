@@ -136,6 +136,23 @@ class BookBrainTest {
     }
 
     @Test
+    fun safePrefixCacheReusesOnlyTheSameReadableBoundaryAndSource() {
+        val data = brain()
+        val early = ReadingCutoff(2, elements[2].text.length)
+        val safe = BookBrain.readablePrefix(data, early)
+        org.junit.Assert.assertSame(safe, BookBrain.readablePrefix(data, early.copy(charLimit = 10_000)))
+        val later = BookBrain.readablePrefix(data, ReadingCutoff(4, 10_000))
+        org.junit.Assert.assertNotSame(safe, later)
+        val back = BookBrain.readablePrefix(data, early)
+        assertEquals(safe, back)
+        assertTrue(back.entities.none { it.name.contains("Nedry") })
+        val changed = BookBrain.build("book", "hash", listOf(element(0, "Maia Drazhar met Alan Grant.")), emptyList(), emptyList())
+        val changedSafe = BookBrain.readablePrefix(changed, early)
+        org.junit.Assert.assertNotSame(back, changedSafe)
+        assertTrue(changedSafe.elements.none { it.text.contains("InGen") })
+    }
+
+    @Test
     fun documentHeadingDoesNotBecomeChapter() {
         val data = brain()
         val warning = data.elements.first { it.text.startsWith("WARNING") }
