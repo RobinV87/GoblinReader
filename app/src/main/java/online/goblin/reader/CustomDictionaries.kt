@@ -1,7 +1,6 @@
 package online.goblin.reader
 
 import android.database.sqlite.SQLiteDatabase
-import android.content.ContentValues
 import java.io.File
 import java.io.InputStream
 import java.util.UUID
@@ -36,7 +35,7 @@ internal class CustomDictionaries(private val root: File) {
         }.sortedWith(compareByDescending<CustomDictionary> { it.priority }.thenBy { it.name }.thenBy { it.id })
     }
 
-    fun import(name: String, language: String, attribution: String, format: String, input: InputStream): CustomDictionary = synchronized(lock) {
+    fun importPack(name: String, language: String, attribution: String, format: String, input: InputStream): CustomDictionary = synchronized(lock) {
         require(name.trim().length in 1..100 && attribution.length <= 500)
         require(language in DictionaryCatalog.languages)
         require(list().size < MAX_PACKS) { "Custom dictionary limit reached" }
@@ -50,12 +49,16 @@ internal class CustomDictionaries(private val root: File) {
             val temporary = File(stage, "new.sqlite")
             var count = 0
             SQLiteDatabase.openOrCreateDatabase(temporary, null as SQLiteDatabase.CursorFactory?).use { database ->
+                database.maximumSize = CustomDictionaryFormat.MAX_EXPANDED
                 database.execSQL("CREATE TABLE entries (key TEXT NOT NULL, lemma TEXT NOT NULL, pos TEXT NOT NULL, gloss TEXT NOT NULL)")
                 database.execSQL("CREATE TABLE metadata (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
                 database.beginTransaction()
                 try {
                     database.compileStatement("INSERT INTO entries VALUES (?,?,?,?)").use { insert ->
+                        var textBytes = 0L
                         val emit: (CustomWord) -> Unit = { word ->
+                            textBytes += (word.word.toByteArray(Charsets.UTF_8).size + word.definition.toByteArray(Charsets.UTF_8).size + word.pos.toByteArray(Charsets.UTF_8).size).toLong()
+                            require(textBytes <= CustomDictionaryFormat.MAX_TEXT_FILE * 8) { "Expanded definitions exceed storage limit" }
                             insert.bindString(1, DictionaryCatalog.key(word.word))
                             insert.bindString(2, word.word)
                             insert.bindString(3, word.pos)
