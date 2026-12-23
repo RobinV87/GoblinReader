@@ -19,10 +19,20 @@ class BridgeOpenActivity : Activity() {
                 .setPositiveButton("OK") { _, _ -> finish() }.setOnCancelListener { finish() }.show()
             return
         }
+        val suppliedPages = runCatching { intent.getIntExtra("com.goblinengine.bridge.EDITION_PAGES", 0) }.getOrDefault(0)
+            .takeIf { ReaderPageProgress.validEditionCount(it) }
+        val preferences = getSharedPreferences("reader", MODE_PRIVATE)
+        val acceptPages = suppliedPages != null && !preferences.contains("editionPages:$id")
         AlertDialog.Builder(this)
             .setTitle("Open linked book?")
-            .setMessage("Another app requested to open a book in your local library.")
-            .setPositiveButton("Open") { _, _ ->
+            .setMessage("Another app requested to open a book in your local library." +
+                if (acceptPages) "\n\nUse the supplied edition page count ($suppliedPages) for estimated print progress? You can change or remove it in reading settings." else "")
+            .setPositiveButton(if (acceptPages) "Open & use pages" else "Open") { _, _ ->
+                if (acceptPages && suppliedPages != null) preferences.edit().putInt("editionPages:$id", suppliedPages).apply()
+                startActivity(Intent(this, ReaderActivity::class.java).putExtra("book_id", id))
+                finish()
+            }
+            .setNeutralButton(if (acceptPages) "Open only" else null) { _, _ ->
                 startActivity(Intent(this, ReaderActivity::class.java).putExtra("book_id", id))
                 finish()
             }
