@@ -702,9 +702,9 @@ internal object BookBrain {
         return counts.entries.sortedWith(
             compareByDescending<Map.Entry<String, Int>> { entry ->
                 val tokens = normalize(entry.key).split(' ').filter { it !in TITLES }
-                var score = entry.value * 2 + tokens.size * 3
+                var score = entry.value * 2 + tokens.size * tokens.size * 5
                 if (Regex("""[a-z][A-Z]""").containsMatchIn(entry.key)) score += 4
-                if (normalize(entry.key).split(' ').firstOrNull() in TITLES) score -= 2
+                if (normalize(entry.key).split(' ').firstOrNull() in TITLES) score += 2
                 score
             }.thenByDescending { it.key.length },
         ).first().key
