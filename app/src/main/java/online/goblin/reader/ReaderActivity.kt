@@ -81,6 +81,7 @@ class ReaderActivity : FragmentActivity() {
     private lateinit var toolbarRule: View
     private lateinit var returnBar: LinearLayout
     private lateinit var readingProgress: android.widget.ProgressBar
+    private var markDraft: Bundle? = null
     private var currentLocator: Locator? = null
     private var returnLocator: Locator? = null
     private var indexedElements: List<IndexedTextElement>? = null
@@ -391,6 +392,7 @@ class ReaderActivity : FragmentActivity() {
                             }
                         }
                 }
+                savedInstanceState?.getBundle("readerMarkDraft")?.let { restoreMarkDraft(it) }
                 nav.currentLocator.collect { locator ->
                     currentLocator = locator
                     updateReaderProgress(locator)
@@ -1908,7 +1910,25 @@ class ReaderActivity : FragmentActivity() {
         AlertDialog.Builder(this).setTitle("Contents").setItems(links.map { (depth, link) -> "  ".repeat(depth) + (link.title ?: link.href.toString()) }.toTypedArray()) { _, index -> navigator?.go(links[index].second) }.setNegativeButton("Close", null).show()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        markDraft?.let { outState.putBundle("readerMarkDraft", it) }
+        super.onSaveInstanceState(outState)
+    }
+
     private fun marks() = ReaderMarks(prefs, id)
+
+    private fun restoreMarkDraft(draft: Bundle) {
+        try {
+            val kind = draft.getString("kind") ?: return
+            val locator = Locator.fromJSON(JSONObject(draft.getString("locator") ?: return)) ?: return
+            val existingId = draft.getString("id")
+            val existing = existingId?.let { id -> marks().list().firstOrNull { it.id == id && !it.deleted } }
+            showMarkEditor(kind, locator, draft.getString("excerpt").orEmpty(), existing,
+                draft.getBoolean("returnToList"), draft.getString("title"), draft.getString("note"))
+        } catch (e: Exception) {
+            Toast.makeText(this, e.message ?: "Unable to reopen note draft", Toast.LENGTH_LONG).show()
+        }
+    }
 
     private fun markLocation(mark: ReaderMark): String {
         val locator = JSONObject(mark.locator)
@@ -1955,13 +1975,14 @@ class ReaderActivity : FragmentActivity() {
         layout.addView(results)
         val dialog = lexiconDialog("Bookmarks & notes", layout)
         var kind = initialKind
+        var visibleCount = 30
         fun refresh() {
             results.removeAllViews()
             try {
                 val rows = MarkRules.search(marks().list(), search.text.toString(), kind)
                 results.addView(codexText("${rows.size} saved entries · This book", 13f, muted = true))
                 if (rows.isEmpty()) results.addView(codexText("Nothing here yet. Save your page or add a note."))
-                for (mark in rows) {
+                for (mark in rows.take(visibleCount)) {
                     val card = lexiconLayout().apply {
                         background = brainSurface()
                         setPadding(dp(12), dp(10), dp(12), dp(10))
@@ -1981,6 +2002,10 @@ class ReaderActivity : FragmentActivity() {
                     card.addView(actions)
                     results.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
                 }
+                if (rows.size > visibleCount) lexiconAction(results, "Show more (${rows.size - visibleCount} remaining)") {
+                    visibleCount += 30
+                    refresh()
+                }
             } catch (e: Exception) {
                 results.addView(codexText(e.message ?: "Unable to load saved entries"))
             }
@@ -1991,6 +2016,7 @@ class ReaderActivity : FragmentActivity() {
                 text = label; isSelected = kind == type
                 setOnClickListener {
                     kind = type
+                    visibleCount = 30
                     for (i in 0 until filters.childCount) filters.getChildAt(i).isSelected = filters.getChildAt(i) === this
                     refresh()
                 }
@@ -2008,7 +2034,7 @@ class ReaderActivity : FragmentActivity() {
         }
         search.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { refresh() }
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { visibleCount = 30; refresh() }
             override fun afterTextChanged(s: android.text.Editable?) = Unit
         })
         refresh()
@@ -2020,6 +2046,8 @@ class ReaderActivity : FragmentActivity() {
         selected: String = "",
         existing: ReaderMark? = null,
         returnToList: Boolean = false,
+        draftTitle: String? = null,
+        draftNote: String? = null,
     ) {
         val locator = existing?.let { JSONObject(it.locator) } ?: anchor?.toJSON()
         if (locator == null) {
@@ -2036,7 +2064,7 @@ class ReaderActivity : FragmentActivity() {
             hint = "Title (optional)"
             isSingleLine = true
             filters = arrayOf(android.text.InputFilter.LengthFilter(MarkRules.MAX_TITLE))
-            setText(existing?.title.orEmpty())
+            setText(draftTitle ?: existing?.title.orEmpty())
         }
         val note = EditText(this).apply {
             hint = if (kind == MarkRules.BOOKMARK) "Optional note" else "Write your thoughts…"
@@ -2046,19 +2074,34 @@ class ReaderActivity : FragmentActivity() {
             minLines = 5
             maxLines = 12
             filters = arrayOf(android.text.InputFilter.LengthFilter(MarkRules.MAX_NOTE))
-            setText(existing?.note.orEmpty())
+            setText(draftNote ?: existing?.note.orEmpty())
         }
         layout.addView(title)
         layout.addView(note)
         val count = codexText("${note.length()} / ${MarkRules.MAX_NOTE} characters", 12f, muted = true)
         layout.addView(count)
-        note.addTextChangedListener(object : android.text.TextWatcher {
+        fun rememberDraft() {
+            markDraft = Bundle().apply {
+                putString("kind", kind)
+                putString("locator", locator.toString())
+                putString("id", existing?.id)
+                putString("title", title.text.toString())
+                putString("note", note.text.toString())
+                putString("excerpt", excerpt)
+                putBoolean("returnToList", returnToList)
+            }
+        }
+        val watcher = object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, changed: Int) {
-                count.text = "${s?.length ?: 0} / ${MarkRules.MAX_NOTE} characters"
+                count.text = "${note.length()} / ${MarkRules.MAX_NOTE} characters"
+                rememberDraft()
             }
             override fun afterTextChanged(s: android.text.Editable?) = Unit
-        })
+        }
+        title.addTextChangedListener(watcher)
+        note.addTextChangedListener(watcher)
+        rememberDraft()
         val dialog = AlertDialog.Builder(this)
             .setCustomTitle(brainDialogTitle(if (existing != null) "Edit entry" else if (kind == MarkRules.NOTE) "New note" else "New bookmark"))
             .setView(ScrollView(this).apply { addView(layout) })
@@ -2066,6 +2109,7 @@ class ReaderActivity : FragmentActivity() {
         var completed = false
         fun closeEditor() {
             completed = true
+            markDraft = null
             dialog.dismiss()
             if (returnToList) showMarks()
         }
