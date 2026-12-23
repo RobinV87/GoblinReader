@@ -40,4 +40,22 @@ class ReaderPageProgressTest {
         assertEquals("EPUB loc. 12 / 100 · 88 left", ReaderPageProgress.bookLine(1, 0.4, "2", 3, 400, 12, 100))
         assertNull(ReaderPageProgress.bookLine(2, 0.4, "2", 3, 400, 12, 100))
     }
+
+    @Test fun compactDefaultsShowChapterAndBookWithoutPercentage() {
+        assertEquals(3, ReaderPageProgress.fields(null, ReaderPageProgress.AUTO))
+        assertEquals(4, ReaderPageProgress.fields(null, ReaderPageProgress.MINIMAL))
+        assertEquals(0, ReaderPageProgress.fields(0, ReaderPageProgress.AUTO))
+        assertEquals(7, ReaderPageProgress.fields(7, ReaderPageProgress.AUTO))
+        assertEquals("Chapter: 9 pages left", ReaderPageProgress.compactCount("Chapter", ReaderPageProgress.Count(5, 14), true))
+        assertEquals("Chapter: 1 page left", ReaderPageProgress.compactCount("Chapter", ReaderPageProgress.Count(13, 14), true))
+        assertEquals("Chapter: 5 / 14", ReaderPageProgress.compactCount("Chapter", ReaderPageProgress.Count(5, 14), false))
+    }
+
+    @Test fun compactBookLabelsKeepPhysicalEstimatesAndLocationsDistinct() {
+        assertEquals("Book: 436 pages left", ReaderPageProgress.compactBook(0, 0.01, "4", 440, 0, 12, 100, true))
+        assertEquals("Book: ~239 pages left", ReaderPageProgress.compactBook(0, 0.4, null, null, 400, 12, 100, true))
+        assertEquals("Book: 88 locations left", ReaderPageProgress.compactBook(1, 0.4, "2", 3, 400, 12, 100, true))
+        assertEquals("Book: 2 / 3", ReaderPageProgress.compactBook(0, 0.4, "2", 3, 400, 12, 100, false))
+    }
+
 }
