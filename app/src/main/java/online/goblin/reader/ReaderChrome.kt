@@ -17,7 +17,7 @@ internal object ReaderChromeLayout {
     fun toolbarInset(widthDp: Int): Int = ((widthDp - 680) / 2).coerceAtLeast(0)
     fun toolbarTextSize(widthDp: Int): Float = if (widthDp < 360) 10f else 11f
     fun showToolLabels(widthDp: Int, fontScale: Float): Boolean =
-        widthDp >= 280 && fontScale <= if (widthDp < 360) 1.25f else if (widthDp < 480) 1.5f else 2f
+        widthDp >= 280 && fontScale <= (if (widthDp < 360) 1.25f else if (widthDp < 480) 1.5f else 2f)
     fun progressPercent(progression: Double?): Int? =
         progression?.takeIf { it.isFinite() && it in 0.0..1.0 }?.let { (it * 100).roundToInt() }
 }
@@ -33,11 +33,11 @@ internal enum class ReaderTool(val label: String, val accessibilityLabel: String
 /** Small density-independent outline icons, drawn locally without an asset dependency. */
 internal class ReaderToolIcon(
     private val tool: ReaderTool,
-    color: Int,
+    initialColor: Int,
     private val sizePx: Int,
 ) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        this.color = color
+        color = initialColor
         style = Paint.Style.STROKE
         strokeWidth = 1.65f
         strokeCap = Paint.Cap.ROUND
