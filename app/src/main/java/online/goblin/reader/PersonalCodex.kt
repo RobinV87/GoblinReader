@@ -1,0 +1,243 @@
+package online.goblin.reader
+
+import android.content.SharedPreferences
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+import java.util.UUID
+
+/** User observations are never inserted into the generated BookBrain fact graph. */
+internal data class CodexBoundary(
+    val ordinal: Int,
+    val offset: Int,
+    val href: String,
+    val textHash: String,
+    val chapter: String,
+)
+
+internal data class CodexNote(
+    val id: String,
+    val entityId: String,
+    val entityName: String,
+    val kind: String,
+    val text: String,
+    val boundary: CodexBoundary?,
+    val wholeBookOnly: Boolean,
+    val sourceLocator: String = "",
+    val excerpt: String = "",
+    val created: Long,
+    val modified: Long,
+    val deleted: Boolean = false,
+)
+
+internal object PersonalCodexRules {
+    const val NOTE = "note"
+    const val OBSERVATION = "observation"
+    const val THEORY = "theory"
+    const val MAX_TEXT = 12000
+    const val MAX_ROWS = 1500
+    const val MAX_BYTES = 2 * 1024 * 1024
+    val kinds = linkedMapOf(NOTE to "Note", OBSERVATION to "Observation", THEORY to "Theory")
+
+    fun isKey(key: String) = key.matches(Regex("codexNotes:[a-f0-9]{64}"))
+    private fun hash(text: String): String = MessageDigest.getInstance("SHA-256")
+        .digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
+
+    fun boundary(elements: List<IndexedTextElement>, cutoff: ReadingCutoff?): CodexBoundary? {
+        val c = cutoff ?: return null
+        val element = elements.firstOrNull { it.ordinal == c.elementOrdinal } ?: return null
+        if (c.charLimit !in 0..element.text.length) return null
+        return CodexBoundary(element.ordinal, c.charLimit, ReaderSearch.hrefKey(element.href),
+            hash(element.text), element.chapter.take(500))
+    }
+
+    /** Do not trust an ordinal alone after reindexing. A moved or ambiguous block fails closed. */
+    fun resolve(boundary: CodexBoundary?, elements: List<IndexedTextElement>): Pair<Int, Int>? {
+        val b = boundary ?: return null
+        val matches = elements.filter { ReaderSearch.hrefKey(it.href) == b.href && b.offset <= it.text.length &&
+            hash(it.text) == b.textHash }
+        val element = matches.singleOrNull() ?: return null
+        return element.ordinal to b.offset
+    }
+
+    fun visible(row: CodexNote, elements: List<IndexedTextElement>, cutoff: ReadingCutoff?, wholeBook: Boolean): Boolean {
+        if (row.deleted) return false
+        if (wholeBook) return true
+        if (row.wholeBookOnly || cutoff == null) return false
+        val (ordinal, offset) = resolve(row.boundary, elements) ?: return false
+        return ordinal < cutoff.elementOrdinal || (ordinal == cutoff.elementOrdinal && offset <= cutoff.charLimit)
+    }
+
+    /** Exact selected passage within one indexed block; ambiguous passages are never offered by the shield. */
+    fun passageBoundary(locator: String, elements: List<IndexedTextElement>): CodexBoundary? {
+        val json = JSONObject(locator)
+        val href = ReaderSearch.hrefKey(json.optString("href"))
+        val t = json.optJSONObject("text") ?: return null
+        val quote = t.optString("highlight")
+        if (quote.isBlank() || quote.length > MarkRules.MAX_EXCERPT) return null
+        val before = t.optString("before")
+        val after = t.optString("after")
+        val matches = mutableListOf<Pair<IndexedTextElement, Int>>()
+        for (element in elements.filter { ReaderSearch.hrefKey(it.href) == href }) {
+            var start = element.text.indexOf(quote)
+            while (start >= 0) {
+                val end = start + quote.length
+                val left = minOf(before.length, start, 32)
+                val right = minOf(after.length, element.text.length - end, 32)
+                if ((left == 0 || element.text.substring(start - left, start) == before.takeLast(left)) &&
+                    (right == 0 || element.text.substring(end, end + right) == after.take(right))) {
+                    matches += element to end
+                    if (matches.size > 1) return null
+                }
+                start = element.text.indexOf(quote, start + 1)
+            }
+        }
+        val (element, end) = matches.singleOrNull() ?: return null
+        return boundary(elements, ReadingCutoff(element.ordinal, end, element.chapter))
+    }
+
+    fun passageVisible(locator: String, elements: List<IndexedTextElement>, cutoff: ReadingCutoff?): Boolean {
+        val c = cutoff ?: return false
+        val b = passageBoundary(locator, elements) ?: return false
+        val resolved = resolve(b, elements) ?: return false
+        return resolved.first < c.elementOrdinal || (resolved.first == c.elementOrdinal && resolved.second <= c.charLimit)
+    }
+
+    /** Match exact IDs, following explicit merges only. Never fuzzy-match arbitrary names. */
+    fun mergedId(id: String, overrides: List<BrainOverride>): String {
+        var current = id
+        val seen = hashSetOf(current)
+        // Follow the latest recorded destination for each source, including chained merges.
+        val destinations = overrides.filter { it.action == "merge" && it.targetId.isNotBlank() }
+            .associate { it.entityId to it.targetId }
+        while (true) {
+            val next = destinations[current] ?: return current
+            if (!seen.add(next)) return id
+            current = next
+        }
+    }
+
+    fun belongs(row: CodexNote, entityId: String, overrides: List<BrainOverride>): Boolean =
+        row.entityId == entityId || mergedId(row.entityId, overrides) == entityId
+
+    fun merge(local: List<CodexNote>, incoming: List<CodexNote>): List<CodexNote> {
+        val rows = local.associateBy { it.id }.toMutableMap()
+        for (row in incoming) {
+            val old = rows[row.id]
+            if (old == null) { rows[row.id] = row; continue }
+            if (old == row) continue
+            val winner = if (old.modified > row.modified || (old.modified == row.modified && (old.deleted || !row.deleted))) old else row
+            val loser = if (winner == old) row else old
+            rows[row.id] = winner
+            // Retain a same-timestamp concurrent edit, but don't duplicate older backup revisions.
+            if (winner.modified == loser.modified && !winner.deleted && !loser.deleted) {
+                val copyId = UUID.nameUUIDFromBytes(encode(listOf(loser)).toByteArray(Charsets.UTF_8)).toString()
+                rows.putIfAbsent(copyId, loser.copy(id = copyId))
+            }
+        }
+        return rows.values.toList()
+    }
+
+    private fun validate(row: CodexNote) {
+        require(UUID.fromString(row.id).toString() == row.id)
+        require(row.entityId.isNotBlank() && row.entityId.length <= 500 && row.entityName.length in 1..500)
+        require(row.kind in kinds && row.text.length <= MAX_TEXT && row.excerpt.length <= MarkRules.MAX_EXCERPT)
+        require(row.deleted || row.text.isNotBlank() || row.excerpt.isNotBlank())
+        require(row.created >= 0 && row.modified >= row.created && row.modified < Long.MAX_VALUE)
+        require(row.wholeBookOnly || row.boundary != null) { "Missing spoiler boundary" }
+        row.boundary?.let {
+            require(it.ordinal >= 0 && it.offset >= 0 && it.href.length in 1..4096 && it.chapter.length <= 500)
+            require(it.textHash.matches(Regex("[a-f0-9]{64}")))
+        }
+        require(row.sourceLocator.length <= 64000)
+        if (row.sourceLocator.isNotBlank()) {
+            val locator = JSONObject(row.sourceLocator)
+            require(locator.getString("href").isNotBlank() && locator.getString("type").isNotBlank())
+            require(row.excerpt.isNotBlank())
+        } else require(row.excerpt.isBlank())
+    }
+
+    fun encode(rows: List<CodexNote>): String {
+        require(rows.size <= MAX_ROWS && rows.distinctBy { it.id }.size == rows.size) { "Codex note limit reached" }
+        val array = JSONArray()
+        rows.forEach { row ->
+            validate(row)
+            val b = row.boundary
+            array.put(JSONObject().put("id", row.id).put("entityId", row.entityId).put("entityName", row.entityName)
+                .put("kind", row.kind).put("text", row.text).put("wholeBookOnly", row.wholeBookOnly)
+                .put("boundary", if (b == null) JSONObject.NULL else JSONObject().put("ordinal", b.ordinal)
+                    .put("offset", b.offset).put("href", b.href).put("hash", b.textHash).put("chapter", b.chapter))
+                .put("sourceLocator", row.sourceLocator).put("excerpt", row.excerpt)
+                .put("created", row.created).put("modified", row.modified).put("deleted", row.deleted))
+        }
+        return array.toString().also { require(it.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "Codex note storage limit reached" } }
+    }
+
+    fun decode(raw: String): List<CodexNote> {
+        require(raw.toByteArray(Charsets.UTF_8).size <= MAX_BYTES)
+        val json = JSONArray(raw)
+        require(json.length() <= MAX_ROWS)
+        val rows = (0 until json.length()).map { i ->
+            val j = json.getJSONObject(i)
+            val b = j.optJSONObject("boundary")?.let {
+                CodexBoundary(it.getInt("ordinal"), it.getInt("offset"), it.getString("href"), it.getString("hash"), it.getString("chapter"))
+            }
+            CodexNote(j.getString("id"), j.getString("entityId"), j.getString("entityName"),
+                j.getString("kind"), j.getString("text"), b, j.getBoolean("wholeBookOnly"),
+                j.optString("sourceLocator"), j.optString("excerpt"), j.getLong("created"), j.getLong("modified"),
+                j.optBoolean("deleted")).also { validate(it) }
+        }
+        require(rows.distinctBy { it.id }.size == rows.size)
+        return rows
+    }
+
+    fun mergeBackup(local: String, incoming: String): String = encode(merge(decode(local), decode(incoming)))
+}
+
+internal class PersonalCodexStore(private val prefs: SharedPreferences, bookId: String) {
+    companion object { private val lock = Any() }
+    private val key = "codexNotes:$bookId".also { require(PersonalCodexRules.isKey(it)) }
+
+    fun list(): List<CodexNote> = synchronized(lock) {
+        PersonalCodexRules.decode(prefs.getString(key, "[]") ?: "[]")
+    }
+
+    private fun save(rows: List<CodexNote>) {
+        check(prefs.edit().putString(key, PersonalCodexRules.encode(rows)).commit()) { "Unable to save Codex notes" }
+    }
+
+    fun put(note: CodexNote) = synchronized(lock) {
+        val rows = list()
+        val previous = rows.firstOrNull { it.id == note.id }
+        require(previous?.deleted != true) { "Note has been deleted" }
+        val next = if (previous == null) note else note.copy(created = previous.created,
+            modified = maxOf(note.modified, previous.modified + 1))
+        save(rows.filterNot { it.id == note.id } + next)
+    }
+
+    fun remove(noteId: String) = synchronized(lock) {
+        val rows = list()
+        require(rows.any { it.id == noteId && !it.deleted })
+        save(rows.map { if (it.id == noteId) it.copy(deleted = true, text = "", excerpt = "", sourceLocator = "",
+            modified = maxOf(System.currentTimeMillis(), it.modified + 1)) else it })
+    }
+
+    /** Preserve original entity label and spoiler boundary when the user explicitly merges entities. */
+    fun move(from: String, to: String, overrides: List<BrainOverride>) = synchronized(lock) {
+        require(from != to && to.isNotBlank())
+        val rows = list()
+        val now = System.currentTimeMillis()
+        val updated = rows.map {
+            if (!it.deleted && PersonalCodexRules.belongs(it, from, overrides))
+                it.copy(entityId = to, modified = maxOf(now, it.modified + 1)) else it
+        }
+        if (updated != rows) save(updated)
+    }
+
+    fun reassign(noteId: String, to: String) = synchronized(lock) {
+        val rows = list()
+        require(rows.any { it.id == noteId && !it.deleted })
+        save(rows.map { if (it.id == noteId) it.copy(entityId = to,
+            modified = maxOf(System.currentTimeMillis(), it.modified + 1)) else it })
+    }
+}
