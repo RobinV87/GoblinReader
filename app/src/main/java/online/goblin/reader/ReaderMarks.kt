@@ -16,11 +16,13 @@ internal data class ReaderMark(
     val created: Long,
     val modified: Long,
     val deleted: Boolean = false,
+    val color: String = "yellow",
 )
 
 internal object MarkRules {
     const val BOOKMARK = "bookmark"
     const val NOTE = "note"
+    const val HIGHLIGHT = "highlight"
     const val MAX_TITLE = 200
     const val MAX_NOTE = 20000
     const val MAX_EXCERPT = 4000
@@ -57,10 +59,10 @@ internal object MarkRules {
             val loser = if (winner == old) row else old
             result[row.id] = winner
             if (winner.title != loser.title || winner.note != loser.note ||
-                winner.excerpt != loser.excerpt || winner.locator != loser.locator || winner.kind != loser.kind) {
+                winner.excerpt != loser.excerpt || winner.locator != loser.locator || winner.kind != loser.kind || winner.color != loser.color) {
                 // Deterministic id makes importing the same backup again idempotent.
                 val fingerprint = listOf(loser.id, loser.kind, loser.locator, loser.title, loser.note,
-                    loser.excerpt, loser.created.toString(), loser.modified.toString())
+                    loser.excerpt, loser.created.toString(), loser.modified.toString(), loser.color)
                     .joinToString("") { "${it.length}:$it" }
                 val conflictId = UUID.nameUUIDFromBytes(fingerprint.toByteArray(Charsets.UTF_8)).toString()
                 result.putIfAbsent(conflictId, loser.copy(id = conflictId))
@@ -77,21 +79,31 @@ internal class ReaderMarks(private val prefs: SharedPreferences, bookId: String)
     private fun save(rows: List<ReaderMark>) {
         check(prefs.edit().putString(key, encode(rows)).commit()) { "Unable to save notes" }
     }
-    fun add(kind: String, locator: JSONObject, title: String, note: String, excerpt: String): ReaderMark =
+    fun add(kind: String, locator: JSONObject, title: String, note: String, excerpt: String, color: String = "yellow"): ReaderMark =
         synchronized(lock) {
             val now = System.currentTimeMillis()
             val row = ReaderMark(UUID.randomUUID().toString(), kind, locator.toString(), title.trim(),
-                note, excerpt, now, now)
+                note, excerpt, now, now, color = color)
             val rows = list()
+            if (kind == MarkRules.HIGHLIGHT) {
+                val same = rows.firstOrNull { !it.deleted && it.kind == kind && it.locator == row.locator }
+                if (same != null) {
+                    val updated = same.copy(color = color,
+                        title = title.trim().ifBlank { same.title }, note = note.ifBlank { same.note },
+                        modified = maxOf(now, same.modified + 1))
+                    save(rows.map { if (it.id == same.id) updated else it })
+                    return@synchronized updated
+                }
+            }
             save(rows + row)
             row
         }
 
-    fun update(id: String, title: String, note: String) = synchronized(lock) {
+    fun update(id: String, title: String, note: String, color: String? = null) = synchronized(lock) {
         val rows = list()
         check(rows.any { it.id == id && !it.deleted }) { "Entry no longer exists" }
         save(rows.map { row ->
-            if (row.id == id) row.copy(title = title.trim(), note = note,
+            if (row.id == id) row.copy(title = title.trim(), note = note, color = color ?: row.color,
                 modified = maxOf(System.currentTimeMillis(), row.modified + 1)) else row
         })
     }
@@ -111,12 +123,17 @@ internal class ReaderMarks(private val prefs: SharedPreferences, bookId: String)
 
         private fun validate(row: ReaderMark) {
             require(UUID.fromString(row.id).toString() == row.id) { "Invalid note ID" }
-            require(row.kind in setOf(MarkRules.BOOKMARK, MarkRules.NOTE)) { "Invalid note kind" }
+            require(row.kind in setOf(MarkRules.BOOKMARK, MarkRules.NOTE, MarkRules.HIGHLIGHT)) { "Invalid note kind" }
             require(row.title.length <= MarkRules.MAX_TITLE && row.note.length <= MarkRules.MAX_NOTE &&
                 row.excerpt.length <= MarkRules.MAX_EXCERPT) { "Note exceeds storage limits" }
+            require(HighlightPalette.isValid(row.color)) { "Invalid highlight color" }
             require(row.created >= 0 && row.modified >= row.created && row.modified < Long.MAX_VALUE)
             val locator = JSONObject(row.locator)
             require(locator.getString("href").isNotBlank() && locator.getString("type").isNotBlank()) { "Invalid reading location" }
+            if (row.kind == MarkRules.HIGHLIGHT && !row.deleted) {
+                require(locator.optJSONObject("text")?.optString("highlight").orEmpty().isNotBlank()) { "Highlight requires a selected text range" }
+                require(row.excerpt.isNotBlank()) { "Highlight requires a passage" }
+            }
         }
 
         fun decode(raw: String): List<ReaderMark> {
@@ -130,7 +147,8 @@ internal class ReaderMarks(private val prefs: SharedPreferences, bookId: String)
                     json.optString("kind", if (note.isBlank()) MarkRules.BOOKMARK else MarkRules.NOTE),
                     json.getJSONObject("locator").toString(), json.optString("title"), note,
                     json.optString("excerpt"), json.optLong("created", 0),
-                    json.optLong("modified", json.optLong("created", 0)), json.optBoolean("deleted", false))
+                    json.optLong("modified", json.optLong("created", 0)), json.optBoolean("deleted", false),
+                    json.optString("color", "yellow"))
                 validate(row)
                 row
             }
@@ -147,7 +165,7 @@ internal class ReaderMarks(private val prefs: SharedPreferences, bookId: String)
                 array.put(JSONObject().put("id", row.id).put("kind", row.kind)
                     .put("locator", JSONObject(row.locator)).put("title", row.title).put("note", row.note)
                     .put("excerpt", row.excerpt).put("created", row.created).put("modified", row.modified)
-                    .put("deleted", row.deleted))
+                    .put("deleted", row.deleted).put("color", row.color))
             }
             return array.toString().also {
                 require(it.toByteArray(Charsets.UTF_8).size <= MarkRules.MAX_BYTES) { "Notes storage limit reached for this book" }
