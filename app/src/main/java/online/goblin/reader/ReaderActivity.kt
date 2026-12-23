@@ -2046,7 +2046,7 @@ class ReaderActivity : FragmentActivity() {
 
     private fun removeHighlight(mark: ReaderMark, after: () -> Unit = {}) {
         AlertDialog.Builder(this).setTitle("Remove highlight?")
-            .setMessage("Remove the colour from this passage. Any attached note will be kept.")
+            .setMessage("“${mark.excerpt.take(180)}”\n\nRemove the colour from this passage. Any attached note will be kept.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Remove") { _, _ ->
                 try {
@@ -2697,7 +2697,7 @@ class ReaderActivity : FragmentActivity() {
                 this.id = View.generateViewId()
                 text = name
                 tag = index
-                isChecked = index == if (mode == ReaderPageProgress.DIGITAL) 1 else 0
+                isChecked = index == (if (mode == ReaderPageProgress.DIGITAL) 1 else 0)
             })
         }
         val fields = ReaderPageProgress.fields(
