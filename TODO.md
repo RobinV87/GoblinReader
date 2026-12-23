@@ -1,0 +1,70 @@
+# GoblinReader — Road to 1.0
+
+Baseline: v0.1.0-alpha.34 (23 December 2026).
+This is the active development checklist. Historical Phase 1 material is retained in PHASE1.md.
+
+**Status convention:** Checked in the shipped baseline means implemented, not fully acceptance-tested. Check off remaining tasks only when the corresponding code is merged and the relevant acceptance checks pass. Record PRs and known gaps alongside each completed task.
+
+## Shipped foundation
+
+- [x] DRM-free EPUB reading, local library, metadata and reading-position persistence.
+- [x] Reading themes, typography controls and distraction-free mode.
+- [x] Adaptive phone/tablet reader chrome and landscape spreads.
+- [x] CBZ/CBR comic reader.
+- [x] Network library connectivity, including SMB and Kavita.
+- [x] Optional GoblinEngine/BookGoblin bridge foundation.
+- [x] Local spoiler-scoped search and Living Codex profiles, aliases, discoveries and evidence.
+- [x] Goblin Lexicon: optional English WordNet dictionary and on-device translation, accessible through text selection; language/download management.
+- [x] Signed APK distribution and in-app update mechanism.
+
+These are shipped capabilities; full compatibility, optional integration, and migration coverage remain release-hardening tasks.
+
+## Phase 7A — Reading essentials (next)
+
+- [ ] Recover and reconcile bookmarks and editable notes from [PR #17](https://github.com/RobinV87/GoblinReader/pull/17); do not blindly merge the stale branch.
+- [ ] Add persistent text highlights with selectable colors, editing, deletion and jump-to-source navigation.
+- [ ] Add chapter progress and reading-time estimates based on reading-session data; handle insufficient data gracefully.
+- [ ] Verify annotation persistence across restart, font changes, orientation, updated rendering and backup/restore. Preserve existing library and reading progress.
+
+## Phase 7B — Goblin Lexicon
+
+- [ ] Personal vocabulary collection: save dictionary entries and translations, review, search and remove saved words.
+- [ ] Additional optional dictionary packs (prioritize Dutch, German, French and Spanish where suitable licensed datasets exist); manifest, checksums, attribution, install/remove and language selection.
+- [ ] Custom dictionary imports: choose and document supported formats, validate inputs and keep imported data local.
+- [ ] Verify airplane-mode lookup and translation with downloaded assets, graceful missing-pack states, download failure recovery and storage cleanup.
+
+## Phase 7C — Living Codex
+
+- [ ] Improve grounded descriptions and entity recognition across multiple books and genres.
+- [ ] Improve relationship extraction; distinguish explicit facts from co-occurrences.
+- [ ] Extract meaningful chronological developments, reduce duplication between overview and discoveries, preserve source links.
+- [ ] Benchmark cold/warm lookup and memory use with long novels; preserve bounded caching and responsiveness.
+- [ ] Add spoiler regression cases for unread text, aliases, counts, relationships, partial pages, backtracking and explicit whole-book opt-in.
+
+## Phase 7D — Comics and manga
+
+Track existing wishlist [issue #2](https://github.com/RobinV87/GoblinReader/issues/2). Audit existing features before adding replacements.
+
+- [ ] Audit CBZ/CBR support, spreads, RTL manga, continuous vertical/webtoon reading, zoom/pan/fit, navigation, progress, ComicInfo metadata and covers; implement confirmed gaps.
+- [ ] Evaluate fixed-layout EPUB, PDF and optional panel navigation; document scope decisions rather than promising unsupported formats for 1.0.
+- [ ] Verify phone/tablet portrait and landscape, large archives, bounded cache/prefetch, safe archive handling and low-memory recovery.
+
+## Phase 7E — Release hardening
+
+- [ ] Verify backup/restore and migration of library, reading positions, sessions, annotations, vocabulary and user Codex overrides as applicable; document what is excluded.
+- [ ] Verify reading-position reliability across rotation, font/spacing changes, app restart, upgrades and server-backed content.
+- [ ] Verify optional network/engine integrations, offline fallback, authentication failure handling and no mandatory accounts.
+- [ ] Benchmark performance, memory and battery on representative phones and tablets, including Galaxy A55 and Tab S9 where available.
+- [ ] Accessibility: large font sizes, TalkBack labels, touch targets, contrast and focus navigation.
+- [ ] Final UI consistency across reader, library, comics, settings, Codex and Lexicon; verify light/dark/sepia themes.
+- [ ] Audit privacy, dependency and dataset licenses/attribution, untrusted publication/archive handling and explicit network actions.
+- [ ] Update user documentation, troubleshooting and release notes; document known limitations.
+- [ ] Verify signed upgrade from current alpha without uninstall or data loss; enforce unique versionName/versionCode and release tags.
+- [ ] Release candidate: green CI (unit tests, lint, build and applicable integration tests), manual acceptance on phone/tablet, no known blocking defects; publish 1.0 only after review.
+
+## Working rules
+
+- Keep reading, dictionaries, and translation offline after optional downloads wherever supported. No mandatory accounts, trackers, subscriptions or cloud book processing.
+- Preserve user-owned books, locators, backups and existing settings. Never discard data to fix a migration.
+- Keep Codex spoiler-safe by default; only explicitly opted-in lookups may use unread material.
+- Prefer small cohesive PRs with regression coverage. Bump versions for app releases, not documentation-only changes. Update this checklist with each completed phase.
