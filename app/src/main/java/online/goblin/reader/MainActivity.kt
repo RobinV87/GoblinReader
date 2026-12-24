@@ -309,6 +309,17 @@ class MainActivity : ComponentActivity() {
                                 Text("GoblinReader", style = MaterialTheme.typography.titleLarge)
                                 Text("Local library · ${library.size} books")
                                 Text("Reading preferences are available inside each book.")
+                                HorizontalDivider()
+                                Text("GoblinSync", style = MaterialTheme.typography.titleLarge)
+                                if (readerSyncAvailable()) {
+                                    Text("Encrypted reading-data backups to Google Drive or your own GoblinSync server. Book and comic files are not included.")
+                                    Button(enabled = !busy, onClick = { openReaderSync(this@MainActivity) }) {
+                                        Text("Open GoblinSync vault")
+                                    }
+                                } else {
+                                    Text("GoblinSync is unavailable in this standalone build. Install the official signed release to use the vault.")
+                                }
+                                HorizontalDivider()
                                 OutlinedButton(onClick = { startActivity(Intent(this@MainActivity, VocabularyActivity::class.java)) }) { Text("My vocabulary") }
                                 OutlinedButton(onClick = { startActivity(Intent(this@MainActivity, CustomDictionaryActivity::class.java)) }) { Text("Custom dictionaries") }
                                 Button(enabled = !busy, onClick = { backupPicker.launch("GoblinReader-backup.zip") }) { Text("Export library backup") }
