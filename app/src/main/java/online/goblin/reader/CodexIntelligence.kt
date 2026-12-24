@@ -30,19 +30,21 @@ internal class CodexIntelligence(names: String) {
     private val looks = Regex("""$name\s+(has|had)\s+((?:long|short|curly|straight|dark|light|blond|blonde|black|brown|red|white|grey|gray|silver|golden|green|blue|hazel|violet|amber)(?:\s+(?:long|short|curly|straight|dark|light|blond|blonde|black|brown|red|white|grey|gray|silver|golden|green|blue|hazel|violet|amber)){0,2}\s+(?:hair|eyes|fur|scales|skin))$end""", flags)
     private val age = Regex("""$name\s+(is|was)\s+([0-9]{1,3}|(?:[a-z]+-)?[a-z]+)\s+years old$end""", flags)
     // Reject contextual qualifications rather than turn guesses, conditions or speech reports into facts.
-    private val uncertain = Regex("""\b(?:if|unless|whether|perhaps|maybe|possibly|probably|apparently|allegedly|supposedly|rumou?r(?:ed|s)?|seemed|seems|pretended|claimed|claims|believed|believes|suspected|suspects|imagined|dreamed|thought|thinks|might|could|would|should|not|never|no longer|almost|nearly|wanted to|planned to|hoped to|was going to|according to|as though|as if)\b""", flags)
-    private val attributedSpeech = Regex("""\b(?:said|says|asked|asks|replied|whispered|shouted|told|insisted|suggested|wondered|heard)\b""", flags)
+    private val eventCue = Regex("""\b(?:is|was|has|had|joined|left|defected|resigned|allied|became|befriended|married|divorced|betrayed|arrived|returned|escaped|fled|departed|travelled|traveled|moved|rescued|saved|captured|arrested|defeated|killed|met|discovered|inherited|lost|destroyed|founded|created|died|vanished|disappeared|surrendered)\b""", flags)
     companion object {
+        private val directCue = Regex("""^\s+(?:(?:has|had)\s+(?:long|short|curly|straight|dark|light|blond|blonde|black|brown|red|white|grey|gray|silver|golden|green|blue|hazel|violet|amber)\b|(?:is|was)\s+(?:[0-9]{1,3}\s+years old|[\p{L}]+\s+years old|[\p{Lu}][\p{L}'’.-]*(?:['’]s)\s+)|(?:died|escaped|vanished|disappeared|returned|surrendered|resigned|joined|defected|became|befriended|married|divorced|betrayed|rescued|captured|arrested|defeated|killed|met|inherited|founded|created|arrived|fled)\b)""")
+        fun directSubjectCue(afterName: String): Boolean = directCue.containsMatchIn(afterName)
         fun certain(text: String): Boolean {
             val lower = text.lowercase(Locale.ROOT)
             return !lower.contains('?') && !lower.contains('“') && !lower.contains('”') &&
-                !lower.contains('"') && !certaintyReject.containsMatchIn(text)
+                !lower.contains('"') && !text.trimStart().startsWith("‘") && !text.trimStart().startsWith("'") && !certaintyReject.containsMatchIn(text)
         }
         private val certaintyReject = Regex("""\b(?:if|unless|whether|perhaps|maybe|possibly|probably|apparently|allegedly|supposedly|rumou?r(?:ed|s)?|seemed|seems|pretended|claimed|claims|believed|believes|suspected|suspects|imagined|dreamed|thought|thinks|might|could|would|should|not|never|no longer|almost|nearly|wanted to|planned to|hoped to|was going to|according to|as though|as if|said|says|asked|asks|replied|whispered|shouted|told|insisted|suggested|wondered|heard)\b""", RegexOption.IGNORE_CASE)
     }
 
     fun extract(text: String): List<CodexAssertion> {
-        if (!certain(text) || uncertain.containsMatchIn(text) || attributedSpeech.containsMatchIn(text)) return emptyList()
+        if (!certain(text)) return emptyList()
+        if (!eventCue.containsMatchIn(text)) return emptyList()
         val out = mutableListOf<CodexAssertion>()
         fun add(subject: String, kind: BrainFactKind, statement: String, target: String? = null, detail: String = "", reciprocal: Boolean = false) {
             if (target != null && BookBrain.normalize(subject) == BookBrain.normalize(target)) return
