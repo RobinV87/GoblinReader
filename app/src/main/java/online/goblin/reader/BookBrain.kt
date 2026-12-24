@@ -1286,8 +1286,12 @@ internal object BookBrain {
             )
             .distinctBy { normalize(it.statement) }
             .take(6)
+        // One assertion can be both a membership/relationship and a development.
+        // Keep the relationship in the connection graph, but prefer EVENT in the
+        // chronological timeline even when another fact kind has a lower rank.
         val discoveries = facts.filter { !it.premise }
-            .sortedWith(compareBy<BrainFact> { it.elementOrdinal }.thenBy { it.start })
+            .sortedWith(compareBy<BrainFact> { it.elementOrdinal }.thenBy { it.start }
+                .thenBy { if (it.kind == BrainFactKind.EVENT) 0 else 1 })
             .distinctBy { normalize(it.statement) }
             .takeLast(48)
         val informative = storyMentions.filter { it.explanatoryScore > 0 }
