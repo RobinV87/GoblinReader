@@ -193,7 +193,7 @@ internal object DeterministicBookBrainSummaryProvider : BookBrainSummaryProvider
 }
 
 internal object BookBrain {
-    const val INDEX_VERSION = 3
+    const val INDEX_VERSION = 4
 
     private val STOP_WORDS = setOf(
         "the", "a", "an", "and", "or", "but", "if", "when", "then", "than", "of", "to", "in",
@@ -840,8 +840,14 @@ internal object BookBrain {
                 RegexOption.IGNORE_CASE).containsMatchIn(sentence)) score += 6
         if (Regex(""",\s+(a|an|the)\s+[^,]{3,80},""").containsMatchIn(sentence)) score += 5
         if (Regex("""\b(founded|created|built|owned|operated|runs|ran|hired|works for|worked for|member of|located in|lives in|lived in|wife|husband|sister|brother|mother|father|daughter|son)\b""").containsMatchIn(lower)) score += 4
-        if (Regex("""\b(said|asked|replied|whispered|shouted)\b""").containsMatchIn(lower)) score += 2
-        if (sentence.length in 40..320) score += 1
+        // Dialogue attribution is not character information. Prefer complete,
+        // entity-specific narrative descriptions to generic mentions.
+        val subject = Regex.escape(span.name.lowercase(Locale.ROOT))
+        if (Regex("""\b$subject\s+(?:said|asked|replied|whispered|shouted|told)\b""").containsMatchIn(lower)) score -= 7
+        if (Regex("""\b$subject\s+(?:was|is|had|has|wore|wears|loved|liked|enjoyed|studied|worked|lived|wanted|grew up)\b""").containsMatchIn(lower)) score += 7
+        if (Regex("""\b$subject['’]s\s+(?:mother|father|sister|brother|parents|hair|eyes|age)\b""").containsMatchIn(lower)) score += 6
+        if (sentence.length in 40..320) score += 2
+        if (sentence.length < 35 || !sentence.trimStart().firstOrNull().let { it != null && it.isUpperCase() }) score -= 5
         if (normalize(sentence) == normalize(span.name)) score -= 8
         return score
     }
@@ -1395,7 +1401,7 @@ internal object BookBrain {
         val firstMention = storyMentions.firstOrNull()
         val latestFact = facts.filter { !it.premise && it.kind == BrainFactKind.EVENT }
             .maxWithOrNull(compareBy<BrainFact> { it.elementOrdinal }.thenBy { it.start })
-        val evidence = (rankedMentions.take(3) + listOfNotNull(storyMentions.lastOrNull()))
+        val evidence = (rankedMentions + listOfNotNull(storyMentions.lastOrNull()))
             .distinctBy { normalize(it.sentence) }
             .take(4)
             .map { mentionEvidence(it) }
