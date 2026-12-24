@@ -1,6 +1,6 @@
 # GoblinReader — Road to 1.0
 
-Baseline: v0.1.0-alpha.45 (24 December 2026). Midnight mode is proposed in alpha.46; acceptance pending.
+Baseline: v0.1.0-alpha.46 (24 December 2026). Midnight mode is merged; device acceptance pending. Comic reader polish is proposed for alpha.47.
 This is the active development checklist. Historical Phase 1 material is retained in PHASE1.md.
 
 **Status convention:** Checked in the shipped baseline means implemented, not fully acceptance-tested. Check off remaining tasks only when the corresponding code is merged and the relevant acceptance checks pass. Record PRs and known gaps alongside each completed task.
@@ -55,10 +55,10 @@ Track [issue #51](https://github.com/RobinV87/GoblinReader/issues/51).
 
 ## Phase 7D — Comics and manga
 
-Track existing wishlist [issue #2](https://github.com/RobinV87/GoblinReader/issues/2). Audit existing features before adding replacements.
+Track existing wishlist [issue #2](https://github.com/RobinV87/GoblinReader/issues/2). EPUB is the primary product; maintain reliable secondary comic support rather than expand to a universal renderer. See COMIC_READER.md.
 
 - [ ] Audit CBZ/CBR support, spreads, RTL manga, continuous vertical/webtoon reading, zoom/pan/fit, navigation, progress, ComicInfo metadata and covers; implement confirmed gaps.
-- [ ] Evaluate fixed-layout EPUB, PDF and optional panel navigation; document scope decisions rather than promising unsupported formats for 1.0.
+- Deferred beyond 1.0: dedicated fixed-layout EPUB/PDF support, automatic panel detection and advanced webtoon rendering. Existing vertical scroll remains supported.
 - [ ] Verify phone/tablet portrait and landscape, large archives, bounded cache/prefetch, safe archive handling and low-memory recovery.
 
 ## Phase 7E — Release hardening
