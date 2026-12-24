@@ -71,7 +71,16 @@ object Books {
     }
     private fun inspectComic(file: File, id: String, title: String = "Comic " + id.take(8)): Publication {
         val pages = ComicArchive.pages(file)
-        return Publication(id, title, pages, coverPath = pages.first(), comic = true)
+        val info = runCatching { ZipFile(file).use { zip ->
+            val entry = zip.getEntry("ComicInfo.xml") ?: return@use null
+            xml(zip, entry.name)
+        } }.getOrNull()
+        fun field(name: String): String = info?.elements(name)?.firstOrNull()?.textContent?.trim().orEmpty()
+        val number = field("Number").toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.0..100000.0 }
+        return Publication(id, field("Title").ifBlank { title }.take(500), pages, author = field("Writer").take(500),
+            coverPath = pages.first(), comic = true,
+            genres = field("Genre").split(',').map { it.trim().take(120) }.filter { it.isNotBlank() }.distinct().take(32),
+            series = field("Series").take(200), seriesNumber = number)
     }
     private fun inspectEpub(file: File, id: String): Publication = ZipFile(file).use { zip ->
         require(zip.size() <= 10000) { "Too many archive entries" }
