@@ -25,23 +25,37 @@ internal object SessionBackup {
                 val row = array.getJSONObject(i)
                 val event = row.getString("id")
                 require(UUID.fromString(event).toString() == event)
-                val started = row.getLong("started")
-                val seconds = row.getLong("seconds")
-                val delta = row.getDouble("delta")
+                fun integer(key: String): Long {
+                    val number = row.get(key)
+                    require(number is Number && number.toDouble().isFinite() && number.toDouble() == number.toLong().toDouble())
+                    return number.toLong()
+                }
+                val started = integer("started")
+                val seconds = integer("seconds")
+                val rawDelta = row.get("delta")
+                require(rawDelta is Number)
+                val delta = rawDelta.toDouble()
                 require(started > 0 && seconds in 1L..86400L && delta.isFinite() && delta in 0.0..1.0)
                 JSONObject().put("id", event).put("started", started).put("seconds", seconds).put("delta", delta)
             }
         }
     }
+    fun plan(local: Map<String, *>, rows: Map<String, List<JSONObject>>): Map<String, String> {
+        return rows.mapValues { (id, incoming) ->
+            val old = local[id]
+            require(old == null || old is String) { "Invalid local reading history" }
+            val existing = JSONArray(old as? String ?: "[]")
+            val validated = validate(JSONObject().put(id, existing)).getValue(id)
+            val combined = (validated + incoming)
+                .distinctBy { it.getString("id") }.sortedBy { it.getLong("started") }.takeLast(500)
+            JSONArray(combined).toString()
+        }
+    }
+
     fun merge(context: Context, rows: Map<String, List<JSONObject>>) = synchronized(ReadingSessions::class.java) {
         val prefs = prefs(context)
         val edit = prefs.edit()
-        for ((id, incoming) in rows) {
-            val existing = JSONArray(prefs.getString(id, "[]"))
-            val combined = ((0 until existing.length()).map { existing.getJSONObject(it) } + incoming)
-                .distinctBy { it.getString("id") }.sortedBy { it.getLong("started") }.takeLast(500)
-            edit.putString(id, JSONArray(combined).toString())
-        }
+        plan(prefs.all, rows).forEach { (id, raw) -> edit.putString(id, raw) }
         check(edit.commit()) { "Cannot restore reading sessions" }
     }
 }

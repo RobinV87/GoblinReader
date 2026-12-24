@@ -32,6 +32,7 @@ import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ensureActive
 
 class MainActivity : ComponentActivity() {
     private val directory get() = File(filesDir, "books")
@@ -137,30 +138,28 @@ class MainActivity : ComponentActivity() {
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) {
-                                val manifestBytes = JSONObject().apply {
-                                    put("version", 1)
-                                    val preferences = JSONObject()
-                                    prefs.all.forEach { (key, value) ->
-                                        preferences.put(key, if (value is Set<*>) org.json.JSONArray(value.toList()) else value)
+                                val job = kotlinx.coroutines.currentCoroutineContext()
+                                val staged = File.createTempFile("goblin-backup-", ".zip", cacheDir)
+                                try {
+                                    val manifest = JSONObject().apply {
+                                        put("preferences", BackupPreferences.export(prefs.all))
+                                        put("readingSessions", SessionBackup.export(this@MainActivity))
+                                        BookBrainStore(this@MainActivity).use { store -> put("codexOverrides", store.exportUserOverrides()) }
                                     }
-                                    put("preferences", preferences)
-                                    put("readingSessions", SessionBackup.export(this@MainActivity))
-                                }.toString().toByteArray(Charsets.UTF_8)
-                                check(manifestBytes.size <= 16 * 1024 * 1024) { "Backup metadata exceeds the supported size; no backup was written" }
-                                val output = contentResolver.openOutputStream(uri, "wt") ?: error("Cannot open backup")
-                                java.util.zip.ZipOutputStream(output).use { zip ->
-                                    zip.putNextEntry(java.util.zip.ZipEntry("reader.json"))
-                                    zip.write(manifestBytes)
-                                    zip.closeEntry()
-                                    directory.listFiles().orEmpty().filter { it.name.matches(Regex("[a-f0-9]{64}\\.(epub|cbz)")) }.forEach { file ->
-                                        zip.putNextEntry(java.util.zip.ZipEntry("books/" + file.name))
-                                        file.inputStream().use { it.copyTo(zip) }
-                                        zip.closeEntry()
-                                    }
-                                }
+                                    BackupPreferences.plan(emptyMap<String, Any>(), manifest.getJSONObject("preferences"))
+                                    SessionBackup.validate(manifest.getJSONObject("readingSessions"))
+                                    val files = directory.listFiles().orEmpty().filter { BackupArchive.bookName.matches(it.name) }
+                                    staged.outputStream().use { BackupArchive.write(it, manifest, files) { job.ensureActive() } }
+                                    // Do not open/truncate the destination until a complete local
+                                    // backup has passed all size and checksum checks.
+                                    check(staged.length() <= BackupArchive.MAX_ARCHIVE) { "Backup archive too large" }
+                                    val output = contentResolver.openOutputStream(uri, "wt") ?: error("Cannot open backup")
+                                    output.use { out -> staged.inputStream().use { BackupArchive.copy(it, out, BackupArchive.MAX_ARCHIVE) { job.ensureActive() } } }
+                                } finally { staged.delete() }
                             }
                             error = "Backup exported successfully"
-                        } catch (e: Exception) { error = e.message ?: "Backup failed" }
+                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (e: Exception) { error = e.message ?: "Backup failed; check the destination before using it" }
                         finally { busy = false }
                     }
                 }
@@ -171,124 +170,41 @@ class MainActivity : ComponentActivity() {
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) {
+                                val job = kotlinx.coroutines.currentCoroutineContext()
+                                val archive = File.createTempFile("goblin-restore-", ".zip", cacheDir)
                                 val staging = java.nio.file.Files.createTempDirectory(cacheDir.toPath(), "restore-").toFile()
                                 try {
-                                    var metadata: JSONObject? = null
-                                    val seen = mutableSetOf<String>()
-                                    var total = 0L
-                                    java.util.zip.ZipInputStream(contentResolver.openInputStream(uri) ?: error("Cannot open backup")).use { zip ->
-                                        while (true) {
-                                            val entry = zip.nextEntry ?: break
-                                            check(seen.add(entry.name) && seen.size <= 10001) { "Invalid backup entries" }
-                                            if (entry.name == "reader.json") {
-                                                val bytes = ByteArrayOutputStream()
-                                                Books.copyBounded(zip, bytes, 16L * 1024 * 1024)
-                                                metadata = JSONObject(bytes.toString("UTF-8"))
-                                            } else {
-                                                check(entry.name.matches(Regex("books/[a-f0-9]{64}\\.(epub|cbz)"))) { "Unexpected backup entry" }
-                                                val file = File(staging, entry.name.substringAfter('/'))
-                                                file.outputStream().use { Books.copyBounded(zip, it, minOf(512L * 1024 * 1024, 8L * 1024 * 1024 * 1024 - total)) }
-                                                total += file.length()
-                                                val digest = java.security.MessageDigest.getInstance("SHA-256")
-                                                file.inputStream().use { input ->
-                                                    val buffer = ByteArray(65536)
-                                                    while (true) { val n = input.read(buffer); if (n < 0) break; digest.update(buffer, 0, n) }
-                                                }
-                                                check(digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) } == file.nameWithoutExtension) { "Book checksum mismatch" }
-                                                Books.inspect(file, file.nameWithoutExtension)
+                                    val input = contentResolver.openInputStream(uri) ?: error("Cannot open backup")
+                                    input.use { source -> archive.outputStream().use { out ->
+                                        BackupArchive.copy(source, out, BackupArchive.MAX_ARCHIVE) { job.ensureActive() }
+                                    } }
+                                    val staged = BackupArchive.stage(archive, staging, { file ->
+                                        Books.inspect(file, file.nameWithoutExtension)
+                                    }) { job.ensureActive() }
+                                    archive.delete()
+                                    val manifest = staged.manifest
+                                    val changes = BackupPreferences.plan(prefs.all, manifest.getJSONObject("preferences"))
+                                    fun optionalObject(key: String): JSONObject? =
+                                        if (manifest.has(key)) manifest.getJSONObject(key) else null
+                                    val sessionRows = SessionBackup.validate(optionalObject("readingSessions"))
+                                    val overrides = OverrideBackup.validate(optionalObject("codexOverrides"))
+                                    val sessionPrefs = getSharedPreferences("reading_sessions", MODE_PRIVATE)
+                                    job.ensureActive()
+                                    // Once installation starts, finish or roll back synchronously.
+                                    synchronized(ReadingSessions::class.java) {
+                                        val sessions = SessionBackup.plan(sessionPrefs.all, sessionRows)
+                                        BookBrainStore(this@MainActivity).use { store ->
+                                            RestoreCommit.apply(directory, staged.files, prefs, changes, sessionPrefs, sessions) {
+                                                store.restoreUserOverrides(overrides)
                                             }
-                                            zip.closeEntry()
                                         }
                                     }
-                                    val manifest = metadata ?: error("Missing backup metadata")
-                                    check(manifest.getInt("version") == 1) { "Unsupported backup version" }
-                                    val values = manifest.getJSONObject("preferences")
-                                    val editor = prefs.edit()
-                                    for (key in values.keys()) {
-                                        val value = values.get(key)
-                                        if (key == LibraryRules.KEY) {
-                                            require(value is String) { "Invalid library organisation in backup" }
-                                            editor.putString(key, LibraryRules.mergeBackup(prefs.getString(key, LibraryOrganisationStore.EMPTY) ?: LibraryOrganisationStore.EMPTY, value))
-                                            continue
-                                        }
-                                        if (key.matches(Regex("library(Added|Read):[a-f0-9]{64}")) && value is Number) {
-                                            val time = value.toLong()
-                                            require(time >= 0 && value.toDouble().isFinite() && value.toDouble() == time.toDouble())
-                                            val local = prefs.getLong(key, 0L)
-                                            val merged = if (key.startsWith("libraryRead:")) maxOf(time, local) else if (!prefs.contains(key)) time else minOf(time, local)
-                                            editor.putLong(key, merged)
-                                            continue
-                                        }
-                                        if (key == VocabularyRules.KEY) {
-                                            require(value is String) { "Invalid vocabulary in backup" }
-                                            editor.putString(key, VocabularyRules.mergeBackup(prefs.getString(key, "[]") ?: "[]", value))
-                                            continue
-                                        }
-                                        if (PersonalCodexRules.isKey(key)) {
-                                            require(value is String) { "Invalid personal Codex notes in backup" }
-                                            editor.putString(key, PersonalCodexRules.mergeBackup(prefs.getString(key, "[]") ?: "[]", value))
-                                            continue
-                                        }
-                                        if (ReaderMarks.isKey(key)) {
-                                            require(value is String) { "Invalid notes in backup" }
-                                            val merged = ReaderMarks.mergedBackup(prefs.getString(key, "[]") ?: "[]", value)
-                                            editor.putString(key, merged)
-                                            continue
-                                        }
-                                        if (prefs.contains(key)) continue
-                                        when {
-                                            key.matches(Regex("locator:[a-f0-9]{64}")) && value is String -> { JSONObject(value); editor.putString(key, value) }
-                                            key.matches(Regex("comicTitle:[a-f0-9]{64}")) && value is String -> editor.putString(key, value)
-                                            key.matches(Regex("comicPage:[a-f0-9]{64}")) && value is Int && value >= 0 -> editor.putInt(key, value)
-                                            key.matches(Regex("comicOptions:[a-f0-9]{64}:(rtl|width|cover|taps|swipes)")) && value is Boolean -> editor.putBoolean(key, value)
-                                            key.matches(Regex("comicOptions:[a-f0-9]{64}:layout")) && value is String && value in ComicReadingRules.layouts -> editor.putString(key, value)
-                                            key.matches(Regex("comicOptions:[a-f0-9]{64}:paper")) && value is String && value in ComicReadingRules.papers -> editor.putString(key, value)
-                                            key.matches(Regex("comicOptions:[a-f0-9]{64}:contrast")) && value is Number && value.toDouble().isFinite() && value.toFloat() in 0.7f..1.4f -> editor.putFloat(key, value.toFloat())
-                                            key.matches(Regex("comicOptions:[a-f0-9]{64}:brightness")) && value is Number && value.toDouble().isFinite() && (value.toFloat() == -1f || value.toFloat() in 0.05f..1f) -> editor.putFloat(key, value.toFloat())
-                                            key.matches(Regex("comicOptions:[a-f0-9]{64}:marks")) && value is org.json.JSONArray && value.length() <= 10000 -> {
-                                                val marks = (0 until value.length()).mapNotNull { i -> value.optString(i).toIntOrNull()?.takeIf { it in 0..9999 }?.toString() }.toSet()
-                                                editor.putStringSet(key, marks)
-                                            }
-                                            key == "last" && value is String && value.matches(Regex("[a-f0-9]{64}")) -> editor.putString(key, value)
-                                            key == "two_pages" && value is Boolean -> editor.putBoolean(key, value)
-                                            key == "readerProgressMode" && value is Int && value in 0..2 -> editor.putInt(key, value)
-                                            key == "readerProgressFields" && value is Int && value in 0..7 -> editor.putInt(key, value)
-                                            key == "readerProgressRemaining" && value is Boolean -> editor.putBoolean(key, value)
-                                            key == "midnightPolicy" && value is String && MidnightPolicy.entries.any { it.name == value } -> editor.putString(key, value)
-                                            key in setOf("midnightStart", "midnightEnd") && value is Int && value in 0..1439 -> editor.putInt(key, value)
-                                            key == "midnightBrightness" && value is Int && value in MidnightMode.MIN_BRIGHTNESS..100 -> editor.putInt(key, value)
-                                            key == "midnightInkColor" && value is Int && value in MidnightMode.inks.indices -> editor.putInt(key, value)
-                                            key == "midnightInk" && value is Int && value in 45..100 -> editor.putInt(key, value)
-                                            key == "midnightDim" && value is Int && value in 0..MidnightMode.MAX_DIM -> editor.putInt(key, value)
-                                            key == "libraryAscending" && value is Boolean -> editor.putBoolean(key, value)
-                                            key == "librarySort" && value is String && LibrarySort.entries.any { it.name == value } -> editor.putString(key, value)
-                                            key == "libraryGroup" && value is String && LibraryGroup.entries.any { it.name == value } -> editor.putString(key, value)
-                                            key == "libraryView" && value is String && LibraryView.entries.any { it.name == value } -> editor.putString(key, value)
-                                            key == "libraryFilter" && value is String && LibraryFilter.entries.any { it.name == value } -> editor.putString(key, value)
-                                            key == "libraryFormat" && value is String && LibraryFormat.entries.any { it.name == value } -> editor.putString(key, value)
-                                            key.matches(Regex("dictionarySearchAll:[a-f0-9]{64}")) && value is Boolean -> editor.putBoolean(key, value)
-                                            key.matches(Regex("dictionaryLanguage:[a-f0-9]{64}")) && value is String && value in DictionaryCatalog.languages -> editor.putString(key, value)
-                                            key.matches(Regex("editionPages:[a-f0-9]{64}")) && value is Int && ReaderPageProgress.validEditionCount(value) -> editor.putInt(key, value)
-                                            (key in listOf("theme", "font", "zoom", "spacing", "margin") || key.matches(Regex("[a-f0-9]{64}"))) && value is Int -> editor.putInt(key, value)
-                                        }
-                                    }
-                                    val sessionRows = SessionBackup.validate(manifest.optJSONObject("readingSessions"))
-                                    directory.mkdirs()
-                                    staging.listFiles().orEmpty().forEach { file ->
-                                        val target = File(directory, file.name)
-                                        if (!target.exists()) {
-                                            val temp = File.createTempFile("restore-", ".tmp", directory)
-                                            try { file.copyTo(temp, overwrite = true); check(temp.renameTo(target)) { "Cannot restore book" } }
-                                            finally { temp.delete() }
-                                        }
-                                    }
-                                    check(editor.commit()) { "Cannot save reading preferences" }
-                                    SessionBackup.merge(this@MainActivity, sessionRows)
-                                } finally { staging.deleteRecursively() }
+                                } finally { archive.delete(); staging.deleteRecursively() }
                             }
                             refresh()
-                            error = "Backup restored; existing books and preferences kept"
-                        } catch (e: Exception) { error = e.message ?: "Restore failed" }
+                            error = "Backup restored. Local reading positions and settings kept; user records merged."
+                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (e: Exception) { error = e.message ?: "Restore failed" }
                         finally { busy = false }
                     }
                 }

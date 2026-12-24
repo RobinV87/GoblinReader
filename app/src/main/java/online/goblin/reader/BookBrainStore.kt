@@ -519,7 +519,7 @@ internal class BookBrainStore(context: Context) :
     fun overrides(bookKey: String): List<BrainOverride> {
         val result = mutableListOf<BrainOverride>()
         readableDatabase.query(
-            "overrides", null, "book_key=?", arrayOf(bookKey), null, null, null,
+            "overrides", null, "book_key=?", arrayOf(bookKey), null, null, "rowid ASC",
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 result += BrainOverride(
@@ -545,6 +545,42 @@ internal class BookBrainStore(context: Context) :
             },
             SQLiteDatabase.CONFLICT_REPLACE,
         )
+    }
+
+    fun exportUserOverrides(): org.json.JSONObject {
+        val result = org.json.JSONObject()
+        readableDatabase.query("overrides", null, null, null, null, null, "rowid ASC").use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.getString(cursor.getColumnIndexOrThrow("book_key"))
+                val rows = result.optJSONArray(id) ?: org.json.JSONArray().also { result.put(id, it) }
+                rows.put(org.json.JSONObject()
+                    .put("action", cursor.getString(cursor.getColumnIndexOrThrow("action")))
+                    .put("entityId", cursor.getString(cursor.getColumnIndexOrThrow("entity_id")))
+                    .put("targetId", cursor.getString(cursor.getColumnIndexOrThrow("target_id")))
+                    .put("value", cursor.getString(cursor.getColumnIndexOrThrow("value"))))
+            }
+        }
+        OverrideBackup.validate(result)
+        return result
+    }
+
+    /** Overrides are an ordered set of user edits; do not combine incompatible
+     * rename/merge/split histories. A local history wins for that book. */
+    fun restoreUserOverrides(rows: Map<String, List<BrainOverride>>) {
+        if (rows.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for ((id, edits) in rows) {
+                val exists = db.rawQuery("SELECT 1 FROM overrides WHERE book_key=? LIMIT 1", arrayOf(id)).use { it.moveToFirst() }
+                if (exists) continue
+                for (edit in edits) db.insertOrThrow("overrides", null, ContentValues().apply {
+                    put("book_key", id); put("action", edit.action); put("entity_id", edit.entityId)
+                    put("target_id", edit.targetId); put("value", edit.value)
+                })
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
     }
 
     private fun splitSet(value: String): Set<String> =

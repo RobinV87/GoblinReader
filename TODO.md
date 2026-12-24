@@ -1,6 +1,6 @@
 # GoblinReader — Road to 1.0
 
-Baseline: v0.1.0-alpha.46 (24 December 2026). Midnight mode is merged; device acceptance pending. Comic reader polish is proposed for alpha.47.
+Baseline: v0.1.0-alpha.46 (24 December 2026). Midnight mode is merged; device acceptance pending. Alpha.47 comic polish passed CI; alpha.48 data integrity builds on it.
 This is the active development checklist. Historical Phase 1 material is retained in PHASE1.md.
 
 **Status convention:** Checked in the shipped baseline means implemented, not fully acceptance-tested. Check off remaining tasks only when the corresponding code is merged and the relevant acceptance checks pass. Record PRs and known gaps alongside each completed task.
@@ -62,6 +62,8 @@ Track existing wishlist [issue #2](https://github.com/RobinV87/GoblinReader/issu
 - [ ] Verify phone/tablet portrait and landscape, large archives, bounded cache/prefetch, safe archive handling and low-memory recovery.
 
 ## Phase 7E — Release hardening
+
+Alpha.48 proposes checksummed backup v2 with v1 import, staged validation, rollback on ordinary failures, ordered user Codex override backups, and durable reading anchors during temporary lookups. See DATA_INTEGRITY.md. Acceptance is not complete until CI and physical-device tests pass.
 
 - [ ] Verify backup/restore and migration of library, reading positions, sessions, annotations, vocabulary and user Codex overrides as applicable; document what is excluded.
 - [ ] Verify reading-position reliability across rotation, font/spacing changes, app restart, upgrades and server-backed content.

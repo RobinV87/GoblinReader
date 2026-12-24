@@ -98,6 +98,22 @@ class ReaderActivity : FragmentActivity() {
     private var markDraft: Bundle? = null
     private var currentLocator: Locator? = null
     private var returnLocator: Locator? = null
+    private var durableLocator: Locator? = null
+
+    private fun validBookLocator(locator: Locator): Boolean = publication?.readingOrder?.any {
+        it.url().toString().substringBefore('#') == locator.href.toString().substringBefore('#')
+    } == true && BackupPreferences.validLocator(locator.toJSON().toString())
+
+    private fun persistReadingPosition(locator: Locator, sync: Boolean = false) {
+        if (!::id.isInitialized || !validBookLocator(locator)) return
+        durableLocator = locator
+        val raw = locator.toJSON().toString()
+        if (!sync && prefs.getString("locator:$id", null) == raw) return
+        val edit = prefs.edit().putString("locator:$id", raw)
+        if (sync) {
+            if (!edit.commit()) Toast.makeText(this, "Could not save reading position", Toast.LENGTH_SHORT).show()
+        } else edit.apply()
+    }
     private var indexedElements: List<IndexedTextElement>? = null
     private var indexedLocators: Map<Int, Locator> = emptyMap()
     private var premiseSources: List<PremiseSource> = emptyList()
@@ -407,7 +423,8 @@ class ReaderActivity : FragmentActivity() {
                 setOnClickListener { goBackToReadingPosition() }
             }, LinearLayout.LayoutParams(0, -2, 1f))
             addView(Button(readerUiContext()).apply {
-                text = "Dismiss"
+                text = "Stay here"
+                contentDescription = "Use this passage as my reading position"
                 isAllCaps = false
                 textSize = 12f
                 minWidth = 0
@@ -417,6 +434,7 @@ class ReaderActivity : FragmentActivity() {
                 stateListAnimator = null
                 setOnClickListener {
                     returnLocator = null
+                    currentLocator?.let { persistReadingPosition(it) }
                     returnBar.visibility = View.GONE
                 }
             }, LinearLayout.LayoutParams(-2, -2))
@@ -492,16 +510,20 @@ class ReaderActivity : FragmentActivity() {
                 }
                 printMarkerTotal = ReaderPageProgress.contiguousPublisherTotal(printMarkers.map { it.label })
                 check(!book.isRestricted) { "This EPUB is protected and cannot be opened" }
-                val saved = prefs.getString("locator:$id", null)?.let { runCatching { Locator.fromJSON(JSONObject(it)) }.getOrNull() }
+                fun parseSaved(raw: String?): Locator? = raw?.takeIf(BackupPreferences::validLocator)
+                    ?.let { runCatching { Locator.fromJSON(JSONObject(it)) }.getOrNull() }
+                    ?.takeIf(::validBookLocator)
+                val saved = parseSaved(prefs.getString("locator:$id", null))
                 val legacyChapter = prefs.getInt(id, 0).coerceIn(0, book.readingOrder.lastIndex.coerceAtLeast(0))
                 val resume = saved ?: book.readingOrder.getOrNull(legacyChapter)?.let { book.locatorFromLink(it) }
-                val requested = if (savedInstanceState == null) intent.getStringExtra("vocabulary_locator")
-                    ?.takeIf { it.length <= 64000 }?.let { raw -> runCatching { Locator.fromJSON(JSONObject(raw)) }.getOrNull() }
-                    ?.takeIf { loc -> book.readingOrder.any { it.url().toString().substringBefore('#') == loc.href.toString().substringBefore('#') } }
-                    else null
+                val restoredReturn = parseSaved(savedInstanceState?.getString("readerReturnLocator"))
+                val restoredPreview = parseSaved(savedInstanceState?.getString("readerPreviewLocator")).takeIf { restoredReturn != null }
+                val requested = if (savedInstanceState == null) parseSaved(intent.getStringExtra("vocabulary_locator")) else restoredPreview
                 val initial = requested ?: resume
-                if (requested != null && resume != null && requested != resume) {
-                    returnLocator = resume
+                val anchor = restoredReturn ?: resume
+                durableLocator = anchor
+                if (requested != null && anchor != null && requested != anchor) {
+                    returnLocator = anchor
                     if (!focused) returnBar.visibility = View.VISIBLE
                 }
                 currentLocator = initial
@@ -557,9 +579,13 @@ class ReaderActivity : FragmentActivity() {
                     currentLocator = locator
                     updateReaderProgress(locator)
                     resolvePublisherPage(locator)
-                    prefs.edit().putString("locator:$id", locator.toJSON().toString()).apply()
-                    val progress = runCatching { locator.toJSON().getJSONObject("locations").getDouble("totalProgression") }.getOrNull()
-                    sessions?.locator(progress)
+                    // Looking up a passage is temporary until the user explicitly
+                    // chooses to stay there. Do not lose their normal reading anchor.
+                    if (returnLocator == null && validBookLocator(locator)) {
+                        persistReadingPosition(locator)
+                        val progress = runCatching { locator.toJSON().getJSONObject("locations").getDouble("totalProgression") }.getOrNull()
+                        sessions?.locator(progress)
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1064,9 +1090,11 @@ class ReaderActivity : FragmentActivity() {
 
     private fun goBackToReadingPosition() {
         val target = returnLocator ?: return
+        val nav = navigator ?: return
+        persistReadingPosition(target)
         returnLocator = null
         returnBar.visibility = View.GONE
-        navigator?.go(target)
+        nav.go(target)
     }
 
     private fun dialogText(text: String, size: Float = 15f, bold: Boolean = false): TextView =
@@ -2366,6 +2394,10 @@ class ReaderActivity : FragmentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         markDraft?.let { outState.putBundle("readerMarkDraft", it) }
+        returnLocator?.let { anchor ->
+            outState.putString("readerReturnLocator", anchor.toJSON().toString())
+            currentLocator?.let { outState.putString("readerPreviewLocator", it.toJSON().toString()) }
+        }
         super.onSaveInstanceState(outState)
     }
 
@@ -3563,6 +3595,7 @@ class ReaderActivity : FragmentActivity() {
     override fun onPause() {
         midnightForeground = false
         midnightHandler.removeCallbacks(midnightCheck)
+        (returnLocator ?: durableLocator)?.let { persistReadingPosition(it, sync = true) }
         sessions?.pause(); super.onPause()
     }
 
