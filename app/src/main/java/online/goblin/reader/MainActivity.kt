@@ -41,6 +41,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             var library by remember { mutableStateOf<List<Publication>>(emptyList()) }
+            var addedTimes by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
             var removeBook by remember { mutableStateOf<Publication?>(null) }
             var comicBook by remember { mutableStateOf<Publication?>(null) }
             var error by remember { mutableStateOf("") }
@@ -55,15 +56,37 @@ class MainActivity : ComponentActivity() {
                 prefs.registerOnSharedPreferenceChangeListener(listener)
                 onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
             }
+            val organisationStore = remember { LibraryOrganisationStore(prefs) }
+            var organisation by remember { mutableStateOf(LibraryOrganisation()) }
             suspend fun refresh() {
-                library = withContext(Dispatchers.IO) {
+                val result = withContext(Dispatchers.IO) {
                     directory.listFiles().orEmpty().filter { it.name.matches(Regex("[a-f0-9]{64}\\.(epub|cbz)")) }
                         .mapNotNull { runCatching { Books.inspect(it, it.nameWithoutExtension).let { book -> if (book.comic) book.copy(title = prefs.getString("comicTitle:${book.id}", book.title) ?: book.title) else book } }.getOrNull() }
-                        .sortedBy { it.title.lowercase() }
+                        .sortedBy { it.title.lowercase() }.let { books ->
+                            val times = books.associate { book -> book.id to File(directory, book.id + if (book.comic) ".cbz" else ".epub").lastModified().coerceAtLeast(0L) }
+                            val edit = prefs.edit()
+                            val added = times.mapValues { (id, time) ->
+                                val key = "libraryAdded:$id"
+                                if (prefs.contains(key)) prefs.getLong(key, time) else time.also { edit.putLong(key, it) }
+                            }
+                            edit.apply()
+                            Triple(books, added, organisationStore.load())
+                        }
+                }
+                library = result.first; addedTimes = result.second; organisation = result.third
+            }
+            fun changeOrganisation(action: (LibraryOrganisation) -> LibraryOrganisation) {
+                if (busy) return
+                busy = true
+                scope.launch {
+                    try { organisation = withContext(Dispatchers.IO) { organisationStore.change(action) }; error = "" }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: Exception) { error = e.message ?: "Unable to update library" }
+                    finally { busy = false }
                 }
             }
             fun open(book: Publication) {
-                getSharedPreferences("reader", MODE_PRIVATE).edit().putString("last", book.id).apply()
+                prefs.edit().putString("last", book.id).putLong("libraryRead:${book.id}", System.currentTimeMillis()).apply()
                 if (book.comic) comicBook = book else startActivity(Intent(this@MainActivity, ReaderActivity::class.java).putExtra("book_id", book.id))
             }
             var update by remember { mutableStateOf<JSONObject?>(null) }
@@ -169,6 +192,19 @@ class MainActivity : ComponentActivity() {
                                     val editor = prefs.edit()
                                     for (key in values.keys()) {
                                         val value = values.get(key)
+                                        if (key == LibraryRules.KEY) {
+                                            require(value is String) { "Invalid library organisation in backup" }
+                                            editor.putString(key, LibraryRules.mergeBackup(prefs.getString(key, LibraryOrganisationStore.EMPTY) ?: LibraryOrganisationStore.EMPTY, value))
+                                            continue
+                                        }
+                                        if (key.matches(Regex("library(Added|Read):[a-f0-9]{64}")) && value is Number) {
+                                            val time = value.toLong()
+                                            require(time >= 0 && value.toDouble().isFinite() && value.toDouble() == time.toDouble())
+                                            val local = prefs.getLong(key, 0L)
+                                            val merged = if (key.startsWith("libraryRead:")) maxOf(time, local) else if (!prefs.contains(key)) time else minOf(time, local)
+                                            editor.putLong(key, merged)
+                                            continue
+                                        }
                                         if (key == VocabularyRules.KEY) {
                                             require(value is String) { "Invalid vocabulary in backup" }
                                             editor.putString(key, VocabularyRules.mergeBackup(prefs.getString(key, "[]") ?: "[]", value))
@@ -195,6 +231,12 @@ class MainActivity : ComponentActivity() {
                                             key == "readerProgressMode" && value is Int && value in 0..2 -> editor.putInt(key, value)
                                             key == "readerProgressFields" && value is Int && value in 0..7 -> editor.putInt(key, value)
                                             key == "readerProgressRemaining" && value is Boolean -> editor.putBoolean(key, value)
+                                            key == "libraryAscending" && value is Boolean -> editor.putBoolean(key, value)
+                                            key == "librarySort" && value is String && LibrarySort.entries.any { it.name == value } -> editor.putString(key, value)
+                                            key == "libraryGroup" && value is String && LibraryGroup.entries.any { it.name == value } -> editor.putString(key, value)
+                                            key == "libraryView" && value is String && LibraryView.entries.any { it.name == value } -> editor.putString(key, value)
+                                            key == "libraryFilter" && value is String && LibraryFilter.entries.any { it.name == value } -> editor.putString(key, value)
+                                            key == "libraryFormat" && value is String && LibraryFormat.entries.any { it.name == value } -> editor.putString(key, value)
                                             key.matches(Regex("dictionarySearchAll:[a-f0-9]{64}")) && value is Boolean -> editor.putBoolean(key, value)
                                             key.matches(Regex("dictionaryLanguage:[a-f0-9]{64}")) && value is String && value in DictionaryCatalog.languages -> editor.putString(key, value)
                                             key.matches(Regex("editionPages:[a-f0-9]{64}")) && value is Int && ReaderPageProgress.validEditionCount(value) -> editor.putInt(key, value)
@@ -242,15 +284,23 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            val last = remember(revision, library) { library.firstOrNull { it.id == prefs.getString("last", null) } }
-            val filtered = library.filter { it.title.contains(query, true) || it.author.contains(query, true) }
             fun progress(book: Publication): Float? {
-                if (book.comic) return (prefs.getInt("comicPage:${book.id}", 0) + 1).toFloat() / book.spine.size
+                if (book.comic) {
+                    if (!prefs.contains("comicPage:${book.id}") || book.spine.isEmpty()) return null
+                    return ((prefs.getInt("comicPage:${book.id}", 0) + 1).toFloat() / book.spine.size).coerceIn(0f, 1f)
+                }
                 return runCatching {
                     val locations = JSONObject(prefs.getString("locator:${book.id}", null) ?: return null).getJSONObject("locations")
                     locations.getDouble("totalProgression").toFloat().coerceIn(0f, 1f)
                 }.getOrNull()
             }
+            val libraryItems = remember(revision, library, organisation, addedTimes) {
+                val data = organisation.books.associateBy { it.id }
+                library.map { book -> LibraryItem(book, data[book.id], progress(book), addedTimes[book.id] ?: 0L, prefs.getLong("libraryRead:${book.id}", 0L)) }
+            }
+            val displayBooks = libraryItems.map { it.book.copy(title = it.title, author = it.author) }
+            val last = remember(revision, displayBooks) { displayBooks.firstOrNull { it.id == prefs.getString("last", null) } }
+            val filtered = LibraryRules.filter(libraryItems, query, LibraryFilter.ALL, LibraryFormat.ALL).map { it.book.copy(title = it.title, author = it.author) }
             MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFFA8C88C), background = Color(0xFF141715), surface = Color(0xFF202620))) {
                 removeBook?.let { book -> AlertDialog(onDismissRequest = { removeBook = null }, title = { Text("Remove publication?") }, text = { Text("Remove " + book.title + " from this device? Server and original files are untouched. Reading progress is retained.") }, confirmButton = { TextButton(onClick = { removeBook = null; scope.launch { try { withContext(Dispatchers.IO) { val file = File(directory, book.id + if (book.comic) ".cbz" else ".epub"); check(!file.exists() || file.delete()) { "Cannot remove publication" }; File(cacheDir, "epub-covers-v1/" + book.id + ".png").delete() }; refresh() } catch (e: Exception) { error = e.message ?: "Removal failed" } } }) { Text("Remove") } }, dismissButton = { TextButton(onClick = { removeBook = null }) { Text("Cancel") } }) }
                 val activeComic = comicBook
@@ -270,7 +320,7 @@ class MainActivity : ComponentActivity() {
                         if (update != null) TextButton(onClick = { tab = 2 }) { Text("GoblinReader update available") }
                         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                         if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
-                        if (tab < 2) OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp), singleLine = true, placeholder = { Text("Search titles or authors") })
+                        if (tab < 2) OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp), singleLine = true, placeholder = { Text("Search titles, authors, genres or series") })
                         when (tab) {
                             0 -> LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                                 if (query.isBlank() && last != null) item {
@@ -298,14 +348,14 @@ class MainActivity : ComponentActivity() {
                                 if (query.isBlank()) item {
                                     Text("Recently added", style = MaterialTheme.typography.titleLarge)
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
-                                        items(library.sortedByDescending { File(directory, it.id + if (it.comic) ".cbz" else ".epub").lastModified() }.take(12), key = { it.id }) { book -> BookTile(book, progress(book), Modifier.width(116.dp)) { open(book) } }
+                                        items(displayBooks.sortedByDescending { addedTimes[it.id] ?: 0L }.take(12), key = { it.id }) { book -> BookTile(book, progress(book), Modifier.width(116.dp)) { open(book) } }
                                     }
                                 }
                                 if (filtered.isEmpty()) item { Text("No books found. Import an EPUB to begin.") }
                             }
-                            1 -> LazyVerticalGrid(columns = GridCells.Adaptive(116.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                                gridItems(filtered, key = { it.id }) { book -> BookTile(book, progress(book), Modifier.fillMaxWidth(), { removeBook = book }) { open(book) } }
-                            }
+                            1 -> LibraryBrowser(libraryItems, organisation, prefs, query, busy, ::changeOrganisation,
+                                cover = { book, modifier -> Cover(book, modifier) }, open = { open(it) }, remove = { removeBook = it },
+                                modifier = Modifier.weight(1f))
                             3 -> ServerLibrary(this@MainActivity, directory, { refresh() }, { open(it) })
                             else -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Text("GoblinReader", style = MaterialTheme.typography.titleLarge)
