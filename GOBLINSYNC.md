@@ -1,0 +1,13 @@
+# GoblinSync S3 — GoblinReader alpha.50
+
+The engine-enabled signed build uses GoblinEngine 0.4.0-alpha.2. Open Settings → GoblinSync, connect to the S2 HTTPS server using the vault access token and recovery key, create a backup, then optionally enable scheduled backup. The library screen closes when entering sync settings; reopen the app afterwards so no stale in-memory library remains.
+
+The encrypted snapshot contains whitelisted reader preferences, exact-content-ID locators, comic positions, marks/highlights/notes, vocabulary, Personal Codex notes and entity overrides, library organisation, and reading sessions. EPUB/CBZ files, server credentials, custom dictionary databases, downloaded packs, generated indices and caches are excluded. Retain your own publication files on your computer/NAS and reimport the exact same bytes to match restored content IDs. This is not a full library file sync.
+
+Recovery accepts missing positions, retains local appearance settings and uses existing validated merge rules for annotations and library records. Differing existing positions or incompatible same-book Codex edit histories reject recovery before writes. Do not bypass these conflicts by forcing a revision. Session history merges by event ID. A local metadata-only safety ZIP is written before the existing rollback-aware restore transaction. No recovery while a reader/library activity is live. Background work never applies remote data. Snapshot maximum is 32 MiB; the existing safety ZIP metadata limit is 16 MiB.
+
+Public no-engine builds remain available; the signed release already enables the engine. Recovery of an existing device with divergent positions is not yet a seamless handoff. No book downloads or app-to-app metadata propagation are added in this phase. Keep independent backups. Device acceptance, authenticated engine-build validation and signed upgrade checks remain required.
+
+## Test plan
+
+Use two disposable installations, same S2 vault, identical test EPUB bytes. Save a position, note, highlight, vocabulary entry and Codex note on the first. Back up, restore on the second, import the identical file, and verify recovered records. Repeat recovery and verify no duplicate sessions or notes. Create conflicting positions and verify recovery refuses to overwrite. Verify background jobs only upload, Wi-Fi restrictions, offline retry, reinstallation and key retention. Never clear your sole real library.

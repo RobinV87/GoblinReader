@@ -61,6 +61,10 @@ Track existing wishlist [issue #2](https://github.com/RobinV87/GoblinReader/issu
 - Deferred beyond 1.0: dedicated fixed-layout EPUB/PDF support, automatic panel detection and advanced webtoon rendering. Existing vertical scroll remains supported.
 - [ ] Verify phone/tablet portrait and landscape, large archives, bounded cache/prefetch, safe archive handling and low-memory recovery.
 
+## GoblinSync S3 — Metadata recovery pilot
+
+Alpha.50 proposes encrypted reading-data backup and explicit recovery through GoblinEngine 0.4.0-alpha.2. See GOBLINSYNC.md. Publication-file transfers and full cross-device conflict resolution remain future work; device acceptance is pending.
+
 ## Phase 7E — Release hardening
 
 Alpha.48 proposes checksummed backup v2 with v1 import, staged validation, rollback on ordinary failures, ordered user Codex override backups, and durable reading anchors during temporary lookups. See DATA_INTEGRITY.md. Acceptance is not complete until CI and physical-device tests pass.
