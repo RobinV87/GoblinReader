@@ -309,10 +309,6 @@ class MainActivity : ComponentActivity() {
                                 Text("GoblinReader", style = MaterialTheme.typography.titleLarge)
                                 Text("Local library · ${library.size} books")
                                 Text("Reading preferences are available inside each book.")
-                                OutlinedButton(onClick = { startActivity(Intent(this@MainActivity, VocabularyActivity::class.java)) }) { Text("My vocabulary") }
-                                OutlinedButton(onClick = { startActivity(Intent(this@MainActivity, CustomDictionaryActivity::class.java)) }) { Text("Custom dictionaries") }
-                                Button(enabled = !busy, onClick = { backupPicker.launch("GoblinReader-backup.zip") }) { Text("Export library backup") }
-                                OutlinedButton(enabled = !busy, onClick = { restorePicker.launch(arrayOf("application/zip", "application/octet-stream")) }) { Text("Restore library backup") }
                                 HorizontalDivider()
                                 Text("GoblinSync", style = MaterialTheme.typography.titleLarge)
                                 if (readerSyncAvailable()) {
@@ -324,6 +320,10 @@ class MainActivity : ComponentActivity() {
                                     Text("GoblinSync is unavailable in this standalone build. Install the official signed release to use the vault.")
                                 }
                                 HorizontalDivider()
+                                OutlinedButton(onClick = { startActivity(Intent(this@MainActivity, VocabularyActivity::class.java)) }) { Text("My vocabulary") }
+                                OutlinedButton(onClick = { startActivity(Intent(this@MainActivity, CustomDictionaryActivity::class.java)) }) { Text("Custom dictionaries") }
+                                Button(enabled = !busy, onClick = { backupPicker.launch("GoblinReader-backup.zip") }) { Text("Export library backup") }
+                                OutlinedButton(enabled = !busy, onClick = { restorePicker.launch(arrayOf("application/zip", "application/octet-stream")) }) { Text("Restore library backup") }
                                 Text("Installed version: " + packageManager.getPackageInfo(packageName, 0).versionName.orEmpty())
                                 Text(updateStatus)
                                 TextButton(onClick = { scope.launch { checkUpdate() } }) { Text("Check for updates") }
