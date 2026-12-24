@@ -129,6 +129,7 @@ class MainActivity : ComponentActivity() {
             }
             LaunchedEffect(Unit) {
                 refresh()
+                withContext(Dispatchers.IO) { queueReaderSync(applicationContext) }
                 checkUpdate()
 
             }
