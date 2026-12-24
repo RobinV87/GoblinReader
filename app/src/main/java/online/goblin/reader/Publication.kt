@@ -7,7 +7,7 @@ import java.util.zip.ZipFile
 import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Element
 
-data class Publication(val id: String, val title: String, val spine: List<String>, val author: String = "", val coverPath: String? = null, val identifiers: List<String> = emptyList(), val comic: Boolean = false, val genres: List<String> = emptyList(), val series: String = "", val seriesNumber: Double? = null)
+data class Publication(val id: String, val title: String, val spine: List<String>, val author: String = "", val coverPath: String? = null, val identifiers: List<String> = emptyList(), val comic: Boolean = false, val genres: List<String> = emptyList(), val series: String = "", val seriesNumber: Double? = null, val comicRtl: Boolean = false, val comicSinglePages: Set<Int> = emptySet())
 object Books {
     const val LIMIT = 128L * 1024 * 1024
     fun copyBounded(input: InputStream, output: OutputStream, limit: Long = LIMIT) {
@@ -77,10 +77,14 @@ object Books {
         } }.getOrNull()
         fun field(name: String): String = info?.elements(name)?.firstOrNull()?.textContent?.trim().orEmpty()
         val number = field("Number").toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.0..100000.0 }
+        val pageNodes = info?.elements("Page").orEmpty()
+        val singlePages = pageNodes.filter { it.getAttribute("DoublePage").equals("true", true) }
+            .mapNotNull { it.getAttribute("Image").toIntOrNull() }.filter { it in pages.indices }.toSet()
         return Publication(id, field("Title").ifBlank { title }.take(500), pages, author = field("Writer").take(500),
             coverPath = pages.first(), comic = true,
             genres = field("Genre").split(',').map { it.trim().take(120) }.filter { it.isNotBlank() }.distinct().take(32),
-            series = field("Series").take(200), seriesNumber = number)
+            series = field("Series").take(200), seriesNumber = number,
+            comicRtl = field("Manga").equals("YesAndRightToLeft", true), comicSinglePages = singlePages)
     }
     private fun inspectEpub(file: File, id: String): Publication = ZipFile(file).use { zip ->
         require(zip.size() <= 10000) { "Too many archive entries" }
