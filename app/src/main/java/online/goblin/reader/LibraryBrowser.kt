@@ -15,6 +15,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -182,8 +184,8 @@ internal fun LibraryBrowser(
                     }
                     @Composable fun actions() {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = { toggle(book.id) }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text(if (isSelected) "✓" else "Select", style = MaterialTheme.typography.labelSmall) }
-                            TextButton(enabled = !busy, onClick = { menuBook = item }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("⋮", style = MaterialTheme.typography.titleMedium) }
+                            IconButton(onClick = { toggle(book.id) }, modifier = Modifier.size(48.dp).semantics { contentDescription = if (isSelected) "Deselect " + item.title else "Select " + item.title }) { Text(if (isSelected) "☑" else "☐", style = MaterialTheme.typography.titleLarge) }
+                            IconButton(enabled = !busy, onClick = { menuBook = item }, modifier = Modifier.size(48.dp).semantics { contentDescription = "Options for " + item.title }) { Text("⋮", style = MaterialTheme.typography.titleLarge) }
                         }
                     }
                     if (display == LibraryView.GRID) Column(Modifier.padding(6.dp)) {
@@ -216,7 +218,7 @@ internal fun LibraryBrowser(
     if (newFolder || editingFolder != null) {
         val original = editingFolder
         var name by remember(original?.id, newFolder) { mutableStateOf(original?.name.orEmpty()) }
-        var parent by remember(original?.id, newFolder) { mutableStateOf(original?.let { LibraryRules.parent(state, it) } ?: currentFolder?.id) }
+        var parent by remember(original?.id, newFolder) { mutableStateOf(if (original == null) currentFolder?.id else LibraryRules.parent(state, original)) }
         val allowed = active.filter { original == null || it.id !in LibraryRules.descendants(state, original.id) }.sortedBy { path(it) }
         AlertDialog(onDismissRequest = { newFolder = false; editingFolder = null }, title = { Text(if (original == null) "New folder" else "Edit folder") }, text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
