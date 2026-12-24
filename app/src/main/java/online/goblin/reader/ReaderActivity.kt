@@ -110,6 +110,68 @@ class ReaderActivity : FragmentActivity() {
     private var brainStatusText: String = "Book Brain not indexed yet"
     private val brainSummaryProvider: BookBrainSummaryProvider =
         DeterministicBookBrainSummaryProvider
+    private var midnightActive = false
+    private val midnightHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var midnightForeground = false
+    private val midnightCheck = object : Runnable {
+        override fun run() {
+            if (!midnightForeground) return
+            // Do not change the palette behind an open dialog or a floating selection toolbar.
+            // Re-evaluate immediately when the reader regains focus.
+            if (hasWindowFocus()) refreshMidnight()
+            midnightHandler.postDelayed(this, 15_000L)
+        }
+    }
+
+    private fun midnightPolicy() = MidnightMode.policy(prefs.getString("midnightPolicy", null))
+    private fun shouldUseMidnight(): Boolean {
+        val now = java.time.LocalTime.now()
+        return MidnightMode.active(midnightPolicy(), now.hour * 60 + now.minute,
+            prefs.getInt("midnightStart", MidnightMode.DEFAULT_START),
+            prefs.getInt("midnightEnd", MidnightMode.DEFAULT_END))
+    }
+
+    private fun refreshMidnight(force: Boolean = false) {
+        val next = shouldUseMidnight()
+        if (!force && next == midnightActive) return
+        midnightActive = next
+        if (!::root.isInitialized || !::controls.isInitialized) return
+        // Changing colours does not navigate or write a new reading locator.
+        applyChrome()
+        navigator?.submitPreferences(preferences())
+        refreshHighlights()
+    }
+
+    private fun readerBrightness(): Float = if (midnightActive) {
+        MidnightMode.brightness(prefs.getInt("midnightBrightness", MidnightMode.DEFAULT_BRIGHTNESS))
+    } else prefs.getInt("paperBrightness", -1).let { if (it < 0) -1f else it.coerceIn(1, 100) / 100f }
+
+    private val midnightUiContext by lazy { android.view.ContextThemeWrapper(this, R.style.MidnightAlertDialog) }
+    private fun readerUiContext(): android.content.Context = if (midnightActive) midnightUiContext else this
+
+    // All reader dialogs use a dark Android theme when Midnight is active. Their
+    // separate windows also receive the same brightness and extra-dim overlay.
+    private fun readerDialog(): AlertDialog.Builder {
+        if (!midnightActive) return AlertDialog.Builder(this)
+        return object : AlertDialog.Builder(this, R.style.MidnightAlertDialog) {
+            override fun create(): AlertDialog {
+                return super.create().also { dialog ->
+                    dialog.setOnShowListener {
+                        dialog.window?.apply {
+                            attributes = attributes.apply { screenBrightness = readerBrightness() }
+                            decorView.foreground = android.graphics.drawable.ColorDrawable(brainTheme().overlayColor)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun exitMidnight() {
+        prefs.edit().putString("midnightPolicy", MidnightPolicy.OFF.name).apply()
+        refreshMidnight(force = true)
+    }
+
     private var focused = false
     private var centerTap = false
     private var pendingFocusToggle: Runnable? = null
@@ -198,13 +260,15 @@ class ReaderActivity : FragmentActivity() {
     }
 
     private fun applyChrome() {
-        val theme = ReaderThemes[prefs.getInt("theme", 0)]
+        val theme = brainTheme()
         root.foreground = android.graphics.drawable.ColorDrawable(theme.overlayColor)
-        window.attributes = window.attributes.apply { screenBrightness = prefs.getInt("paperBrightness", -1).let { if (it < 0) -1f else it / 100f } }
+        window.attributes = window.attributes.apply { screenBrightness = readerBrightness() }
         val bg = theme.chromeBackgroundColor
         val fg = theme.chromeForegroundColor
         val muted = androidx.core.graphics.ColorUtils.blendARGB(fg, bg, 0.30f)
         root.setBackgroundColor(bg)
+        pageFrame.setBackgroundColor(bg)
+        container.setBackgroundColor(bg)
         status.setTextColor(fg)
         progressLabel.setTextColor(muted)
         pageDetails.setTextColor(muted)
@@ -214,6 +278,7 @@ class ReaderActivity : FragmentActivity() {
         controls.setBackgroundColor(androidx.core.graphics.ColorUtils.blendARGB(bg, fg, 0.035f))
         for (i in 0 until controls.childCount) (controls.getChildAt(i) as? Button)?.apply {
             val tool = tag as ReaderTool
+            contentDescription = if (tool == ReaderTool.SETTINGS && midnightActive) "Reading settings. Long press to exit Midnight mode" else tool.accessibilityLabel
             val color = if (tool == ReaderTool.CODEX) brainAccent() else fg
             setTextColor(color)
             setCompoundDrawablesWithIntrinsicBounds(null, ReaderToolIcon(tool, color, dp(22)), null, null)
@@ -283,20 +348,22 @@ class ReaderActivity : FragmentActivity() {
         id = intent.getStringExtra("book_id").orEmpty()
         if (!id.matches(Regex("[a-f0-9]{64}"))) { finish(); return }
         sessions = ReadingSessions(this, id)
+        midnightActive = shouldUseMidnight()
+        if (midnightActive) window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.BLACK))
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
         root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        status = TextView(this).apply {
+        status = TextView(readerUiContext()).apply {
             text = "Opening book…"
             textSize = 14f
             setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
-        progressLabel = TextView(this).apply {
+        progressLabel = TextView(readerUiContext()).apply {
             textSize = 12f
             visibility = View.GONE
             setPadding(dp(12), 0, 0, 0)
@@ -310,7 +377,7 @@ class ReaderActivity : FragmentActivity() {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         root.addView(readingProgress, LinearLayout.LayoutParams(-1, dp(2)))
-        pageDetails = TextView(this).apply {
+        pageDetails = TextView(readerUiContext()).apply {
             textSize = 11f
             gravity = Gravity.CENTER
             setPadding(dp(12), dp(3), dp(12), dp(4))
@@ -328,7 +395,7 @@ class ReaderActivity : FragmentActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             visibility = View.GONE
-            addView(Button(this@ReaderActivity).apply {
+            addView(Button(readerUiContext()).apply {
                 text = "‹  Return to reading"
                 isAllCaps = false
                 textSize = 13f
@@ -339,7 +406,7 @@ class ReaderActivity : FragmentActivity() {
                 stateListAnimator = null
                 setOnClickListener { goBackToReadingPosition() }
             }, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(Button(this@ReaderActivity).apply {
+            addView(Button(readerUiContext()).apply {
                 text = "Dismiss"
                 isAllCaps = false
                 textSize = 12f
@@ -359,7 +426,7 @@ class ReaderActivity : FragmentActivity() {
         root.addView(toolbarRule, LinearLayout.LayoutParams(-1, dp(1)))
         controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         fun button(tool: ReaderTool, action: () -> Unit) {
-            controls.addView(Button(this).apply {
+            controls.addView(Button(readerUiContext()).apply {
                 tag = tool
                 text = tool.label
                 contentDescription = tool.accessibilityLabel
@@ -384,6 +451,9 @@ class ReaderActivity : FragmentActivity() {
         button(ReaderTool.CODEX) { showBookBrain() }
         button(ReaderTool.NOTES) { showMarks() }
         button(ReaderTool.SETTINGS) { showSettings() }
+        controls.getChildAt(controls.childCount - 1).setOnLongClickListener {
+            if (midnightActive) { exitMidnight(); Toast.makeText(this, "Midnight off", Toast.LENGTH_SHORT).show(); true } else false
+        }
         root.addView(pageDetails, LinearLayout.LayoutParams(-1, -2))
         root.addView(controls, LinearLayout.LayoutParams(-1, -2))
         setContentView(root)
@@ -978,7 +1048,7 @@ class ReaderActivity : FragmentActivity() {
         label: String,
         evidence: BrainEvidence,
         dismiss: () -> Unit,
-    ): Button = Button(this).apply {
+    ): Button = Button(readerUiContext()).apply {
         text = "$label\n${evidence.chapter}\n${evidence.text}"
         isAllCaps = false
         gravity = Gravity.START or Gravity.CENTER_VERTICAL
@@ -1000,7 +1070,7 @@ class ReaderActivity : FragmentActivity() {
     }
 
     private fun dialogText(text: String, size: Float = 15f, bold: Boolean = false): TextView =
-        TextView(this).apply {
+        TextView(readerUiContext()).apply {
             this.text = text
             textSize = size
             setPadding(0, dp(6), 0, dp(6))
@@ -1008,7 +1078,7 @@ class ReaderActivity : FragmentActivity() {
         }
 
     private fun passageButton(label: String, occurrence: SearchOccurrence, dismiss: () -> Unit): Button =
-        Button(this).apply {
+        Button(readerUiContext()).apply {
             // Only label what the reader cannot already see: recovery match
             // kinds and non-body roles. "Spelling variant · body" is noise.
             val matchNote = when (occurrence.matchKind) {
@@ -1044,17 +1114,17 @@ class ReaderActivity : FragmentActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(8))
         }
-        val queryInput = EditText(this).apply {
+        val queryInput = EditText(readerUiContext()).apply {
             hint = "Word or phrase"
             setText(prefill)
             setSelection(text.length)
             isSingleLine = true
         }
-        val wholeWord = CheckBox(this).apply {
+        val wholeWord = CheckBox(readerUiContext()).apply {
             text = "Whole word (variants and known aliases still match)"
             isChecked = true
         }
-        val wholeBook = CheckBox(this).apply {
+        val wholeBook = CheckBox(readerUiContext()).apply {
             text = "Search whole book (includes future spoilers)"
             isChecked = false
         }
@@ -1072,11 +1142,11 @@ class ReaderActivity : FragmentActivity() {
         val resultStatus = dialogText("", 14f, bold = true)
         val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val actionRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val searchButton = Button(this).apply {
+        val searchButton = Button(readerUiContext()).apply {
             text = "Search"
             isAllCaps = false
         }
-        val contextButton = Button(this).apply {
+        val contextButton = Button(readerUiContext()).apply {
             text = "Who / What is this?"
             isAllCaps = false
         }
@@ -1090,7 +1160,7 @@ class ReaderActivity : FragmentActivity() {
         layout.addView(resultStatus)
         layout.addView(results)
 
-        val dialog = AlertDialog.Builder(this)
+        val dialog = readerDialog()
             .setTitle("Search in book")
             .setView(ScrollView(this).apply { addView(layout) })
             .setNegativeButton("Close", null)
@@ -1160,14 +1230,14 @@ class ReaderActivity : FragmentActivity() {
                     }
                     if (outcome.totalCount == 0) {
                         if (!includeRecovery) {
-                            results.addView(Button(this@ReaderActivity).apply {
+                            results.addView(Button(readerUiContext()).apply {
                                 text = "Try partial / similar spellings up to here"
                                 isAllCaps = false
                                 setOnClickListener { runSearch(includeRecovery = true) }
                             }, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(8) })
                         }
                         if (!wholeBook.isChecked) {
-                            results.addView(Button(this@ReaderActivity).apply {
+                            results.addView(Button(readerUiContext()).apply {
                                 text = "Search whole book (future spoilers)"
                                 isAllCaps = false
                                 setOnClickListener {
@@ -1201,9 +1271,11 @@ class ReaderActivity : FragmentActivity() {
         if (prefill.isNotBlank()) runSearch()
     }
 
-    private fun brainTheme() = ReaderThemes[prefs.getInt("theme", 0)]
+    private fun brainTheme() = if (midnightActive) MidnightMode.theme(
+        prefs.getInt("midnightInkColor", 0), prefs.getInt("midnightInk", MidnightMode.DEFAULT_INK),
+        prefs.getInt("midnightDim", MidnightMode.DEFAULT_DIM)) else ReaderThemes[prefs.getInt("theme", 0)]
 
-    private fun brainAccent(): Int = if (brainTheme().darkChrome) 0xFFA8D6A0.toInt() else 0xFF38653D.toInt()
+    private fun brainAccent(): Int = if (midnightActive) brainTheme().chromeForegroundColor else if (brainTheme().darkChrome) 0xFFA8D6A0.toInt() else 0xFF38653D.toInt()
 
     private fun brainSurface(selected: Boolean = false): GradientDrawable {
         val theme = brainTheme()
@@ -1291,7 +1363,7 @@ class ReaderActivity : FragmentActivity() {
             setPadding(dp(16), dp(8), dp(16), dp(8))
         }
         val statusText = dialogText(brainStatusText, 13f)
-        val searchInput = EditText(this).apply {
+        val searchInput = EditText(readerUiContext()).apply {
             hint = "Search your book…"
             isSingleLine = true
         }
@@ -1299,14 +1371,14 @@ class ReaderActivity : FragmentActivity() {
         val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         layout.addView(statusText)
         layout.addView(searchInput)
-        val personalNotesButton = Button(this).apply { text = "Personal Codex · my notes" }
+        val personalNotesButton = Button(readerUiContext()).apply { text = "Personal Codex · my notes" }
         layout.addView(personalNotesButton)
         layout.addView(android.widget.HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             addView(filterRow)
         })
         layout.addView(results)
-        val dialog = AlertDialog.Builder(this)
+        val dialog = readerDialog()
             .setCustomTitle(brainDialogTitle("Living Codex"))
             .setView(ScrollView(this).apply { addView(layout) })
             .setNegativeButton("Close", null)
@@ -1344,7 +1416,7 @@ class ReaderActivity : FragmentActivity() {
                         results.addView(dialogText("Nothing known here yet at this point in the book."))
                     }
                     entries.take(100).forEach { entry ->
-                        results.addView(Button(this@ReaderActivity).apply {
+                        results.addView(Button(readerUiContext()).apply {
                             text = buildString {
                                 append(entry.entity.name)
                                 append(" · ").append(entry.entity.type.label)
@@ -1365,7 +1437,7 @@ class ReaderActivity : FragmentActivity() {
                             }
                         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
                     }
-                    results.addView(Button(this@ReaderActivity).apply {
+                    results.addView(Button(readerUiContext()).apply {
                         text = "Rebuild Book Brain"
                         isAllCaps = false
                         setOnClickListener {
@@ -1403,7 +1475,7 @@ class ReaderActivity : FragmentActivity() {
             "Concepts" to BrainEntityType.CONCEPT,
             "Other" to BrainEntityType.UNKNOWN,
         ).forEach { (label, type) ->
-            filterRow.addView(Button(this).apply {
+            filterRow.addView(Button(readerUiContext()).apply {
                 text = label
                 isAllCaps = false
                 isSelected = type == selectedType
@@ -1439,17 +1511,17 @@ class ReaderActivity : FragmentActivity() {
         val actions = mutableListOf("Rename", "Hide entity")
         if (entity.aliases.isNotEmpty()) actions += "Split an alias"
         actions += "Merge into another entity"
-        AlertDialog.Builder(this)
+        readerDialog()
             .setTitle("Edit ${entity.name}")
             .setItems(actions.toTypedArray()) { _, which ->
                 when (actions[which]) {
                     "Rename" -> {
-                        val input = EditText(this).apply {
+                        val input = EditText(readerUiContext()).apply {
                             setText(entity.name)
                             setSelection(text.length)
                             isSingleLine = true
                         }
-                        AlertDialog.Builder(this)
+                        readerDialog()
                             .setTitle("Rename entity")
                             .setView(input)
                             .setNegativeButton("Cancel", null)
@@ -1480,7 +1552,7 @@ class ReaderActivity : FragmentActivity() {
                     }
                     "Split an alias" -> {
                         val aliases = entity.aliases.map { it.name }.toTypedArray()
-                        AlertDialog.Builder(this)
+                        readerDialog()
                             .setTitle("Split alias")
                             .setItems(aliases) { _, aliasIndex ->
                                 val alias = aliases[aliasIndex]
@@ -1507,7 +1579,7 @@ class ReaderActivity : FragmentActivity() {
                                 .take(50)
                         }
                         val names = candidates.map { it.entity.name }.toTypedArray()
-                        AlertDialog.Builder(this@ReaderActivity)
+                        readerDialog()
                             .setTitle("Merge ${entity.name} into")
                             .setItems(names) { _, candidateIndex ->
                                 val target = candidates[candidateIndex].entity
@@ -1556,7 +1628,7 @@ class ReaderActivity : FragmentActivity() {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
         }
-        val toggle = Button(this).apply {
+        val toggle = Button(readerUiContext()).apply {
             text = "$label  ▾"
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             setOnClickListener {
@@ -1589,15 +1661,15 @@ class ReaderActivity : FragmentActivity() {
         var kind = existing?.kind ?: PersonalCodexRules.NOTE
         var source = existing?.sourceLocator.orEmpty()
         var excerpt = existing?.excerpt.orEmpty()
-        val type = Button(this).apply { text = PersonalCodexRules.kinds.getValue(kind) }
+        val type = Button(readerUiContext()).apply { text = PersonalCodexRules.kinds.getValue(kind) }
         layout.addView(type)
         type.setOnClickListener {
             val keys = PersonalCodexRules.kinds.keys.toList()
-            AlertDialog.Builder(this).setTitle("Entry type").setItems(keys.map { PersonalCodexRules.kinds.getValue(it) }.toTypedArray()) { _, index ->
+            readerDialog().setTitle("Entry type").setItems(keys.map { PersonalCodexRules.kinds.getValue(it) }.toTypedArray()) { _, index ->
                 kind = keys[index]; type.text = PersonalCodexRules.kinds.getValue(kind)
             }.setNegativeButton("Cancel", null).show()
         }
-        val input = EditText(this).apply {
+        val input = EditText(readerUiContext()).apply {
             hint = "Your thoughts, observations or theories"
             setText(existing?.text.orEmpty())
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
@@ -1634,7 +1706,7 @@ class ReaderActivity : FragmentActivity() {
                     }
                     if (editor?.isShowing != true) return@launch
                     if (highlights.isEmpty()) Toast.makeText(this@ReaderActivity, "No verified highlights in this reading scope", Toast.LENGTH_SHORT).show()
-                    else AlertDialog.Builder(this@ReaderActivity).setTitle("Choose a highlighted passage")
+                    else readerDialog().setTitle("Choose a highlighted passage")
                         .setItems(highlights.map { it.excerpt.take(160) }.toTypedArray()) { _, index -> attach(highlights[index].locator) }
                         .setNegativeButton("Cancel", null).show()
                 } catch (e: CancellationException) { throw e }
@@ -1644,7 +1716,7 @@ class ReaderActivity : FragmentActivity() {
         lexiconAction(layout, "Detach passage") { source = ""; excerpt = ""; updateQuote() }
         val error = codexText("", 13f, muted = true)
         layout.addView(error)
-        val sheet = AlertDialog.Builder(this).setCustomTitle(brainDialogTitle(if (existing == null) "New Codex note" else "Edit Codex note"))
+        val sheet = readerDialog().setCustomTitle(brainDialogTitle(if (existing == null) "New Codex note" else "Edit Codex note"))
             .setView(ScrollView(this).apply { addView(layout) })
             .setPositiveButton("Save", null).setNegativeButton("Cancel", null).create()
         editor = sheet
@@ -1690,14 +1762,14 @@ class ReaderActivity : FragmentActivity() {
         if (row.text.isNotBlank()) card.addView(codexText(row.text, 16f))
         if (row.excerpt.isNotBlank()) card.addView(codexText("“${row.excerpt}”", 14f, muted = true))
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        actions.addView(Button(this).apply {
+        actions.addView(Button(readerUiContext()).apply {
             text = "Edit"
             setOnClickListener { showCodexNoteEditor(row.entityId, row.entityName, anchor, cutoff, wholeBook, row, refresh) }
         }, LinearLayout.LayoutParams(0, -2, 1f))
-        actions.addView(Button(this).apply {
+        actions.addView(Button(readerUiContext()).apply {
             text = "Delete"
             setOnClickListener {
-                AlertDialog.Builder(this@ReaderActivity).setTitle("Delete personal note?")
+                readerDialog().setTitle("Delete personal note?")
                     .setMessage("This does not change the book, highlights or generated Codex facts.")
                     .setNegativeButton("Cancel", null).setPositiveButton("Delete") { _, _ ->
                         lifecycleScope.launch {
@@ -1767,9 +1839,9 @@ class ReaderActivity : FragmentActivity() {
                     }
                     if (!dialog.isShowing) return@launch
                     if (candidates.isEmpty()) Toast.makeText(this@ReaderActivity, "No other visible notes to reassign", Toast.LENGTH_SHORT).show()
-                    else AlertDialog.Builder(this@ReaderActivity).setTitle("Move a note to ${entity.name}")
+                    else readerDialog().setTitle("Move a note to ${entity.name}")
                         .setItems(candidates.map { it.entityName + " · " + it.text.ifBlank { it.excerpt }.take(100) }.toTypedArray()) { _, index ->
-                            AlertDialog.Builder(this@ReaderActivity).setTitle("Reassign note?")
+                            readerDialog().setTitle("Reassign note?")
                                 .setMessage("Move this note to ${entity.name}? Its original label is kept and its spoiler boundary is preserved or advanced.")
                                 .setNegativeButton("Cancel", null).setPositiveButton("Move") { _, _ ->
                                     lifecycleScope.launch {
@@ -1796,7 +1868,7 @@ class ReaderActivity : FragmentActivity() {
         val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         layout.addView(results)
         if (!wholeBook) lexiconAction(layout, "Reveal all personal notes…") {
-            AlertDialog.Builder(this).setTitle("Reveal future notes?")
+            readerDialog().setTitle("Reveal future notes?")
                 .setMessage("Your later observations, theories and attached passages may contain spoilers.")
                 .setNegativeButton("Keep shield on", null).setPositiveButton("Reveal") { _, _ ->
                     dialog.dismiss(); showPersonalCodexJournal(true)
@@ -1890,7 +1962,7 @@ class ReaderActivity : FragmentActivity() {
         }
 
         fun addConnection(target: LinearLayout, relationship: BrainRelationship) {
-            target.addView(Button(this@ReaderActivity).apply {
+            target.addView(Button(readerUiContext()).apply {
                 text = "${relationship.name}\n${relationship.label}"
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
                 setOnClickListener {
@@ -1933,7 +2005,7 @@ class ReaderActivity : FragmentActivity() {
         }
 
         codexSection(layout, "Codex tools")
-        layout.addView(Button(this@ReaderActivity).apply {
+        layout.addView(Button(readerUiContext()).apply {
             text = "Edit entity"
             setOnClickListener {
                 dialog.dismiss()
@@ -1941,7 +2013,7 @@ class ReaderActivity : FragmentActivity() {
             }
         }, LinearLayout.LayoutParams(-1, -2))
         card.narrowerQuerySuggestion?.let { suggestion ->
-            layout.addView(Button(this@ReaderActivity).apply {
+            layout.addView(Button(readerUiContext()).apply {
                 text = "Try '$suggestion'"
                 setOnClickListener {
                     dialog.dismiss()
@@ -1951,10 +2023,10 @@ class ReaderActivity : FragmentActivity() {
             }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         }
         if (!wholeBook) {
-            layout.addView(Button(this@ReaderActivity).apply {
+            layout.addView(Button(readerUiContext()).apply {
                 text = "Reveal whole-book context…"
                 setOnClickListener {
-                    AlertDialog.Builder(this@ReaderActivity)
+                    readerDialog()
                         .setTitle("Reveal future spoilers?")
                         .setMessage("This lookup will include unread chapters, names and events.")
                         .setNegativeButton("Keep shield on", null)
@@ -1987,7 +2059,7 @@ class ReaderActivity : FragmentActivity() {
         }
         val loadingText = dialogText("Preparing local book text…")
         layout.addView(loadingText)
-        val dialog = AlertDialog.Builder(this)
+        val dialog = readerDialog()
             .setCustomTitle(brainDialogTitle("Living Codex"))
             .setView(ScrollView(this).apply { addView(layout) })
             .setNegativeButton("Close", null)
@@ -2028,7 +2100,7 @@ class ReaderActivity : FragmentActivity() {
 
                 fun wholeBookButton() {
                     if (wholeBook) return
-                    layout.addView(Button(this@ReaderActivity).apply {
+                    layout.addView(Button(readerUiContext()).apply {
                         text = "Show whole-book context (future spoilers)"
                         isAllCaps = false
                         setOnClickListener {
@@ -2046,7 +2118,7 @@ class ReaderActivity : FragmentActivity() {
 
                 fun narrowerButton() {
                     val suggestion = summary.narrowerQuerySuggestion ?: return
-                    layout.addView(Button(this@ReaderActivity).apply {
+                    layout.addView(Button(readerUiContext()).apply {
                         text = "Try '$suggestion'"
                         isAllCaps = false
                         setOnClickListener {
@@ -2207,7 +2279,7 @@ class ReaderActivity : FragmentActivity() {
                         if (summary.coOccurringTerms.isNotEmpty()) {
                             layout.addView(dialogText("Often appears near", 16f, bold = true))
                             summary.coOccurringTerms.forEach { (term, count) ->
-                                layout.addView(Button(this@ReaderActivity).apply {
+                                layout.addView(Button(readerUiContext()).apply {
                                     text = "$term · $count passages"
                                     isAllCaps = false
                                     gravity = Gravity.START or Gravity.CENTER_VERTICAL
@@ -2264,7 +2336,7 @@ class ReaderActivity : FragmentActivity() {
     private fun preferences(): EpubPreferences {
         val twoPages = twoPageLayout()
         val families = listOf(FontFamily.SERIF, FontFamily.SANS_SERIF, FontFamily.OPEN_DYSLEXIC)
-        val theme = ReaderThemes[prefs.getInt("theme", 0)]
+        val theme = brainTheme()
         return EpubPreferences(
             scroll = false,
             publisherStyles = false,
@@ -2288,8 +2360,8 @@ class ReaderActivity : FragmentActivity() {
         val links = mutableListOf<Pair<Int, Link>>()
         fun visit(items: List<Link>, depth: Int) { items.forEach { links.add(depth to it); visit(it.children, depth + 1) } }
         visit(publication?.tableOfContents.orEmpty(), 0)
-        if (links.isEmpty()) { AlertDialog.Builder(this).setMessage("This book has no table of contents.").setPositiveButton("Close", null).show(); return }
-        AlertDialog.Builder(this).setTitle("Contents").setItems(links.map { (depth, link) -> "  ".repeat(depth) + (link.title ?: link.href.toString()) }.toTypedArray()) { _, index -> navigator?.go(links[index].second) }.setNegativeButton("Close", null).show()
+        if (links.isEmpty()) { readerDialog().setMessage("This book has no table of contents.").setPositiveButton("Close", null).show(); return }
+        readerDialog().setTitle("Contents").setItems(links.map { (depth, link) -> "  ".repeat(depth) + (link.title ?: link.href.toString()) }.toTypedArray()) { _, index -> navigator?.go(links[index].second) }.setNegativeButton("Close", null).show()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -2329,7 +2401,7 @@ class ReaderActivity : FragmentActivity() {
         }
 
     private fun removeHighlight(mark: ReaderMark, after: () -> Unit = {}) {
-        AlertDialog.Builder(this).setTitle("Remove highlight?")
+        readerDialog().setTitle("Remove highlight?")
             .setMessage("“${mark.excerpt.take(180)}”\n\nRemove the colour from this passage. Any attached note will be kept.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Remove") { _, _ ->
@@ -2349,14 +2421,14 @@ class ReaderActivity : FragmentActivity() {
             val matches = MarkRules.matchingHighlights(marks().list(), anchor.toJSON())
             when {
                 matches.isEmpty() -> {
-                    val dialog = AlertDialog.Builder(this).setTitle("No matching highlight")
+                    val dialog = readerDialog().setTitle("No matching highlight")
                         .setMessage("Select text inside the highlight, or remove it directly from the reading journal.")
                         .setNegativeButton("Close", null)
                         .setPositiveButton("Open highlights") { _, _ -> showMarks(MarkRules.HIGHLIGHT) }
                     dialog.show()
                 }
                 matches.size == 1 -> removeHighlight(matches.single())
-                else -> AlertDialog.Builder(this).setTitle("Choose highlight to remove")
+                else -> readerDialog().setTitle("Choose highlight to remove")
                     .setItems(matches.map { HighlightPalette.label(it.color) + " · " + it.excerpt.take(150) }.toTypedArray()) { _, index ->
                         removeHighlight(matches[index])
                     }.setNegativeButton("Cancel", null).show()
@@ -2454,7 +2526,7 @@ class ReaderActivity : FragmentActivity() {
         val accent = brainAccent()
         val muted = androidx.core.graphics.ColorUtils.blendARGB(fg, bg, 0.32f)
         fun textLine(value: String, size: Float, color: Int = fg, bold: Boolean = false) =
-            TextView(this).apply {
+            TextView(readerUiContext()).apply {
                 text = value
                 textSize = size
                 setTextColor(color)
@@ -2462,7 +2534,7 @@ class ReaderActivity : FragmentActivity() {
                 if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
             }
         fun action(label: String, primary: Boolean = false, callback: () -> Unit) =
-            Button(this).apply {
+            Button(readerUiContext()).apply {
                 text = label
                 isAllCaps = false
                 textSize = 13f
@@ -2496,7 +2568,7 @@ class ReaderActivity : FragmentActivity() {
         subtitle.maxLines = 1
         subtitle.ellipsize = android.text.TextUtils.TruncateAt.END
         layout.addView(subtitle, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3); bottomMargin = dp(12) })
-        val search = EditText(this).apply {
+        val search = EditText(readerUiContext()).apply {
             hint = "Search journal"
             isSingleLine = true
             inputType = android.text.InputType.TYPE_CLASS_TEXT
@@ -2536,7 +2608,7 @@ class ReaderActivity : FragmentActivity() {
             layout.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
             layout
         }
-        val dialog = AlertDialog.Builder(this).setView(dialogContent).setNegativeButton("Close", null).create()
+        val dialog = readerDialog().setView(dialogContent).setNegativeButton("Close", null).create()
         var kind = initialKind
         var visibleCount = 30
         var snapshot: List<ReaderMark> = emptyList()
@@ -2708,13 +2780,13 @@ class ReaderActivity : FragmentActivity() {
         if (excerpt.isNotBlank()) {
             codexExpandable(layout, "Selected passage") { target -> target.addView(codexText(excerpt, 15f)) }
         }
-        val title = EditText(this).apply {
+        val title = EditText(readerUiContext()).apply {
             hint = "Title (optional)"
             isSingleLine = true
             filters = arrayOf(android.text.InputFilter.LengthFilter(MarkRules.MAX_TITLE))
             setText(draftTitle ?: existing?.title.orEmpty())
         }
-        val note = EditText(this).apply {
+        val note = EditText(readerUiContext()).apply {
             hint = if (kind == MarkRules.BOOKMARK) "Optional note" else "Write your thoughts…"
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                 android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
@@ -2729,7 +2801,7 @@ class ReaderActivity : FragmentActivity() {
         if (kind == MarkRules.HIGHLIGHT) {
             colorButton = lexiconAction(layout, "Colour: " + HighlightPalette.label(color)) {
                 val choices = HighlightPalette.choices
-                AlertDialog.Builder(this).setTitle("Highlight colour")
+                readerDialog().setTitle("Highlight colour")
                     .setSingleChoiceItems(choices.map { it.label }.toTypedArray(), choices.indexOfFirst { it.id == color }) { picker, index ->
                         color = choices[index].id
                         colorButton?.text = "Colour: " + choices[index].label
@@ -2765,7 +2837,7 @@ class ReaderActivity : FragmentActivity() {
         title.addTextChangedListener(watcher)
         note.addTextChangedListener(watcher)
         rememberDraft()
-        val dialog = AlertDialog.Builder(this)
+        val dialog = readerDialog()
             .setCustomTitle(brainDialogTitle(if (kind == MarkRules.HIGHLIGHT) "Edit highlight" else if (existing != null) "Edit entry" else if (kind == MarkRules.NOTE) "New note" else "New bookmark"))
             .setView(ScrollView(this).apply { addView(layout) })
             .setPositiveButton("Save", null).setNegativeButton("Cancel", null).create()
@@ -2789,7 +2861,7 @@ class ReaderActivity : FragmentActivity() {
                 }, "Share note"))
             }
             if (kind == MarkRules.HIGHLIGHT) lexiconAction(layout, "Remove highlight · keep note") {
-                AlertDialog.Builder(this).setTitle("Remove highlight?")
+                readerDialog().setTitle("Remove highlight?")
                     .setMessage("The colour will be removed. Your note and title will be saved.")
                     .setNegativeButton("Cancel", null).setPositiveButton("Remove") { _, _ ->
                         try { marks().unhighlight(existing.id, title.text.toString(), note.text.toString()); refreshHighlights(); closeEditor() }
@@ -2797,7 +2869,7 @@ class ReaderActivity : FragmentActivity() {
                     }.show()
             }
             lexiconAction(layout, "Delete entry") {
-                AlertDialog.Builder(this).setTitle("Delete saved entry?")
+                readerDialog().setTitle("Delete saved entry?")
                     .setMessage("This removes the saved entry, not the book.")
                     .setNegativeButton("Keep", null).setPositiveButton("Delete") { _, _ ->
                         try { marks().remove(existing.id); if (kind == MarkRules.HIGHLIGHT) refreshHighlights(); closeEditor() }
@@ -2831,7 +2903,7 @@ class ReaderActivity : FragmentActivity() {
             if (completed) return@setOnClickListener
             val changed = title.text.toString() != existing?.title.orEmpty() || note.text.toString() != existing?.note.orEmpty() || (kind == MarkRules.HIGHLIGHT && color != (existing?.color ?: "yellow"))
             if (!changed) closeEditor()
-            else AlertDialog.Builder(this).setTitle("Discard unsaved changes?")
+            else readerDialog().setTitle("Discard unsaved changes?")
                 .setNegativeButton("Keep editing", null)
                 .setPositiveButton("Discard") { _, _ -> closeEditor() }.show()
         }
@@ -2847,12 +2919,12 @@ class ReaderActivity : FragmentActivity() {
     }
 
     private fun lexiconDialog(title: String, layout: LinearLayout): AlertDialog =
-        AlertDialog.Builder(this).setCustomTitle(brainDialogTitle(title))
+        readerDialog().setCustomTitle(brainDialogTitle(title))
             .setView(ScrollView(this).apply { addView(layout) })
             .setNegativeButton("Close", null).create().also { showBrainDialog(it, layout) }
 
     private fun lexiconAction(layout: LinearLayout, label: String, action: () -> Unit): Button =
-        Button(this).apply {
+        Button(readerUiContext()).apply {
             text = label
             setOnClickListener { action() }
             layout.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
@@ -2897,7 +2969,7 @@ class ReaderActivity : FragmentActivity() {
         layout.addView(dialogText(selected.take(160), 22f, bold = true))
         var language = DictionaryCatalog.choose(prefs.getString("dictionaryLanguage:$id", null), publication?.metadata?.languages.orEmpty())
         var all = prefs.getBoolean("dictionarySearchAll:$id", false)
-        val selector = Button(this)
+        val selector = Button(readerUiContext())
         layout.addView(selector)
         val body = lexiconLayout().apply { setPadding(0, dp(8), 0, 0) }
         layout.addView(body)
@@ -2969,7 +3041,7 @@ class ReaderActivity : FragmentActivity() {
         selector.setOnClickListener {
             val codes = DictionaryCatalog.languages.keys.toList()
             val labels = listOf("Automatic (book language)", "All installed dictionaries") + codes.map { DictionaryCatalog.languages.getValue(it) }
-            AlertDialog.Builder(this).setTitle("Dictionary language").setItems(labels.toTypedArray()) { _, index ->
+            readerDialog().setTitle("Dictionary language").setItems(labels.toTypedArray()) { _, index ->
                 val manual = codes.getOrNull(index - 2)
                 all = index == 1
                 prefs.edit().putBoolean("dictionarySearchAll:$id", all).apply {
@@ -2991,7 +3063,7 @@ class ReaderActivity : FragmentActivity() {
 
     private fun pickTranslationLanguage(title: String, selected: (String) -> Unit) {
         val languages = translationLanguages()
-        AlertDialog.Builder(this).setTitle(title)
+        readerDialog().setTitle(title)
             .setItems(languages.map { languageName(it) }.toTypedArray()) { _, index -> selected(languages[index]) }
             .setNegativeButton("Cancel", null).show()
     }
@@ -3003,8 +3075,8 @@ class ReaderActivity : FragmentActivity() {
         val local = java.util.Locale.getDefault().language
         var target = prefs.getString("lexicon.target", if (local in supported && local != "en") local else "nl")
             ?.takeIf { it in supported } ?: "nl"
-        val sourceButton = Button(this)
-        val targetButton = Button(this)
+        val sourceButton = Button(readerUiContext())
+        val targetButton = Button(readerUiContext())
         layout.addView(sourceButton)
         layout.addView(targetButton)
         layout.addView(dialogText("Selected text", 16f, bold = true))
@@ -3116,13 +3188,13 @@ class ReaderActivity : FragmentActivity() {
                 else {
                     if (code != "en") lexiconAction(card, "Check / install update") { operation(false, true) }
                     lexiconAction(card, "Remove") {
-                        AlertDialog.Builder(this).setTitle("Remove $name dictionary?")
+                        readerDialog().setTitle("Remove $name dictionary?")
                             .setMessage("Saved vocabulary will remain available.")
                             .setNegativeButton("Cancel", null).setPositiveButton("Remove") { _, _ -> operation(true) }.show()
                     }
                 }
                 lexiconAction(card, "Source & license") {
-                    AlertDialog.Builder(this).setTitle("$name dictionary").setMessage(dictionary.license(code)).setPositiveButton("Close", null).show()
+                    readerDialog().setTitle("$name dictionary").setMessage(dictionary.license(code)).setPositiveButton("Close", null).show()
                 }
                 layout.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
             }
@@ -3226,7 +3298,7 @@ class ReaderActivity : FragmentActivity() {
         val modes = listOf("Print pages when available", "Digital locations")
         val group = android.widget.RadioGroup(this).apply { orientation = LinearLayout.VERTICAL }
         modes.forEachIndexed { index, name ->
-            group.addView(android.widget.RadioButton(this).apply {
+            group.addView(android.widget.RadioButton(readerUiContext()).apply {
                 this.id = View.generateViewId()
                 text = name
                 tag = index
@@ -3235,23 +3307,23 @@ class ReaderActivity : FragmentActivity() {
         }
         val fields = ReaderPageProgress.fields(
             if (prefs.contains("readerProgressFields")) prefs.getInt("readerProgressFields", 3) else null, mode)
-        val chapter = CheckBox(this).apply { text = "Chapter / section pages"; isChecked = fields and ReaderPageProgress.SHOW_CHAPTER != 0 }
-        val book = CheckBox(this).apply { text = "Book pages"; isChecked = fields and ReaderPageProgress.SHOW_BOOK != 0 }
-        val percentage = CheckBox(this).apply { text = "Book percentage and progress bar"; isChecked = fields and ReaderPageProgress.SHOW_PERCENT != 0 }
-        val remaining = CheckBox(this).apply { text = "Show pages left (otherwise current / total)"; isChecked = prefs.getBoolean("readerProgressRemaining", true) }
+        val chapter = CheckBox(readerUiContext()).apply { text = "Chapter / section pages"; isChecked = fields and ReaderPageProgress.SHOW_CHAPTER != 0 }
+        val book = CheckBox(readerUiContext()).apply { text = "Book pages"; isChecked = fields and ReaderPageProgress.SHOW_BOOK != 0 }
+        val percentage = CheckBox(readerUiContext()).apply { text = "Book percentage and progress bar"; isChecked = fields and ReaderPageProgress.SHOW_PERCENT != 0 }
+        val remaining = CheckBox(readerUiContext()).apply { text = "Show pages left (otherwise current / total)"; isChecked = prefs.getBoolean("readerProgressRemaining", true) }
         layout.addView(codexText("Show while reading", 16f))
         listOf(chapter, book, percentage, remaining).forEach { layout.addView(it) }
         layout.addView(codexText("Book page source", 16f))
         layout.addView(group)
         layout.addView(codexText("Print page count for this edition (optional)", 14f))
-        val count = EditText(this).apply {
+        val count = EditText(readerUiContext()).apply {
             hint = "e.g. 400"
             inputType = android.text.InputType.TYPE_CLASS_NUMBER
             setText(prefs.getInt("editionPages:$id", 0).takeIf { it > 0 }?.toString().orEmpty())
         }
         layout.addView(count)
         layout.addView(codexText("Print estimates use ~. Without a print count, book progress uses EPUB locations. Chapter pages are current-layout screen pages; a section may contain more than one chapter.", 13f, muted = true))
-        val dialog = AlertDialog.Builder(this).setCustomTitle(brainDialogTitle("Reading progress"))
+        val dialog = readerDialog().setCustomTitle(brainDialogTitle("Reading progress"))
             .setView(ScrollView(this).apply { addView(layout) })
             .setPositiveButton("Save", null).setNegativeButton("Cancel", null).create()
         showBrainDialog(dialog, layout)
@@ -3280,6 +3352,114 @@ class ReaderActivity : FragmentActivity() {
         }
     }
 
+
+    private fun showMidnightSettings() {
+        val layout = lexiconLayout()
+        var policy = midnightPolicy()
+        var start = prefs.getInt("midnightStart", MidnightMode.DEFAULT_START).coerceIn(0, 1439)
+        var end = prefs.getInt("midnightEnd", MidnightMode.DEFAULT_END).coerceIn(0, 1439)
+        var brightness = prefs.getInt("midnightBrightness", MidnightMode.DEFAULT_BRIGHTNESS).coerceIn(MidnightMode.MIN_BRIGHTNESS, 100)
+        var inkColor = prefs.getInt("midnightInkColor", 0).coerceIn(MidnightMode.inks.indices)
+        var ink = prefs.getInt("midnightInk", MidnightMode.DEFAULT_INK).coerceIn(45, 100)
+        var dim = prefs.getInt("midnightDim", MidnightMode.DEFAULT_DIM).coerceIn(0, MidnightMode.MAX_DIM)
+        layout.addView(codexText("Pure black for OLED, warm ink and reader-only brightness. Automatic mode checks the device's local time while reading.", 14f))
+        val preview = TextView(readerUiContext()).apply {
+            text = "The night is quiet. One more chapter."
+            textSize = 21f
+            setPadding(dp(16), dp(18), dp(16), dp(18))
+            setBackgroundColor(Color.BLACK)
+        }
+        layout.addView(preview)
+        val state = codexText("", 14f)
+        layout.addView(state)
+        fun update() {
+            val now = java.time.LocalTime.now()
+            val active = MidnightMode.active(policy, now.hour * 60 + now.minute, start, end)
+            state.text = if (active) "Would activate now" else "Would use normal reading appearance"
+            preview.setTextColor(MidnightMode.ink(inkColor, ink))
+            preview.foreground = android.graphics.drawable.ColorDrawable(MidnightMode.overlay(dim))
+        }
+        val mode = Button(readerUiContext())
+        layout.addView(mode)
+        fun modeLabel() { mode.text = "Mode: " + when (policy) {
+            MidnightPolicy.OFF -> "Off"
+            MidnightPolicy.AUTOMATIC -> "Automatic (scheduled)"
+            MidnightPolicy.ON -> "Always on"
+        } }
+        modeLabel()
+        mode.setOnClickListener {
+            val choices = arrayOf("Off · manual override", "Automatic · use bedtime schedule", "On · manual override")
+            readerDialog().setTitle("Midnight mode").setItems(choices) { _, index ->
+                policy = MidnightPolicy.entries[index]; modeLabel(); update()
+            }.setNegativeButton("Cancel", null).show()
+        }
+        fun timeButton(label: String, isStart: Boolean) {
+            val button = Button(readerUiContext())
+            layout.addView(button)
+            fun labelTime() { button.text = label + ": " + MidnightMode.minuteLabel(if (isStart) start else end) }
+            labelTime()
+            button.setOnClickListener {
+                val value = if (isStart) start else end
+                val picker = android.app.TimePickerDialog(this,
+                    if (midnightActive) android.R.style.Theme_Material_Dialog_Alert else android.R.style.Theme_Material_Light_Dialog_Alert,
+                    { _, hour, minute ->
+                        if (isStart) start = hour * 60 + minute else end = hour * 60 + minute
+                        labelTime(); update()
+                    }, value / 60, value % 60, true)
+                picker.show()
+                if (midnightActive) picker.window?.apply {
+                    attributes = attributes.apply { screenBrightness = readerBrightness() }
+                    decorView.foreground = android.graphics.drawable.ColorDrawable(brainTheme().overlayColor)
+                }
+            }
+        }
+        timeButton("Bedtime", true)
+        timeButton("Morning", false)
+        val color = Button(readerUiContext())
+        layout.addView(color)
+        fun colorLabel() { color.text = "Ink: " + MidnightMode.inks[inkColor] }
+        colorLabel()
+        color.setOnClickListener { inkColor = (inkColor + 1) % MidnightMode.inks.size; colorLabel(); update() }
+        fun slider(label: String, min: Int, max: Int, initial: Int, changed: (Int) -> Unit): SeekBar {
+            val caption = codexText("$label: $initial%", 14f)
+            layout.addView(caption)
+            return SeekBar(readerUiContext()).apply {
+                this.max = max - min
+                progress = initial - min
+                layout.addView(this)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
+                        val v = value + min
+                        caption.text = "$label: $v%"
+                        changed(v); update()
+                    }
+                    override fun onStartTrackingTouch(bar: SeekBar) {}
+                    override fun onStopTrackingTouch(bar: SeekBar) {}
+                })
+            }
+        }
+        slider("Screen brightness", MidnightMode.MIN_BRIGHTNESS, 100, brightness) { brightness = it }
+        slider("Ink intensity", 45, 100, ink) { ink = it }
+        slider("Extra dim", 0, MidnightMode.MAX_DIM, dim) { dim = it }
+        layout.addView(codexText("Manual Off or On overrides the schedule until you select Automatic again. Equal bedtime and morning disable the automatic window. Brightness and dimming apply only inside the EPUB reader. Long-press Settings to exit Midnight immediately.", 12f, muted = true))
+        val dialog = readerDialog().setCustomTitle(brainDialogTitle("Midnight reading"))
+            .setView(ScrollView(readerUiContext()).apply { addView(layout) })
+            .setPositiveButton("Save", null).setNegativeButton("Cancel", null)
+            .setNeutralButton("Exit now") { _, _ -> exitMidnight() }.create()
+        showBrainDialog(dialog, layout)
+        // The preview intentionally uses the staged palette, not the current theme.
+        update()
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setTextColor(brainAccent())
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(brainAccent())
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            prefs.edit().putString("midnightPolicy", policy.name).putInt("midnightStart", start)
+                .putInt("midnightEnd", end).putInt("midnightBrightness", brightness)
+                .putInt("midnightInkColor", inkColor).putInt("midnightInk", ink).putInt("midnightDim", dim).apply()
+            dialog.dismiss()
+            refreshMidnight(force = true)
+        }
+    }
+
     private fun showSettings() {
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), 0, dp(16), dp(12)) }
         var settingsDialog: AlertDialog? = null
@@ -3296,16 +3476,16 @@ class ReaderActivity : FragmentActivity() {
             }
         }
         fun choice(label: String, key: String, names: List<String>) {
-            layout.addView(Button(this).apply {
+            layout.addView(Button(readerUiContext()).apply {
                 fun update() { text = "$label: ${names[prefs.getInt(key, 0).coerceIn(names.indices)]}" }
                 update()
                 setOnClickListener { prefs.edit().putInt(key, (prefs.getInt(key, 0) + 1) % names.size).apply(); update(); navigator?.submitPreferences(preferences()); applyChrome(); if (key == "theme") { refreshSettingsTheme(); refreshHighlights() } }
             })
         }
         fun slider(label: String, key: String, default: Int, min: Int, max: Int) {
-            val caption = TextView(this)
+            val caption = TextView(readerUiContext())
             layout.addView(caption)
-            layout.addView(SeekBar(this).apply {
+            layout.addView(SeekBar(readerUiContext()).apply {
                 this.max = max - min
                 progress = prefs.getInt(key, default).coerceIn(min, max) - min
                 caption.text = "$label: ${progress + min}"
@@ -3318,33 +3498,38 @@ class ReaderActivity : FragmentActivity() {
                 })
             })
         }
-        layout.addView(Button(this).apply {
+        layout.addView(Button(readerUiContext()).apply {
             text = "Reading progress · percentage and pages"
             setOnClickListener { settingsDialog?.dismiss(); showProgressSettings() }
         })
+        layout.addView(Button(readerUiContext()).apply {
+            text = "Midnight mode · " + (if (midnightActive) "Active" else midnightPolicy().name.lowercase().replaceFirstChar { it.uppercase() })
+            setOnClickListener { settingsDialog?.dismiss(); showMidnightSettings() }
+        })
+        if (midnightActive) layout.addView(codexText("Normal theme and brightness below apply after leaving Midnight.", 12f, muted = true))
         choice("Theme", "theme", ReaderThemes.labels)
-        slider("Screen brightness %", "paperBrightness", 50, 1, 100)
-        layout.addView(Button(this).apply { text = "Use system brightness"; setOnClickListener { prefs.edit().remove("paperBrightness").apply(); applyChrome() } })
+        slider("Normal screen brightness %", "paperBrightness", 50, 1, 100)
+        layout.addView(Button(readerUiContext()).apply { text = "Use system brightness"; setOnClickListener { prefs.edit().remove("paperBrightness").apply(); applyChrome() } })
         choice("Font", "font", listOf("Serif", "Sans serif", "OpenDyslexic"))
-        layout.addView(Button(this).apply {
+        layout.addView(Button(readerUiContext()).apply {
             fun update() { text = "Two pages in landscape: ${if (prefs.getBoolean("two_pages", false)) "On" else "Off"}" }
             update(); setOnClickListener { prefs.edit().putBoolean("two_pages", !prefs.getBoolean("two_pages", false)).apply(); update(); navigator?.submitPreferences(preferences()); applyChrome() }
         })
         slider("Font size %", "zoom", 100, 70, 220)
         slider("Margins", "margin", 20, 8, 48)
         slider("Line spacing %", "spacing", 150, 110, 200)
-        layout.addView(Button(this).apply {
+        layout.addView(Button(readerUiContext()).apply {
             text = "My vocabulary"
             setOnClickListener { settingsDialog?.dismiss(); openVocabulary() }
         })
-        layout.addView(Button(this).apply {
+        layout.addView(Button(readerUiContext()).apply {
             text = "Goblin Lexicon · dictionaries and translation"
             setOnClickListener {
                 settingsDialog?.dismiss()
                 showLexiconManager()
             }
         })
-        val dialog = AlertDialog.Builder(this)
+        val dialog = readerDialog()
             .setCustomTitle(settingsTitle)
             .setView(ScrollView(this).apply { addView(layout) })
             .setPositiveButton("Done", null).create()
@@ -3360,20 +3545,30 @@ class ReaderActivity : FragmentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) sessions?.resume()
+        if (hasFocus && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) { sessions?.resume(); refreshMidnight() }
         else if (!hasFocus) sessions?.pause()
     }
 
     override fun onResume() {
         super.onResume(); sessions?.resume()
+        midnightForeground = true
+        refreshMidnight()
+        midnightHandler.removeCallbacks(midnightCheck)
+        midnightHandler.postDelayed(midnightCheck, 15_000L)
         if (::id.isInitialized && id.matches(Regex("[a-f0-9]{64}"))) {
             getSharedPreferences("reader", MODE_PRIVATE).edit().putString("last", id)
                 .putLong("libraryRead:$id", System.currentTimeMillis()).apply()
         }
     }
-    override fun onPause() { sessions?.pause(); super.onPause() }
+    override fun onPause() {
+        midnightForeground = false
+        midnightHandler.removeCallbacks(midnightCheck)
+        sessions?.pause(); super.onPause()
+    }
 
     override fun onDestroy() {
+        midnightForeground = false
+        midnightHandler.removeCallbacks(midnightCheck)
         if (::root.isInitialized) cancelFocusToggle()
         publisherJob?.cancel()
         highlightJob?.cancel()

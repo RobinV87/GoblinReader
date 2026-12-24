@@ -1,6 +1,6 @@
 # GoblinReader — Road to 1.0
 
-Baseline: v0.1.0-alpha.34 (23 December 2026).
+Baseline: v0.1.0-alpha.45 (24 December 2026). Midnight mode is proposed in alpha.46; acceptance pending.
 This is the active development checklist. Historical Phase 1 material is retained in PHASE1.md.
 
 **Status convention:** Checked in the shipped baseline means implemented, not fully acceptance-tested. Check off remaining tasks only when the corresponding code is merged and the relevant acceptance checks pass. Record PRs and known gaps alongside each completed task.
@@ -19,27 +19,39 @@ This is the active development checklist. Historical Phase 1 material is retaine
 
 These are shipped capabilities; full compatibility, optional integration, and migration coverage remain release-hardening tasks.
 
-## Phase 7A — Reading essentials (next)
+## Phase 7A — Reading essentials (implementation shipped in PRs #40–44; acceptance pending)
 
 - [ ] Recover and reconcile bookmarks and editable notes from [PR #17](https://github.com/RobinV87/GoblinReader/pull/17); do not blindly merge the stale branch.
 - [ ] Add persistent text highlights with selectable colors, editing, deletion and jump-to-source navigation.
 - [ ] Add chapter/section and book percentages, publisher page markers or estimated edition pages, stable EPUB locations and section screen pagination; configurable display modes without time estimates.
 - [ ] Verify annotation persistence across restart, font changes, orientation, updated rendering and backup/restore. Preserve existing library and reading progress.
 
-## Phase 7B — Goblin Lexicon
+## Phase 7B — Goblin Lexicon (PRs #45–47; offline acceptance pending)
 
 - [ ] Personal vocabulary collection: save dictionary entries and translations, review, search and remove saved words.
 - [ ] Additional optional dictionary packs (prioritize Dutch, German, French and Spanish where suitable licensed datasets exist); manifest, checksums, attribution, install/remove and language selection.
 - [ ] Custom dictionary imports: choose and document supported formats, validate inputs and keep imported data local.
 - [ ] Verify airplane-mode lookup and translation with downloaded assets, graceful missing-pack states, download failure recovery and storage cleanup.
 
-## Phase 7C — Living Codex
+## Phase 7C — Living Codex (PRs #48 and #50; accuracy/performance acceptance pending)
 
 - [ ] Improve grounded descriptions and entity recognition across multiple books and genres.
 - [ ] Improve relationship extraction; distinguish explicit facts from co-occurrences.
 - [ ] Extract meaningful chronological developments, reduce duplication between overview and discoveries, preserve source links.
 - [ ] Benchmark cold/warm lookup and memory use with long novels; preserve bounded caching and responsiveness.
 - [ ] Add spoiler regression cases for unread text, aliases, counts, relationships, partial pages, backtracking and explicit whole-book opt-in.
+
+## Phase 7F — Library organisation
+
+- Implemented in PR #49: virtual folders, metadata editing, series, sorting and filtering.
+- [ ] Verify device navigation and backup restoration.
+- [ ] Optional BookGoblin metadata bridge improvements.
+
+## Phase 7G — Midnight reading
+
+Track [issue #51](https://github.com/RobinV87/GoblinReader/issues/51).
+- Alpha.46 implements an AMOLED EPUB theme, local-time schedule, warm ink, reader-only brightness, dimming and manual exit.
+- [ ] Verify phone/tablet appearance, transitions, selection and source dialogs, accessibility, restart and brightness restoration on device. No claim of equivalence to e-ink.
 
 ## Phase 7D — Comics and manga
 
