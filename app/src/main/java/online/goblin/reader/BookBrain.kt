@@ -193,7 +193,7 @@ internal object DeterministicBookBrainSummaryProvider : BookBrainSummaryProvider
 }
 
 internal object BookBrain {
-    const val INDEX_VERSION = 2
+    const val INDEX_VERSION = 3
 
     private val STOP_WORDS = setOf(
         "the", "a", "an", "and", "or", "but", "if", "when", "then", "than", "of", "to", "in",
@@ -780,7 +780,18 @@ internal object BookBrain {
         if (tokens.any { it in PLACE_WORDS }) add(BrainEntityType.PLACE, 12)
         if (tokens.any { it in FACTION_WORDS }) add(BrainEntityType.FACTION, 4)
         if (tokens.any { it in OBJECT_WORDS }) add(BrainEntityType.OBJECT, 4)
-        if (tokens.firstOrNull() in TITLES) add(BrainEntityType.CHARACTER, 7)
+        // Canonical names often drop honorifics ("Grant" vs "Dr. Grant").
+        // Evidence from an observed alias must survive that canonicalisation.
+        val titled = group.any { span ->
+            val parts = normalize(span.name).split(' ')
+            parts.size > 1 && parts.first() in TITLES
+        }
+        if (titled) add(BrainEntityType.CHARACTER, 14)
+        val humanAction = Regex("""^\s+(?:said|asked|replied|whispered|shouted|smiled|nodded|looked|stood|sat|walked|thought|wondered|answered)\b""", RegexOption.IGNORE_CASE)
+        if (group.any { span ->
+            val after = span.element.text.substring(span.end, span.sentence.end)
+            humanAction.containsMatchIn(after)
+        }) add(BrainEntityType.CHARACTER, 8)
         if (group.any { span ->
                 Regex("""\b${Regex.escape(span.name)}\s+(?:(?:is|was)\s+)?(?:the|a|an)\s+(?:cat|dog|horse|bird|rabbit|pet)\b""",
                     RegexOption.IGNORE_CASE).containsMatchIn(span.sentence.text)
@@ -794,9 +805,14 @@ internal object BookBrain {
         if (Regex("""\b(located in|island|city|town|village|park|kingdom|empire|arrived at|travelled to|traveled to)\b""").containsMatchIn(context)) {
             add(BrainEntityType.PLACE, 3)
         }
-        if (SPECIES_CUES.any { Regex("""\b$it\b""").containsMatchIn(context) }) {
-            add(BrainEntityType.SPECIES, 4)
-        }
+        // Nearby animals are not an identity claim: a scientist studying
+        // dinosaurs is not a species. Require a species name or direct
+        // grammatical classification of this specific entity.
+        val speciesPredicate = Regex("""^\s+(?:is|was|are|were)\s+(?:(?:a|an|the)\s+)?(?:dangerous\s+|large\s+|small\s+|predatory\s+)?(?:dinosaur[s]?|species|creature[s]?|animal[s]?|predator[s]?|herbivore[s]?|carnivore[s]?)\b""", RegexOption.IGNORE_CASE)
+        if (tokens.any { it in SPECIES_CUES } || group.any { span ->
+                CodexIntelligence.certain(span.sentence.text) &&
+                    speciesPredicate.containsMatchIn(span.element.text.substring(span.end, span.sentence.end))
+            }) add(BrainEntityType.SPECIES, 11)
         if (Regex("""\b(member of|clan|guild|faction|rebellion|resistance)\b""").containsMatchIn(context)) {
             add(BrainEntityType.FACTION, 3)
         }
@@ -937,11 +953,13 @@ internal object BookBrain {
         val factPattern8 = Regex("""\b($nameAlternation)\b$subjectGap(was|were)\s+(founded|created|built|owned|operated|run)\s+by\s+($nameAlternation)$endOfTarget""", RegexOption.IGNORE_CASE)
         val factPattern9 = Regex("""\b($nameAlternation)\b$subjectGap(lives|lived|is located|was located|is based|was based|is situated|was situated)\s+(?:in|at|on)\s+($nameAlternation)$endOfTarget""", RegexOption.IGNORE_CASE)
         // Restrict unpunctuated apposition to explicit identity nouns, not arbitrary following prose.
-        val identityNouns = "cat|dog|horse|bird|rabbit|pet|doctor|captain|king|queen|prince|princess|soldier|wizard|teacher|scientist|engineer"
+        val identityNouns = "cat|dog|horse|bird|rabbit|pet|doctor|captain|king|queen|prince|princess|soldier|wizard|teacher|scientist|engineer|palaeontologist|paleontologist|palaeobotanist|paleobotanist|archaeologist|biologist|mathematician|professor|researcher|physician|geologist|geneticist|botanist|technician"
         // Case-sensitive descriptive nouns: "the Queen Anne Chonk" is a name,
         // not an assertion of royal status. Never interpret a prefix of a longer known name.
         val identityPattern = Regex("""\b($nameAlternation)\b\s+(the|a|an)\s+($identityNouns)\b(?!\s+\p{Lu})""")
         val namedIdentityPattern = Regex("""\b($identityNouns)\s+(?:named|called)\s+($nameAlternation)\b""")
+        val professionPattern = Regex("""\b($nameAlternation)\b\s+(?:works|worked|trained|practiced|practised)\s+as\s+(?:a|an|the)\s+($identityNouns)\b""", RegexOption.IGNORE_CASE)
+        val professionBeforeName = Regex("""\b(?:the\s+)?(palaeontologist|paleontologist|palaeobotanist|paleobotanist|archaeologist|biologist|mathematician|researcher|physician|geologist|geneticist|botanist|technician)\s+($nameAlternation)\b(?!\s+\p{Lu})""")
 
         sources.forEachIndexed { index, source ->
             reportCodexWork(onProgress, CodexStage.FACTS, index, sources.size, "passages")
@@ -972,6 +990,17 @@ internal object BookBrain {
                     addFact(source, sentence, subject.name, BrainFactKind.DEFINITION,
                         "${subject.name} is ${if (noun.first() in "aeiou") "an" else "a"} $noun",
                         objectText = noun, confidence = 0.95)
+                }
+                professionPattern.findAll(text).forEach { match ->
+                    addFact(source, sentence, match.groupValues[1], BrainFactKind.ROLE, match.value, confidence = 0.9)
+                }
+                professionBeforeName.findAll(text).forEach { match ->
+                    val noun = match.groupValues[1]
+                    val subject = resolve(match.groupValues[2]) ?: return@forEach
+                    if (subject.type == BrainEntityType.CHARACTER) {
+                        addFact(source, sentence, subject.name, BrainFactKind.ROLE,
+                            "${subject.name} is ${if (noun.first() in "aeiou") "an" else "a"} $noun", confidence = 0.9)
+                    }
                 }
                 // Definition / apposition.
                 factPattern0

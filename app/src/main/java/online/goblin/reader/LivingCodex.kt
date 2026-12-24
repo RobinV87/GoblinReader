@@ -16,6 +16,7 @@ internal data class CodexProfile(
     val sources: List<BrainEvidence>,
     val confirmedConnections: List<BrainRelationship>,
     val nearbyMentions: List<BrainRelationship>,
+    val overviewEvidence: List<BrainEvidence> = emptyList(),
 )
 
 internal object LivingCodex {
@@ -62,6 +63,9 @@ internal object LivingCodex {
             sources = sources,
             confirmedConnections = card.relationships.filterNot { it.heuristic },
             nearbyMentions = card.relationships.filter { it.heuristic },
+            overviewEvidence = if (overview.isEmpty()) card.evidencePassages
+                .filter { !it.premise && it.text.isNotBlank() }
+                .distinctBy { BookBrain.normalize(it.text) }.take(3) else emptyList(),
         )
     }
 }

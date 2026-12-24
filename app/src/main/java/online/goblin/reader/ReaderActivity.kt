@@ -2019,7 +2019,18 @@ class ReaderActivity : FragmentActivity() {
 
         codexSection(layout, if (wholeBook) "What the book shows" else "What you know")
         if (profile.overview.isEmpty()) {
-            layout.addView(codexText("No clear description has been established yet."))
+            // A missing structured fact is a limitation of the extractor,
+            // not proof that the story has revealed nothing about this entity.
+            layout.addView(codexText("No reliable structured description extracted yet.", 14f, muted = true))
+            val passages = profile.overviewEvidence
+            if (passages.isNotEmpty()) {
+                layout.addView(codexText("From the text you have read", 15f).apply { tag = "codex-accent" })
+                passages.forEach { evidence ->
+                    layout.addView(evidenceButton("Source excerpt", evidence) { dialog.dismiss() },
+                        LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+                }
+                layout.addView(codexText("These are source excerpts, not inferred facts. You can add your own interpretation below.", 12f, muted = true))
+            }
         } else {
             profile.overview.forEach { statement ->
                 layout.addView(codexText(statement, 16f))

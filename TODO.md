@@ -97,3 +97,9 @@ Alpha.51 upgrades the shared engine to 0.4.0-alpha.3. Manual Drive archives and 
 - Text extraction reports reading-order sections containing text and extracted passages; graph building reports readable-prefix passages, alias groups, fact sources and connection passages. Uncountable operations report their stage and activity, not synthetic timer-based progress.
 - Cache hits skip completed work. Percentages describe approximate processing progress, not the percentage of the story read or a time remaining estimate. The bar disappears only when results are ready, an error is shown or the dialog closes. No names or future passage contents are exposed in progress labels.
 - Device acceptance: open a long unindexed book near 90% read, open Codex, observe live stage changes, cancel/reopen during indexing, verify cached lookup and explicit rebuild, test selected-text and whole-book modes, and confirm future entities remain hidden. Unit coverage added; signed device acceptance remains pending.
+
+## Living Codex character classification and evidence (alpha.54)
+
+- Prefer observed title aliases and entity-specific actions over unrelated nearby species words; species classification requires a name cue or direct identity predicate. Extract explicit occupational roles, including palaeontologist/paleontologist.
+- When no structured overview is extracted, show up to three already spoiler-scoped source excerpts, clearly not inferred facts. Keep Personal Codex independent. No external AI or future-book knowledge.
+- Index version 3 invalidates generated indices; source books, reading positions and user notes/overrides remain intact. A one-time rebuild may take longer. Regression tests use synthetic passages; actual long-book acceptance pending.

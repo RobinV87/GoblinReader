@@ -83,6 +83,39 @@ class BookBrainTest {
     )
 
     @Test
+    fun titledScientistIsNotClassifiedAsSpeciesFromNearbyWords() {
+        val passages = listOf(
+            element(0, "Professor Grant studied dinosaur species and animal predators."),
+            element(1, "Grant watched the dinosaurs. Grant looked at the fossil."),
+            element(2, "Grant worked as a paleontologist."),
+            element(3, "Grant asked about the island's dinosaurs."),
+            element(4, "Grant was the secret emperor."),
+        )
+        val data = BookBrain.build("grant-test", "hash", passages, emptyList(), emptyList())
+        val cutoff = ReadingCutoff(3, passages[3].text.length)
+        val card = BookBrain.card(data, "Grant", cutoff)
+        assertEquals(BrainEntityType.CHARACTER, card.entity?.type)
+        assertTrue(card.factBullets.any { it.first.statement.contains("paleontologist", ignoreCase = true) })
+        assertTrue(card.factBullets.none { it.first.statement.contains("emperor", ignoreCase = true) })
+    }
+
+    @Test
+    fun missingStructuredFactsStillProvideScopedSourceExcerpts() {
+        val passages = listOf(
+            element(0, "Professor Grant watched the dinosaurs from the observation window."),
+            element(1, "Grant looked at the fossil and turned toward the door."),
+            element(2, "Grant was the secret emperor."),
+        )
+        val data = BookBrain.build("grant-evidence", "hash", passages, emptyList(), emptyList())
+        val cutoff = ReadingCutoff(1, passages[1].text.length)
+        val profile = LivingCodex.profile(BookBrain.card(data, "Grant", cutoff))!!
+        assertTrue(profile.overview.isEmpty())
+        assertTrue(profile.overviewEvidence.isNotEmpty())
+        assertTrue(profile.overviewEvidence.all { it.elementOrdinal != null && it.elementOrdinal!! <= 1 })
+        assertTrue(profile.overviewEvidence.none { it.text.contains("emperor", ignoreCase = true) })
+    }
+
+    @Test
     fun extractsEntitiesAliasesTypesAndFacts() {
         val data = brain()
         val ingen = BookBrain.resolveEntity(data, "ingen", ReadingCutoff(4, 10_000), false)
