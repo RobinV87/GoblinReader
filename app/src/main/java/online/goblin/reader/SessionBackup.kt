@@ -25,9 +25,16 @@ internal object SessionBackup {
                 val row = array.getJSONObject(i)
                 val event = row.getString("id")
                 require(UUID.fromString(event).toString() == event)
-                val started = row.getLong("started")
-                val seconds = row.getLong("seconds")
-                val delta = row.getDouble("delta")
+                fun integer(key: String): Long {
+                    val number = row.get(key)
+                    require(number is Number && number.toDouble().isFinite() && number.toDouble() == number.toLong().toDouble())
+                    return number.toLong()
+                }
+                val started = integer("started")
+                val seconds = integer("seconds")
+                val rawDelta = row.get("delta")
+                require(rawDelta is Number)
+                val delta = rawDelta.toDouble()
                 require(started > 0 && seconds in 1L..86400L && delta.isFinite() && delta in 0.0..1.0)
                 JSONObject().put("id", event).put("started", started).put("seconds", seconds).put("delta", delta)
             }
