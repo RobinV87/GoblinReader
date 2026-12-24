@@ -28,6 +28,8 @@ import androidx.compose.ui.platform.LocalDensity
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -54,15 +56,22 @@ private fun comicPaperFilter(mode: String, contrast: Float): ColorFilter? {
     )))
 }
 
-private class ComicCache(private val file: File, private val book: Publication) {
-    private val cache = object : LruCache<String, Bitmap>(48 * 1024 * 1024) {
+private class ComicCache(private val file: File, private val book: Publication, maxBytes: Int) {
+    private val cache = object : LruCache<String, Bitmap>(maxBytes) {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
     }
     private val decodeLock = Mutex()
     suspend fun load(index: Int, side: Int): Bitmap = withContext(Dispatchers.IO) {
         val key = "$index:$side"
         cache.get(key) ?: decodeLock.withLock {
-            cache.get(key) ?: ComicArchive.decode(file, book.spine[index], side).also { cache.put(key, it) }
+            cache.get(key) ?: try {
+                ComicArchive.decode(file, book.spine[index], side).also { cache.put(key, it) }
+            } catch (e: OutOfMemoryError) {
+                cache.evictAll()
+                // One lower-resolution attempt; do not loop on a damaged/oversized image.
+                try { ComicArchive.decode(file, book.spine[index], (side / 2).coerceAtLeast(64)) }
+                catch (second: OutOfMemoryError) { throw IllegalStateException("Not enough memory to display this page", second) }
+            }
         }
     }
     fun clear() { cache.evictAll() }
@@ -99,17 +108,21 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("reader", 0) }
     val prefix = "comicOptions:" + book.id + ":"
-    val cache = remember(book.id) { ComicCache(file, book) }
+    val cache = remember(book.id) {
+        val manager = context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        val budgetMiB = ((manager?.memoryClass ?: 128) / 8).coerceIn(8, 48)
+        ComicCache(file, book, budgetMiB * 1024 * 1024)
+    }
     var page by rememberSaveable(book.id) { mutableIntStateOf(initialPage.coerceIn(0, book.spine.lastIndex)) }
     var layout by remember(book.id) { mutableStateOf(prefs.getString(prefix + "layout", "Auto")?.takeIf { it in ComicReadingRules.layouts } ?: "Auto") }
     var rtl by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "rtl", book.comicRtl)) }
     var paper by remember(book.id) { mutableStateOf(prefs.getString(prefix + "paper", "Original")?.takeIf { it in ComicReadingRules.papers } ?: "Original") }
-    var contrast by remember(book.id) { mutableFloatStateOf(prefs.getFloat(prefix + "contrast", 1f).coerceIn(0.7f, 1.4f)) }
+    var contrast by remember(book.id) { mutableFloatStateOf(prefs.getFloat(prefix + "contrast", 1f).takeIf { it.isFinite() }?.coerceIn(0.7f, 1.4f) ?: 1f) }
     var widthFit by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "width", false)) }
     var taps by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "taps", true)) }
     var swipes by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "swipes", true)) }
-    var brightness by remember(book.id) { mutableFloatStateOf(prefs.getFloat(prefix + "brightness", -1f)) }
-    var marks by remember(book.id) { mutableStateOf(prefs.getStringSet(prefix + "marks", emptySet()).orEmpty().mapNotNull { it.toIntOrNull() }.toSet()) }
+    var brightness by remember(book.id) { mutableFloatStateOf(prefs.getFloat(prefix + "brightness", -1f).takeIf { it == -1f || it in 0.05f..1f } ?: -1f) }
+    var marks by remember(book.id) { mutableStateOf(prefs.getStringSet(prefix + "marks", emptySet()).orEmpty().mapNotNull { it.toIntOrNull()?.takeIf { page -> page in book.spine.indices } }.toSet()) }
     var separateCover by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "cover", true)) }
     var controls by rememberSaveable(book.id) { mutableStateOf(true) }
     var scrollTarget by remember { mutableStateOf<Int?>(null) }
@@ -164,6 +177,7 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
         }
         LaunchedEffect(groupIndex, groups, layout, side) {
             if (layout != "Scroll") {
+                kotlinx.coroutines.delay(180L)
                 val next = groups.getOrNull(groupIndex + 1)?.firstOrNull()
                 if (next != null) try { cache.load(next, if (groups[groupIndex + 1].size > 1) 2048 else 3072) }
                 catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -207,6 +221,7 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
                 val limitY = ComicReadingRules.panLimit(contentHeight, vh, scale)
                 return Offset(value.x.coerceIn(-limitX, limitX), value.y.coerceIn(-limitY, limitY))
             }
+            LaunchedEffect(pages, vw, vh) { zoom = 1f; offset = Offset.Zero }
             LaunchedEffect(contentWidth, contentHeight, vw, vh, zoom) { offset = clampOffset(offset, zoom) }
             Box(Modifier.fillMaxSize().clipToBounds()
                 .pointerInput(page, rtl, taps, pages, widthFit, contentWidth, contentHeight) {
@@ -265,14 +280,15 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = { exit() }) { Text("Back") }
                     Text(book.title, Modifier.weight(1f), maxLines = 1, color = Color.White)
-                    TextButton(onClick = { marks = if (page in marks) marks - page else marks + page }) { Text(if (page in marks) "★" else "☆") }
+                    TextButton(onClick = { marks = if (page in marks) marks - page else marks + page }, modifier = Modifier.semantics { contentDescription = if (page in marks) "Remove page bookmark" else "Bookmark page" }) { Text(if (page in marks) "★" else "☆") }
                     TextButton(onClick = { dialog = "Settings" }) { Text("Settings") }
                 }
             }
             Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding(), color = Color(0xE6202620)) {
                 Column(Modifier.padding(horizontal = 12.dp)) {
                     val shown = if (layout != "Scroll" && pages.size > 1) "${pages.first() + 1}–${pages.last() + 1}" else "${page + 1}"
-                    Text("Page $shown / ${book.spine.size} · ${(page + 1) * 100 / book.spine.size}%")
+                    val visibleEnd = if (layout == "Scroll") page else pages.last()
+                    Text("Page $shown / ${book.spine.size} · ${(visibleEnd + 1) * 100 / book.spine.size}%")
                     if (book.spine.size > 1) Slider(value = page.toFloat(), onValueChange = { jump(it.roundToInt()) }, valueRange = 0f..book.spine.lastIndex.toFloat())
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                         TextButton(onClick = { move(-1) }, enabled = page > 0 && (layout == "Scroll" || groupIndex > 0)) { Text("Prev") }
