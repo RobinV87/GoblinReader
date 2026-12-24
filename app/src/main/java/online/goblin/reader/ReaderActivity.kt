@@ -36,6 +36,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -123,7 +124,9 @@ class ReaderActivity : FragmentActivity() {
     private var brainDeferred: Deferred<BookBrainData>? = null
     private var brainJob: Job? = null
     private var fullBrainDeferred: Deferred<BookBrainData>? = null
-    private var brainStatusText: String = "Book Brain not indexed yet"
+    @Volatile private var brainStatusText: String = "Book Brain not indexed yet"
+    private val textIndexProgress = CodexProgressTracker(CodexProgress(CodexStage.CHECK))
+    private val fullIndexProgress = CodexProgressTracker(CodexProgress(CodexStage.NAMES))
     private val brainSummaryProvider: BookBrainSummaryProvider =
         DeterministicBookBrainSummaryProvider
     private var midnightActive = false
@@ -707,6 +710,7 @@ class ReaderActivity : FragmentActivity() {
         brainData?.let { return it }
         brainDeferred?.let { return it.await() }
         val deferred = lifecycleScope.async(Dispatchers.Default) {
+            textIndexProgress.report(CodexProgress(CodexStage.CHECK, detail = "Checking book fingerprint and stored text"))
             val bookFile = File(filesDir, "books/$id.epub")
             val fileHash = withContext(Dispatchers.IO) { brainStore.fileHash(bookFile) }
             val stored = if (forceRebuild) null else withContext(Dispatchers.IO) {
@@ -721,11 +725,14 @@ class ReaderActivity : FragmentActivity() {
                 resourceDescriptors = stored.descriptors
             } else {
                 brainStatusText = "Book Brain extracting book text…"
+                textIndexProgress.report(CodexProgress(CodexStage.TEXT, detail = "Opening EPUB text"))
                 val extracted = extractIndex()
+                textIndexProgress.report(CodexProgress(CodexStage.SAVE, detail = "Organising extracted passages"))
                 val structured = BookBrain.structureElements(extracted.first, extracted.third.second)
                 val genuinePremise = extracted.third.first.filter {
                     it.type != PremiseSourceType.METADATA_TITLE_AUTHOR
                 }
+                textIndexProgress.report(CodexProgress(CodexStage.SAVE, detail = "Writing local text index"))
                 withContext(Dispatchers.IO) {
                     brainStore.saveExtracted(
                         bookKey = id,
@@ -754,6 +761,7 @@ class ReaderActivity : FragmentActivity() {
                 edges = emptyList(),
             )
             brainData = snapshot
+            textIndexProgress.report(CodexProgress(CodexStage.SAVE, 1, 1, "index", "Text index ready"))
             brainStatusText = "Book Brain text ready"
             snapshot
         }
@@ -773,7 +781,9 @@ class ReaderActivity : FragmentActivity() {
     private suspend fun ensureFullBrainIndex(): BookBrainData {
         val snapshot = ensureBrainIndex()
         fullBrainDeferred?.let { return it.await() }
+        fullIndexProgress.report(CodexProgress(CodexStage.NAMES, detail = "Checking saved whole-book graph"))
         val deferred = lifecycleScope.async(Dispatchers.Default) {
+            val workContext = kotlinx.coroutines.currentCoroutineContext()
             val stored = withContext(Dispatchers.IO) {
                 brainStore.load(id, snapshot.fileHash)
             }
@@ -783,9 +793,11 @@ class ReaderActivity : FragmentActivity() {
                 elements = snapshot.elements,
                 descriptors = snapshot.descriptors,
                 premiseSources = snapshot.premiseSources,
+                onProgress = { workContext.ensureActive(); fullIndexProgress.report(it) },
             ).also { graph ->
+                fullIndexProgress.report(CodexProgress(CodexStage.RESULTS, detail = "Saving whole-book graph locally"))
                 withContext(Dispatchers.IO) { brainStore.saveBrain(graph) }
-            }
+            }.also { fullIndexProgress.report(CodexProgress(CodexStage.RESULTS, detail = "Whole-book graph ready")) }
         }
         fullBrainDeferred = deferred
         return try {
@@ -833,7 +845,10 @@ class ReaderActivity : FragmentActivity() {
             val locators = mutableMapOf<Int, Locator>()
             var currentHeading: String? = null
             var headingResourceIndex: Int? = null
+            val visitedResources = mutableSetOf<Int>()
+            val workContext = kotlinx.coroutines.currentCoroutineContext()
             for (element in content.elements()) {
+                workContext.ensureActive()
                 val textual = element as? Content.TextualElement ?: continue
                 val text = (textual.text ?: textual.accessibilityLabel).orEmpty()
                     .replace('\u00A0', ' ')
@@ -896,7 +911,13 @@ class ReaderActivity : FragmentActivity() {
                     headingKind = headingKind.name,
                 )
                 locators[ordinal] = element.locator.copy(title = chapter)
+                val newResource = resourceIndex in descriptors.indices && visitedResources.add(resourceIndex)
+                if (newResource || elements.size % 50 == 0) {
+                    textIndexProgress.report(CodexProgress(CodexStage.TEXT,
+                        visitedResources.size, descriptors.size, "sections with text", "${elements.size} passages extracted"))
+                }
             }
+            textIndexProgress.report(CodexProgress(CodexStage.SAVE, detail = "${elements.size} passages extracted · classifying metadata"))
             if (elements.isEmpty()) error("No readable text found in this EPUB")
 
             val sources = mutableListOf<PremiseSource>()
@@ -1381,6 +1402,39 @@ class ReaderActivity : FragmentActivity() {
         styleBrainContent(layout)
     }
 
+    private inner class CodexProgressPanel(parent: LinearLayout) {
+        private val box = LinearLayout(readerUiContext()).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(8), 0, dp(8))
+            visibility = View.GONE
+        }
+        private val title = dialogText("", 14f, bold = true)
+        private val detail = dialogText("", 12f)
+        private val bar = android.widget.ProgressBar(readerUiContext(), null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            isIndeterminate = false
+            progressTintList = android.content.res.ColorStateList.valueOf(brainAccent())
+            contentDescription = "Estimated Codex indexing progress"
+        }
+        init {
+            box.addView(title)
+            box.addView(bar, LinearLayout.LayoutParams(-1, dp(12)))
+            box.addView(detail)
+            parent.addView(box)
+        }
+        private var shown: CodexProgress? = null
+        fun show(value: CodexProgress) {
+            if (box.visibility == View.VISIBLE && shown == value) return
+            shown = value
+            box.visibility = View.VISIBLE
+            title.text = "${value.label} · ~${value.percent.coerceAtMost(99)}%"
+            bar.progress = value.percent.coerceAtMost(99)
+            detail.text = value.description.ifBlank { "Working locally…" } + "\nEstimated work progress · not reading position"
+            styleBrainContent(box)
+        }
+        fun hide() { box.visibility = View.GONE }
+    }
+
     private fun showBookBrain() {
         if (publication == null || navigator == null) {
             Toast.makeText(this, "Book is still opening", Toast.LENGTH_SHORT).show()
@@ -1398,6 +1452,7 @@ class ReaderActivity : FragmentActivity() {
         val filterRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         layout.addView(statusText)
+        val progressPanel = CodexProgressPanel(layout)
         layout.addView(searchInput)
         val personalNotesButton = Button(readerUiContext()).apply { text = "Personal Codex · my notes" }
         layout.addView(personalNotesButton)
@@ -1416,24 +1471,37 @@ class ReaderActivity : FragmentActivity() {
         personalNotesButton.setOnClickListener { dialog.dismiss(); showPersonalCodexJournal() }
         var selectedType: BrainEntityType? = null
         var refreshJob: Job? = null
-        fun refresh(debounce: Boolean = false) {
+        var progressGeneration = 0
+        fun refresh(debounce: Boolean = false, forceRebuild: Boolean = false) {
             refreshJob?.cancel()
+            val generation = ++progressGeneration
             val query = searchInput.text.toString()
             val type = selectedType
             refreshJob = lifecycleScope.launch {
                 if (debounce) kotlinx.coroutines.delay(180)
+                val tracker = CodexProgressTracker()
+                statusText.text = if (forceRebuild) "Rebuilding locally…" else "Indexing what you have read…"
+                results.removeAllViews()
+                val ticker = launch {
+                    while (dialog.isShowing && generation == progressGeneration) {
+                        progressPanel.show(tracker.value ?: textIndexProgress.value ?: CodexProgress(CodexStage.CHECK))
+                        kotlinx.coroutines.delay(150)
+                    }
+                }
                 try {
-                    statusText.text = brainStatusText
-                    val brain = ensureBrainIndex()
+                    val brain = ensureBrainIndex(forceRebuild)
+                    tracker.report(CodexProgress(CodexStage.NAMES, detail = "Preparing spoiler-safe reading scope"))
                     val elements = indexedElements.orEmpty()
                     val cutoff = currentCutoff(elements, currentLocator, null)
                     val overrides = withContext(Dispatchers.IO) { brainStore.overrides(id) }
                     val entries = withContext(Dispatchers.Default) {
+                        val workContext = kotlinx.coroutines.currentCoroutineContext()
                         BookBrain.browser(
                             brain, cutoff,
                             query = query,
                             type = type,
                             overrides = overrides,
+                            onProgress = { workContext.ensureActive(); tracker.report(it) },
                         )
                     }
                     if (!dialog.isShowing) return@launch
@@ -1471,24 +1539,25 @@ class ReaderActivity : FragmentActivity() {
                         setOnClickListener {
                             isEnabled = false
                             statusText.text = "Rebuilding Book Brain locally…"
-                            lifecycleScope.launch {
-                                try {
-                                    ensureBrainIndex(forceRebuild = true)
-                                    refresh()
-                                } catch (e: Exception) {
-                                    statusText.text = e.message ?: "Book Brain rebuild failed"
-                                } finally {
-                                    isEnabled = true
-                                }
-                            }
+                            refresh(forceRebuild = true)
                         }
                     }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    statusText.text = e.message ?: "Book Brain unavailable"
+                    if (generation == progressGeneration && dialog.isShowing) {
+                        statusText.text = e.message ?: "Book Brain unavailable"
+                        results.addView(Button(readerUiContext()).apply {
+                            text = "Retry indexing"
+                            setOnClickListener { refresh() }
+                        })
+                    }
                 } finally {
-                    if (dialog.isShowing) styleBrainContent(layout)
+                    ticker.cancel()
+                    if (generation == progressGeneration && dialog.isShowing) {
+                        progressPanel.hide()
+                        styleBrainContent(layout)
+                    }
                 }
             }
         }
@@ -2087,6 +2156,7 @@ class ReaderActivity : FragmentActivity() {
         }
         val loadingText = dialogText("Preparing local book text…")
         layout.addView(loadingText)
+        val progressPanel = CodexProgressPanel(layout)
         val dialog = readerDialog()
             .setCustomTitle(brainDialogTitle("Living Codex"))
             .setView(ScrollView(this).apply { addView(layout) })
@@ -2095,16 +2165,31 @@ class ReaderActivity : FragmentActivity() {
         showBrainDialog(dialog, layout)
 
         val lookupJob = lifecycleScope.launch {
+            val tracker = CodexProgressTracker()
+            var waitingForFullGraph = false
+            val ticker = launch {
+                while (dialog.isShowing) {
+                    val value = if (waitingForFullGraph) fullIndexProgress.value else tracker.value ?: textIndexProgress.value
+                    progressPanel.show(value ?: CodexProgress(CodexStage.CHECK))
+                    kotlinx.coroutines.delay(150)
+                }
+            }
             try {
                 val snapshot = ensureBrainIndex()
+                tracker.report(CodexProgress(CodexStage.NAMES, detail = "Preparing reading scope"))
                 val elements = snapshot.elements
                 val cutoff = preservedCutoff ?: currentCutoff(elements, anchorLocator, selectedText)
                 loadingText.text = if (wholeBook) "Building whole-book context…" else "Checking context up to your reading position…"
+                waitingForFullGraph = wholeBook
                 val brain = if (wholeBook) ensureFullBrainIndex() else snapshot
+                waitingForFullGraph = false
+                if (wholeBook) tracker.report(CodexProgress(CodexStage.RESULTS, detail = "Preparing whole-book profile"))
                 run {
                     val overrides = withContext(Dispatchers.IO) { brainStore.overrides(id) }
                     val brainCard = withContext(Dispatchers.Default) {
-                        BookBrain.card(brain, query, cutoff, wholeBook, overrides)
+                        val workContext = kotlinx.coroutines.currentCoroutineContext()
+                        BookBrain.card(brain, query, cutoff, wholeBook, overrides,
+                            onProgress = { workContext.ensureActive(); tracker.report(it) })
                     }
                     if (!dialog.isShowing) return@launch
                     if (brainCard.entity != null) {
@@ -2112,6 +2197,7 @@ class ReaderActivity : FragmentActivity() {
                         return@launch
                     }
                 }
+                tracker.report(CodexProgress(CodexStage.RESULTS, detail = "Looking for matching source passages"))
                 val summary = withContext(Dispatchers.Default) {
                     ReaderSearch.context(
                         elements = elements,
@@ -2355,6 +2441,8 @@ class ReaderActivity : FragmentActivity() {
                 layout.removeAllViews()
                 layout.addView(dialogText(e.message ?: "Context lookup failed"))
             } finally {
+                ticker.cancel()
+                progressPanel.hide()
                 if (dialog.isShowing) styleBrainContent(layout)
             }
         }

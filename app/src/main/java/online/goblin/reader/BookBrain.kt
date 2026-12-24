@@ -325,20 +325,25 @@ internal object BookBrain {
         descriptors: List<ResourceDescriptor>,
         premiseSources: List<PremiseSource>,
         progress: (Int, String) -> Unit = { _, _ -> },
+        onProgress: (CodexProgress) -> Unit = {},
     ): BookBrainData {
+        onProgress(CodexProgress(CodexStage.NAMES, detail = "Preparing text structure"))
         val structured = structureElements(elements, descriptors)
         val genuinePremise = premiseSources.filter {
             it.type != PremiseSourceType.METADATA_TITLE_AUTHOR
         }
         progress(10, "Reading book structure")
         val spans = mutableListOf<CandidateSpan>()
+        val nameTotal = structured.size + genuinePremise.size
         structured.forEachIndexed { index, element ->
+            reportCodexWork(onProgress, CodexStage.NAMES, index, nameTotal, "passages")
             if (index % 250 == 0) {
                 progress(10 + (index * 35 / max(1, structured.size)), "Finding names and places")
             }
             spans += candidateSpans(element)
         }
-        genuinePremise.forEach { source ->
+        genuinePremise.forEachIndexed { index, source ->
+            reportCodexWork(onProgress, CodexStage.NAMES, structured.size + index, nameTotal, "passages")
             val pseudo = IndexedTextElement(
                 ordinal = source.elementOrdinal ?: -10_000,
                 resourceIndex = source.resourceIndex,
@@ -350,14 +355,18 @@ internal object BookBrain {
             spans += candidateSpans(pseudo, premise = true, sourceLabel = source.label, forced = true)
         }
 
+        reportCodexWork(onProgress, CodexStage.NAMES, nameTotal, nameTotal, "passages")
+        onProgress(CodexProgress(CodexStage.ALIASES, detail = "Checking alias patterns"))
         val explicitAliases = explicitAliasPairs(structured, genuinePremise)
+        onProgress(CodexProgress(CodexStage.ALIASES, detail = "Grouping matching names"))
         val groups = groupCandidates(spans, explicitAliases)
         progress(55, "Resolving aliases")
         val entities = mutableListOf<BrainEntity>()
         val mentions = mutableListOf<BrainMention>()
         val aliasToEntity = mutableMapOf<String, String>()
 
-        groups.forEach { group ->
+        groups.forEachIndexed { index, group ->
+            reportCodexWork(onProgress, CodexStage.ALIASES, index, groups.size, "name groups")
             val canonical = canonicalName(group)
             val id = entityId(canonical)
             val aliases = group.map { it.name }
@@ -414,10 +423,14 @@ internal object BookBrain {
             }
         }
 
+        reportCodexWork(onProgress, CodexStage.ALIASES, groups.size, groups.size, "name groups")
         progress(70, "Extracting facts and relationships")
-        val facts = extractFacts(structured, genuinePremise, entities, aliasToEntity)
-        val edges = coOccurrenceEdges(mentions)
+        onProgress(CodexProgress(CodexStage.FACTS, detail = "Preparing fact patterns"))
+        val facts = extractFacts(structured, genuinePremise, entities, aliasToEntity, onProgress)
+        onProgress(CodexProgress(CodexStage.CONNECTIONS, detail = "Grouping shared passages"))
+        val edges = coOccurrenceEdges(mentions, onProgress)
         progress(90, "Finishing Book Brain")
+        onProgress(CodexProgress(CodexStage.RESULTS, detail = "Sorting indexed evidence"))
         return BookBrainData(
             bookKey = bookKey,
             fileHash = fileHash,
@@ -817,17 +830,19 @@ internal object BookBrain {
         return score
     }
 
-    private fun coOccurrenceEdges(mentions: List<BrainMention>): List<BrainEdge> {
+    private fun coOccurrenceEdges(mentions: List<BrainMention>, onProgress: (CodexProgress) -> Unit): List<BrainEdge> {
         val bySentence = mentions.filter { !it.premise }
             .groupBy { it.elementOrdinal to it.sentence }
         val weights = mutableMapOf<Pair<String, String>, MutableList<Int>>()
-        bySentence.values.forEach { sentenceMentions ->
+        bySentence.values.forEachIndexed { index, sentenceMentions ->
+            reportCodexWork(onProgress, CodexStage.CONNECTIONS, index, bySentence.size, "passages")
             val ids = sentenceMentions.map { it.entityId }.distinct().sorted()
             for (i in ids.indices) for (j in i + 1 until ids.size) {
                 val key = ids[i] to ids[j]
                 weights.getOrPut(key) { mutableListOf() } += sentenceMentions.first().elementOrdinal
             }
         }
+        reportCodexWork(onProgress, CodexStage.CONNECTIONS, bySentence.size, bySentence.size, "passages")
         return weights.map { (pair, ordinals) ->
             BrainEdge(pair.first, pair.second, ordinals.size, ordinals.min(), ordinals.max())
         }.sortedByDescending { it.weight }
@@ -844,6 +859,7 @@ internal object BookBrain {
         premiseSources: List<PremiseSource>,
         entities: List<BrainEntity>,
         aliasToEntity: Map<String, String>,
+        onProgress: (CodexProgress) -> Unit,
     ): List<BrainFact> {
         val sources = elements.filter { it.headingKind != HeadingKind.DOCUMENT.name }
             .map { FactSource(it, false, "") } +
@@ -927,7 +943,8 @@ internal object BookBrain {
         val identityPattern = Regex("""\b($nameAlternation)\b\s+(the|a|an)\s+($identityNouns)\b(?!\s+\p{Lu})""")
         val namedIdentityPattern = Regex("""\b($identityNouns)\s+(?:named|called)\s+($nameAlternation)\b""")
 
-        sources.forEach { source ->
+        sources.forEachIndexed { index, source ->
+            reportCodexWork(onProgress, CodexStage.FACTS, index, sources.size, "passages")
             var quoted = false
             var scanned = 0
             sentences(source.element.text).forEach { sentence ->
@@ -1062,6 +1079,7 @@ internal object BookBrain {
                 }
             }
         }
+        reportCodexWork(onProgress, CodexStage.FACTS, sources.size, sources.size, "passages")
         return facts.distinctBy {
             listOf(it.subjectId, it.kind.name, normalize(it.statement), it.elementOrdinal, it.premise)
                 .joinToString("|")
@@ -1175,7 +1193,7 @@ internal object BookBrain {
     private var prefixGraph: BookBrainData? = null
 
     @Synchronized
-    internal fun readablePrefix(data: BookBrainData, cutoff: ReadingCutoff?): BookBrainData {
+    internal fun readablePrefix(data: BookBrainData, cutoff: ReadingCutoff?, onProgress: (CodexProgress) -> Unit = {}): BookBrainData {
         // Indexed elements are structured in ordinal order by the builder/store.
         // On a cache hit, avoid allocating a second list of the entire readable book.
         val boundaryIndex = if (cutoff == null) -1 else {
@@ -1192,10 +1210,13 @@ internal object BookBrain {
         }
         val lastOrdinal = data.elements.getOrNull(boundaryIndex)?.ordinal
         if (prefixSource === data && prefixLastOrdinal == lastOrdinal) {
-            prefixGraph?.let { return it }
+            prefixGraph?.let {
+                onProgress(CodexProgress(CodexStage.RESULTS, detail = "Reusing spoiler-safe index"))
+                return it
+            }
         }
         val elements = data.elements.subList(0, boundaryIndex + 1)
-        val graph = build(data.bookKey, data.fileHash, elements, emptyList(), emptyList())
+        val graph = build(data.bookKey, data.fileHash, elements, emptyList(), emptyList(), onProgress = onProgress)
         prefixSource = data
         prefixLastOrdinal = lastOrdinal
         prefixGraph = graph
@@ -1243,8 +1264,10 @@ internal object BookBrain {
         cutoff: ReadingCutoff?,
         wholeBook: Boolean = false,
         overrides: List<BrainOverride> = emptyList(),
+        onProgress: (CodexProgress) -> Unit = {},
     ): BrainCard {
-        val effective = applyOverrides(if (wholeBook) data else readablePrefix(data, cutoff), overrides)
+        val effective = applyOverrides(if (wholeBook) data else readablePrefix(data, cutoff, onProgress), overrides)
+        onProgress(CodexProgress(CodexStage.RESULTS, detail = "Preparing profile"))
         val entity = resolveEntity(effective, query, cutoff, true, emptyList())
         val narrower = ReaderSearch.narrowerQuerySuggestion(query)
         if (entity == null) {
@@ -1396,8 +1419,10 @@ internal object BookBrain {
         query: String = "",
         type: BrainEntityType? = null,
         overrides: List<BrainOverride> = emptyList(),
+        onProgress: (CodexProgress) -> Unit = {},
     ): List<BrainBrowserEntry> {
-        val effective = applyOverrides(readablePrefix(data, cutoff), overrides)
+        val effective = applyOverrides(readablePrefix(data, cutoff, onProgress), overrides)
+        onProgress(CodexProgress(CodexStage.RESULTS, detail = "Filtering visible entities"))
         val normalizedQuery = normalize(query)
         return effective.entities.filter { entity ->
             !entity.hidden &&

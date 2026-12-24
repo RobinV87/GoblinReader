@@ -90,3 +90,10 @@ Alpha.48 proposes checksummed backup v2 with v1 import, staged validation, rollb
 ## GoblinSync S4 — Google Drive pilot
 
 Alpha.51 upgrades the shared engine to 0.4.0-alpha.3. Manual Drive archives and explicit recovery are optional; Google OAuth on signed devices and disaster recovery acceptance remain pending. See GOBLINSYNC.md.
+
+## Living Codex indexing progress (alpha.53)
+
+- Show eight real processing stages, a weighted estimated percentage and actual work counters in the entity browser and selected-text lookup (including explicit whole-book mode).
+- Text extraction reports reading-order sections containing text and extracted passages; graph building reports readable-prefix passages, alias groups, fact sources and connection passages. Uncountable operations report their stage and activity, not synthetic timer-based progress.
+- Cache hits skip completed work. Percentages describe approximate processing progress, not the percentage of the story read or a time remaining estimate. The bar disappears only when results are ready, an error is shown or the dialog closes. No names or future passage contents are exposed in progress labels.
+- Device acceptance: open a long unindexed book near 90% read, open Codex, observe live stage changes, cancel/reopen during indexing, verify cached lookup and explicit rebuild, test selected-text and whole-book modes, and confirm future entities remain hidden. Unit coverage added; signed device acceptance remains pending.
