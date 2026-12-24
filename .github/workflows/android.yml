@@ -53,8 +53,28 @@ jobs:
     permissions:
       contents: write
       packages: read
+    concurrency:
+      group: goblinreader-release
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
+      - name: Check release version is unused
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          VERSION=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts)
+          test -n "$VERSION"
+          # The published release and its tag are immutable. Never overwrite an
+          # existing APK or move a tag to a different commit.
+          tags=$(git ls-remote --tags --exit-code origin "refs/tags/v$VERSION") && {
+            echo "::error::Version v$VERSION already has a Git tag. Bump versionCode and versionName for a new release."
+            exit 1
+          } || status=$?
+          if [ "$status" -ne 2 ]; then
+            echo "::error::Could not verify release tag availability (git exit $status)."
+            exit 1
+          fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
