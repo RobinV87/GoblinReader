@@ -58,7 +58,7 @@ internal object RestoreCommit {
                         BackupArchive.verifiedCopy(input, output, file.name, file.length())
                     } }
                     check(!target.exists()) { "Publication appeared during restore" }
-                    check(tmp.renameTo(target)) { "Cannot install restored publication" }
+                    java.nio.file.Files.move(tmp.toPath(), target.toPath())
                     installed += target
                 } finally { tmp.delete() }
             }
