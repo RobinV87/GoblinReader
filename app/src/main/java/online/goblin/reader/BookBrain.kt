@@ -716,12 +716,15 @@ internal object BookBrain {
         }
         // First/last name only when it unambiguously belongs to one full
         // person-like name. Generic place tokens such as Park never merge.
-        val multi = keptNames.filter { it.split(' ').size > 1 }
-        keptNames.filter { it.split(' ').size == 1 && it !in GENERIC_TOKENS }.forEach { single ->
-            val owners = multi.filter { full ->
-                val tokens = full.split(' ').filter { it !in TITLES }
-                tokens.firstOrNull() == single || tokens.lastOrNull() == single
-            }.distinctBy { full -> union.find(full) }
+        val ownersByToken = mutableMapOf<String, MutableList<String>>()
+        keptNames.filter { ' ' in it }.forEach { full ->
+            val tokens = full.split(' ').filter { it !in TITLES }
+            listOfNotNull(tokens.firstOrNull(), tokens.lastOrNull()).distinct().forEach { token ->
+                ownersByToken.getOrPut(token) { mutableListOf() } += full
+            }
+        }
+        keptNames.filter { ' ' !in it && it !in GENERIC_TOKENS }.forEach { single ->
+            val owners = ownersByToken[single].orEmpty().distinctBy { full -> union.find(full) }
             if (owners.size == 1) {
                 val ownerSpans = byName[owners.single()].orEmpty()
                 val personLike = ownerSpans.any {
@@ -1173,14 +1176,25 @@ internal object BookBrain {
 
     @Synchronized
     internal fun readablePrefix(data: BookBrainData, cutoff: ReadingCutoff?): BookBrainData {
-        val elements = if (cutoff == null) emptyList() else data.elements.filter {
-            it.ordinal < cutoff.elementOrdinal ||
-                (it.ordinal == cutoff.elementOrdinal && cutoff.charLimit >= it.text.length)
+        // Indexed elements are structured in ordinal order by the builder/store.
+        // On a cache hit, avoid allocating a second list of the entire readable book.
+        val boundaryIndex = if (cutoff == null) -1 else {
+            var low = 0
+            var high = data.elements.size
+            while (low < high) {
+                val mid = (low + high) ushr 1
+                val ordinal = data.elements[mid].ordinal
+                if (ordinal < cutoff.elementOrdinal ||
+                    (ordinal == cutoff.elementOrdinal && cutoff.charLimit >= data.elements[mid].text.length)) low = mid + 1
+                else high = mid
+            }
+            low - 1
         }
-        val lastOrdinal = elements.maxOfOrNull { it.ordinal }
+        val lastOrdinal = data.elements.getOrNull(boundaryIndex)?.ordinal
         if (prefixSource === data && prefixLastOrdinal == lastOrdinal) {
             prefixGraph?.let { return it }
         }
+        val elements = data.elements.subList(0, boundaryIndex + 1)
         val graph = build(data.bookKey, data.fileHash, elements, emptyList(), emptyList())
         prefixSource = data
         prefixLastOrdinal = lastOrdinal
@@ -1198,13 +1212,12 @@ internal object BookBrain {
         val effective = applyOverrides(if (wholeBook) data else readablePrefix(data, cutoff), overrides)
         val normalized = normalize(query).removePrefix("the ").removePrefix("a ").removePrefix("an ")
         val compactQuery = normalized.replace(" ", "")
+        val visibleMentionIds = if (wholeBook) emptySet() else effective.mentions.asSequence()
+            .filter { revealed(it.elementOrdinal, it.start, cutoff, false) }.map { it.entityId }.toSet()
         val visibleEntities = effective.entities.filter { entity ->
             !entity.hidden && (wholeBook || entity.firstOrdinal < 0 ||
                 revealed(entity.firstOrdinal, entity.firstStart, cutoff, false) ||
-                effective.mentions.any {
-                    it.entityId == entity.id &&
-                        revealed(it.elementOrdinal, it.start, cutoff, false)
-                })
+                entity.id in visibleMentionIds)
         }
         return visibleEntities.firstOrNull { normalize(it.name) == normalized } ?:
             visibleEntities.firstOrNull { compact(it.name) == compactQuery } ?:
