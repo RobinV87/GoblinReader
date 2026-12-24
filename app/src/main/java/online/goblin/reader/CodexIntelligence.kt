@@ -29,6 +29,8 @@ internal class CodexIntelligence(names: String) {
     private val roleChange = Regex("""$name\s+(became|was appointed|was crowned|was elected|was promoted to)\s+(?:the\s+|a\s+|an\s+)?(king|queen|captain|commander|leader|director|president|emperor|empress|heir|general|chief)(?:\s+of\s+$name)?$end""", flags)
     private val looks = Regex("""$name\s+(has|had)\s+((?:long|short|curly|straight|dark|light|blond|blonde|black|brown|red|white|grey|gray|silver|golden|green|blue|hazel|violet|amber)(?:\s+(?:long|short|curly|straight|dark|light|blond|blonde|black|brown|red|white|grey|gray|silver|golden|green|blue|hazel|violet|amber)){0,2}\s+(?:hair|eyes|fur|scales|skin))$end""", flags)
     private val age = Regex("""$name\s+(is|was)\s+([0-9]{1,3}|(?:[a-z]+-)?[a-z]+)\s+years old$end""", flags)
+    private val ageApposition = Regex("""$name,\s+(?:aged\s+)?([0-9]{1,3}|(?:[a-z]+-)?[a-z]+)\s+years old\s*(?=,|[.;:]|$)""", flags)
+    private val eyewear = Regex("""$name\s+(wore|wears|had)\s+((?:(?:round|thick|thin|wire-rimmed|black|large|small)\s+){0,2}(?:glasses|spectacles))$end""", flags)
     // Reject contextual qualifications rather than turn guesses, conditions or speech reports into facts.
     private val eventCue = Regex("""\b(?:is|was|has|had|joined|left|defected|resigned|allied|became|befriended|married|divorced|betrayed|arrived|returned|escaped|fled|departed|travelled|traveled|moved|rescued|saved|captured|arrested|defeated|killed|met|discovered|inherited|lost|destroyed|founded|created|died|vanished|disappeared|surrendered)\b""", flags)
     companion object {
@@ -44,7 +46,7 @@ internal class CodexIntelligence(names: String) {
 
     fun extract(text: String): List<CodexAssertion> {
         if (!certain(text)) return emptyList()
-        if (!eventCue.containsMatchIn(text)) return emptyList()
+        if (!eventCue.containsMatchIn(text) && !ageApposition.containsMatchIn(text) && !eyewear.containsMatchIn(text)) return emptyList()
         val out = mutableListOf<CodexAssertion>()
         fun add(subject: String, kind: BrainFactKind, statement: String, target: String? = null, detail: String = "", reciprocal: Boolean = false) {
             if (target != null && BookBrain.normalize(subject) == BookBrain.normalize(target)) return
@@ -78,6 +80,12 @@ internal class CodexIntelligence(names: String) {
         roleChange.findAll(text).forEach { m -> add(m.groupValues[1], BrainFactKind.EVENT, m.value, m.groupValues[4].takeIf { it.isNotBlank() }, m.groupValues[2]) }
         looks.findAll(text).forEach { m -> add(m.groupValues[1], BrainFactKind.DESCRIPTION, m.value, detail = m.groupValues[3]) }
         age.findAll(text).forEach { m -> add(m.groupValues[1], BrainFactKind.DESCRIPTION, m.value, detail = m.groupValues[3]) }
+        ageApposition.findAll(text).forEach { m ->
+            add(m.groupValues[1], BrainFactKind.DESCRIPTION, m.value, detail = m.groupValues[2] + " years old")
+        }
+        eyewear.findAll(text).forEach { m ->
+            add(m.groupValues[1], BrainFactKind.DESCRIPTION, m.value, detail = m.groupValues[3])
+        }
         return out.distinctBy { listOf(BookBrain.normalize(it.subject), it.kind.name, BookBrain.normalize(it.statement)) }
     }
 }
