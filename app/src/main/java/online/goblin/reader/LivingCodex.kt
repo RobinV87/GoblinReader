@@ -4,6 +4,7 @@ package online.goblin.reader
 internal data class CodexDiscovery(
     val title: String,
     val evidence: BrainEvidence,
+    val kind: BrainFactKind = BrainFactKind.EVENT,
 )
 
 internal data class CodexProfile(
@@ -38,12 +39,15 @@ internal object LivingCodex {
             }
             return fact.statement
         }
-        val overview = facts.distinctBy { key(it.first) }.take(4).map { display(it.first) }
+        val overviewFacts = facts.filter { it.first.kind != BrainFactKind.EVENT }.distinctBy { key(it.first) }.take(5)
+        val overview = overviewFacts.map { display(it.first) }
+        val overviewKeys = overviewFacts.map { key(it.first) }.toSet()
         val discoveries = card.discoveries
             .sortedWith(compareBy<Pair<BrainFact, BrainEvidence>> { it.first.elementOrdinal }.thenBy { it.first.start })
+            .filter { it.first.kind == BrainFactKind.EVENT || key(it.first) !in overviewKeys }
             .distinctBy { key(it.first) }
-            .takeLast(12)
-            .map { (fact, evidence) -> CodexDiscovery(display(fact), evidence) }
+            .takeLast(16)
+            .map { (fact, evidence) -> CodexDiscovery(display(fact), evidence, fact.kind) }
         val sources = (facts.map { it.second } +
             card.discoveries.map { it.second } +
             listOfNotNull(card.firstIntroduced, card.latestDevelopment) +

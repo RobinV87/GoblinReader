@@ -225,10 +225,10 @@ class BookBrainTest {
 
     @Test
     fun persistenceInvalidationUsesHashVersionAndStatus() {
-        assertFalse(BookBrainInvalidation.needsRebuild("hash", 1, "ready", "hash"))
-        assertFalse(BookBrainInvalidation.needsRebuild("hash", 1, "extracted", "hash"))
+        assertFalse(BookBrainInvalidation.needsRebuild("hash", BookBrain.INDEX_VERSION, "ready", "hash"))
+        assertFalse(BookBrainInvalidation.needsRebuild("hash", BookBrain.INDEX_VERSION, "extracted", "hash"))
         assertTrue(BookBrainInvalidation.needsRebuild("old", 1, "ready", "hash"))
-        assertTrue(BookBrainInvalidation.needsRebuild("hash", 0, "ready", "hash"))
+        assertTrue(BookBrainInvalidation.needsRebuild("hash", 1, "ready", "hash"))
         assertTrue(BookBrainInvalidation.needsRebuild("hash", 1, "building", "hash"))
         assertTrue(BookBrainInvalidation.needsRebuild(null, null, null, "hash"))
     }

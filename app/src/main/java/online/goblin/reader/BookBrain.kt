@@ -35,6 +35,7 @@ internal enum class BrainFactKind(val label: String, val rank: Int) {
     MEMBERSHIP("Membership", 6),
     CREATOR_OPERATOR("Creator / operator", 7),
     EVENT("Development", 8),
+    DESCRIPTION("Description", 2),
 }
 
 internal enum class HeadingKind {
@@ -192,7 +193,7 @@ internal object DeterministicBookBrainSummaryProvider : BookBrainSummaryProvider
 }
 
 internal object BookBrain {
-    const val INDEX_VERSION = 1
+    const val INDEX_VERSION = 2
 
     private val STOP_WORDS = setOf(
         "the", "a", "an", "and", "or", "but", "if", "when", "then", "than", "of", "to", "in",
@@ -486,7 +487,11 @@ internal object BookBrain {
         var i = 0
         while (i < text.length) {
             val c = text[i]
-            val boundary = c == '\n' || ((c == '.' || c == '!' || c == '?') &&
+            val abbreviatedTitle = c == '.' && i + 1 < text.length &&
+                text[i + 1].isWhitespace() &&
+                text.substring(maxOf(start, i - 10), i).takeLastWhile { it.isLetter() }.lowercase(Locale.ROOT) in
+                    setOf("dr", "mr", "mrs", "ms", "prof", "sr", "jr")
+            val boundary = c == '\n' || (!abbreviatedTitle && (c == '.' || c == '!' || c == '?') &&
                 (i + 1 >= text.length || text[i + 1].isWhitespace() || text[i + 1] in "\"”’)]"))
             if (boundary) {
                 val end = if (c == '\n') i else i + 1
@@ -662,12 +667,15 @@ internal object BookBrain {
                     .containsMatchIn(it.sentence.text)
             }
             val definition = occurrences.any { explanatoryScore(it) >= 5 }
+            val explicitSubject = occurrences.any { span ->
+                CodexIntelligence.directSubjectCue(span.sentence.text.substring((span.end - span.sentence.start).coerceIn(0, span.sentence.text.length)))
+            }
             val independentMention = occurrences.any { span ->
                 val before = span.element.text.substring(span.sentence.start, span.start).trim()
                 before.any { it.isLetterOrDigit() }
             }
             occurrences.any { it.forced } || (occurrences.size >= 2 && independentMention) || distinctive ||
-                tokens.size > 1 || titlePattern || dialogue || definition
+                tokens.size > 1 || titlePattern || dialogue || definition || explicitSubject
         }.keys.toMutableSet()
 
         // Explicit alias targets are entities even if only named once.
@@ -708,12 +716,15 @@ internal object BookBrain {
         }
         // First/last name only when it unambiguously belongs to one full
         // person-like name. Generic place tokens such as Park never merge.
-        val multi = keptNames.filter { it.split(' ').size > 1 }
-        keptNames.filter { it.split(' ').size == 1 && it !in GENERIC_TOKENS }.forEach { single ->
-            val owners = multi.filter { full ->
-                val tokens = full.split(' ').filter { it !in TITLES }
-                tokens.firstOrNull() == single || tokens.lastOrNull() == single
-            }.distinctBy { full -> union.find(full) }
+        val ownersByToken = mutableMapOf<String, MutableList<String>>()
+        keptNames.filter { ' ' in it }.forEach { full ->
+            val tokens = full.split(' ').filter { it !in TITLES }
+            listOfNotNull(tokens.firstOrNull(), tokens.lastOrNull()).distinct().forEach { token ->
+                ownersByToken.getOrPut(token) { mutableListOf() } += full
+            }
+        }
+        keptNames.filter { ' ' !in it && it !in GENERIC_TOKENS }.forEach { single ->
+            val owners = ownersByToken[single].orEmpty().distinctBy { full -> union.find(full) }
             if (owners.size == 1) {
                 val ownerSpans = byName[owners.single()].orEmpty()
                 val personLike = ownerSpans.any {
@@ -855,6 +866,7 @@ internal object BookBrain {
         }.distinctBy { normalize(it) }.sortedByDescending { it.length }
         if (names.isEmpty()) return emptyList()
         val nameAlternation = names.joinToString("|") { Regex.escape(it) }
+        val intelligence = CodexIntelligence(nameAlternation)
         val facts = mutableListOf<BrainFact>()
 
         val entitiesById = entities.associateBy { it.id }
@@ -876,6 +888,7 @@ internal object BookBrain {
             val cleanStatement = statement.replace(Regex("\\s+"), " ").trim()
                 .trim(',', ';', ':')
             if (cleanStatement.length < 8) return
+            if (objectName != null && resolve(objectName)?.id == subject.id) return
             facts += BrainFact(
                 subjectId = subject.id,
                 kind = kind,
@@ -895,29 +908,39 @@ internal object BookBrain {
         }
 
         // Compile the potentially large name alternation once per graph, not once per sentence.
-        val relation = """(wife|husband|sister|brother|mother|father|daughter|son|friend|partner|mentor|student|servant|secretary|assistant)"""
+        val endOfTarget = """(?![\p{L}\p{N}'’])(?=\s*(?:[.!?,;:]|$))"""
+        val subjectGap = """(?:\s*\([^)]{1,60}\))?(?:,\s+(?:a|an|the)\s+[^,.;:]{3,100},)?\s+"""
         val factPattern0 = Regex("""\b($nameAlternation)\b(?:\s*\([^)]{1,60}\))?\s*,\s+((?:a|an|the)\s+[^,.;:]{3,100})(?:,|\.|;|:)""", RegexOption.IGNORE_CASE)
-        val factPattern1 = Regex("""\b($nameAlternation)\b(?:\s*\([^)]{1,60}\))?\s+(is|was|are|were)\s+((?:a|an|the)\s+[^.;:]{3,110})""", RegexOption.IGNORE_CASE)
+        val factPattern1 = Regex("""\b($nameAlternation)\b(?:\s*\([^)]{1,60}\))?\s+(is|was|are|were)\s+((?:a|an|the)\s+[^.;:]{3,110})(?=[.;:]|$)""", RegexOption.IGNORE_CASE)
         val factPattern2 = Regex("""\b(chief|director|manager|leader|king|queen|captain|doctor|scientist|engineer|founder|owner|head)\b""", RegexOption.IGNORE_CASE)
         val factPattern3 = Regex("""^($nameAlternation)\s*(?:—|–|-|:)\s+(.+)$""", RegexOption.IGNORE_CASE)
-        val factPattern4 = Regex("""\b($nameAlternation)\b[^.;:]{0,60}\b(?:works|worked|working)\s+for\s+($nameAlternation)\b""", RegexOption.IGNORE_CASE)
-        val factPattern5 = Regex("""\b($nameAlternation)\b\s*,\s+(?:the\s+)?([A-Za-z][A-Za-z -]{2,50}?)\s+(?:of|at|for)\s+($nameAlternation)\b""", RegexOption.IGNORE_CASE)
-        val factPattern6 = Regex("""\b($nameAlternation)\b[^.;:]{0,50}\b(?:is|was)\s+(?:a\s+)?member\s+of\s+($nameAlternation)\b""", RegexOption.IGNORE_CASE)
-        val factPattern7 = Regex("""\b($nameAlternation)\b[^.;:]{0,40}\b(founded|created|built|owns|owned|operates|operated|runs|ran)\s+($nameAlternation)\b""", RegexOption.IGNORE_CASE)
-        val factPattern8 = Regex("""\b($nameAlternation)\b[^.;:]{0,40}\b(?:was|were)\s+(founded|created|built|owned|operated|run)\s+by\s+($nameAlternation)\b""", RegexOption.IGNORE_CASE)
-        val factPattern9 = Regex("""\b($nameAlternation)\b[^.;:]{0,50}\b(?:lives|lived|located|based|situated)\s+(?:in|at|on)\s+($nameAlternation)\b""", RegexOption.IGNORE_CASE)
-        val factPattern10 = Regex("""\b($nameAlternation)(?:['’]s)\s+$relation\s+(?:is|was)\s+($nameAlternation)\b""", RegexOption.IGNORE_CASE)
+        val factPattern4 = Regex("""\b($nameAlternation)\b$subjectGap(works|worked)\s+for\s+($nameAlternation)$endOfTarget""", RegexOption.IGNORE_CASE)
+        val factPattern5 = Regex("""\b($nameAlternation)\b\s*,\s+(?:the\s+)?(chief|director|manager|leader|king|queen|captain|doctor|scientist|engineer|founder|owner|head|commander)\s+(?:of|at|for)\s+($nameAlternation)$endOfTarget""", RegexOption.IGNORE_CASE)
+        val factPattern6 = Regex("""\b($nameAlternation)\b$subjectGap(is|was)\s+(?:a\s+)?member\s+of\s+($nameAlternation)$endOfTarget""", RegexOption.IGNORE_CASE)
+        val factPattern7 = Regex("""\b($nameAlternation)\b$subjectGap(founded|created|built|owns|owned|operates|operated|runs|ran)\s+($nameAlternation)$endOfTarget""", RegexOption.IGNORE_CASE)
+        val factPattern8 = Regex("""\b($nameAlternation)\b$subjectGap(was|were)\s+(founded|created|built|owned|operated|run)\s+by\s+($nameAlternation)$endOfTarget""", RegexOption.IGNORE_CASE)
+        val factPattern9 = Regex("""\b($nameAlternation)\b$subjectGap(lives|lived|is located|was located|is based|was based|is situated|was situated)\s+(?:in|at|on)\s+($nameAlternation)$endOfTarget""", RegexOption.IGNORE_CASE)
         // Restrict unpunctuated apposition to explicit identity nouns, not arbitrary following prose.
         val identityNouns = "cat|dog|horse|bird|rabbit|pet|doctor|captain|king|queen|prince|princess|soldier|wizard|teacher|scientist|engineer"
         // Case-sensitive descriptive nouns: "the Queen Anne Chonk" is a name,
         // not an assertion of royal status. Never interpret a prefix of a longer known name.
         val identityPattern = Regex("""\b($nameAlternation)\b\s+(the|a|an)\s+($identityNouns)\b(?!\s+\p{Lu})""")
         val namedIdentityPattern = Regex("""\b($identityNouns)\s+(?:named|called)\s+($nameAlternation)\b""")
-        val factPattern11 = Regex("""\b($nameAlternation)\b[^.;:]{0,30}\b(?:is|was)\s+($nameAlternation)(?:['’]s)\s+$relation\b""", RegexOption.IGNORE_CASE)
 
         sources.forEach { source ->
+            var quoted = false
+            var scanned = 0
             sentences(source.element.text).forEach { sentence ->
+                // Track double-quoted dialogue across sentence boundaries inside a text block.
+                while (scanned < sentence.start) {
+                    when (source.element.text[scanned++]) { '“' -> quoted = true; '”' -> quoted = false; '"' -> quoted = !quoted }
+                }
                 val text = sentence.text
+                val insideQuote = quoted
+                while (scanned < sentence.end) {
+                    when (source.element.text[scanned++]) { '“' -> quoted = true; '”' -> quoted = false; '"' -> quoted = !quoted }
+                }
+                if (insideQuote || !CodexIntelligence.certain(text)) return@forEach
                 // Explicit epithet, e.g. "Donut the cat". Retain the source wording.
                 identityPattern.findAll(text).forEach { match ->
                     val subject = resolve(match.groupValues[1]) ?: return@forEach
@@ -970,8 +993,8 @@ internal object BookBrain {
                     .findAll(text).forEach { match ->
                         addFact(
                             source, sentence, match.groupValues[1], BrainFactKind.AFFILIATION,
-                            "${match.groupValues[1]} works for ${match.groupValues[2]}",
-                            objectName = match.groupValues[2],
+                            match.value,
+                            objectName = match.groupValues[3],
                         )
                     }
                 factPattern5
@@ -986,8 +1009,8 @@ internal object BookBrain {
                     .findAll(text).forEach { match ->
                         addFact(
                             source, sentence, match.groupValues[1], BrainFactKind.MEMBERSHIP,
-                            "${match.groupValues[1]} is a member of ${match.groupValues[2]}",
-                            objectName = match.groupValues[2],
+                            match.value,
+                            objectName = match.groupValues[3],
                         )
                     }
                 // Creator / owner / operator, both directions.
@@ -1006,7 +1029,7 @@ internal object BookBrain {
                         )
                         addFact(
                             source, sentence, match.groupValues[3], kind,
-                            "${match.groupValues[3]} was $verb by ${match.groupValues[1]}",
+                            "${match.groupValues[1]} $verb ${match.groupValues[3]}",
                             objectName = match.groupValues[1],
                             confidence = 0.8,
                         )
@@ -1014,9 +1037,9 @@ internal object BookBrain {
                 factPattern8
                     .findAll(text).forEach { match ->
                         addFact(
-                            source, sentence, match.groupValues[1], BrainFactKind.CREATOR_OPERATOR,
-                            "${match.groupValues[1]} was ${match.groupValues[2]} by ${match.groupValues[3]}",
-                            objectName = match.groupValues[3],
+                            source, sentence, match.groupValues[1], if (match.groupValues[3].equals("owned", true)) BrainFactKind.OWNERSHIP else BrainFactKind.CREATOR_OPERATOR,
+                            match.value,
+                            objectName = match.groupValues[4],
                         )
                     }
                 // Location.
@@ -1024,32 +1047,19 @@ internal object BookBrain {
                     .findAll(text).forEach { match ->
                         addFact(
                             source, sentence, match.groupValues[1], BrainFactKind.LOCATION,
-                            "${match.groupValues[1]} is located in ${match.groupValues[2]}",
-                            objectName = match.groupValues[2],
-                        )
-                    }
-                // Family / relationship.
-                factPattern10
-                    .findAll(text).forEach { match ->
-                        addFact(
-                            source, sentence, match.groupValues[1], BrainFactKind.RELATIONSHIP,
-                            "${match.groupValues[3]} is ${match.groupValues[1]}'s ${match.groupValues[2]}",
+                            match.value,
                             objectName = match.groupValues[3],
                         )
-                        addFact(
-                            source, sentence, match.groupValues[3], BrainFactKind.RELATIONSHIP,
-                            "${match.groupValues[3]} is ${match.groupValues[1]}'s ${match.groupValues[2]}",
-                            objectName = match.groupValues[1],
-                        )
                     }
-                factPattern11
-                    .findAll(text).forEach { match ->
-                        addFact(
-                            source, sentence, match.groupValues[1], BrainFactKind.RELATIONSHIP,
-                            "${match.groupValues[1]} is ${match.groupValues[2]}'s ${match.groupValues[3]}",
-                            objectName = match.groupValues[2],
-                        )
+                // Explicit assertions are independent of proximity; preserve the actual claim on both profiles.
+                intelligence.extract(text).forEach { assertion ->
+                    addFact(source, sentence, assertion.subject, assertion.kind, assertion.statement,
+                        objectName = assertion.target, objectText = assertion.detail, confidence = 0.9)
+                    if (assertion.reciprocal) assertion.target?.let { target ->
+                        addFact(source, sentence, target, assertion.kind, assertion.statement,
+                            objectName = assertion.subject, objectText = assertion.detail, confidence = 0.9)
                     }
+                }
             }
         }
         return facts.distinctBy {
@@ -1166,14 +1176,25 @@ internal object BookBrain {
 
     @Synchronized
     internal fun readablePrefix(data: BookBrainData, cutoff: ReadingCutoff?): BookBrainData {
-        val elements = if (cutoff == null) emptyList() else data.elements.filter {
-            it.ordinal < cutoff.elementOrdinal ||
-                (it.ordinal == cutoff.elementOrdinal && cutoff.charLimit >= it.text.length)
+        // Indexed elements are structured in ordinal order by the builder/store.
+        // On a cache hit, avoid allocating a second list of the entire readable book.
+        val boundaryIndex = if (cutoff == null) -1 else {
+            var low = 0
+            var high = data.elements.size
+            while (low < high) {
+                val mid = (low + high) ushr 1
+                val ordinal = data.elements[mid].ordinal
+                if (ordinal < cutoff.elementOrdinal ||
+                    (ordinal == cutoff.elementOrdinal && cutoff.charLimit >= data.elements[mid].text.length)) low = mid + 1
+                else high = mid
+            }
+            low - 1
         }
-        val lastOrdinal = elements.maxOfOrNull { it.ordinal }
+        val lastOrdinal = data.elements.getOrNull(boundaryIndex)?.ordinal
         if (prefixSource === data && prefixLastOrdinal == lastOrdinal) {
             prefixGraph?.let { return it }
         }
+        val elements = data.elements.subList(0, boundaryIndex + 1)
         val graph = build(data.bookKey, data.fileHash, elements, emptyList(), emptyList())
         prefixSource = data
         prefixLastOrdinal = lastOrdinal
@@ -1191,13 +1212,12 @@ internal object BookBrain {
         val effective = applyOverrides(if (wholeBook) data else readablePrefix(data, cutoff), overrides)
         val normalized = normalize(query).removePrefix("the ").removePrefix("a ").removePrefix("an ")
         val compactQuery = normalized.replace(" ", "")
+        val visibleMentionIds = if (wholeBook) emptySet() else effective.mentions.asSequence()
+            .filter { revealed(it.elementOrdinal, it.start, cutoff, false) }.map { it.entityId }.toSet()
         val visibleEntities = effective.entities.filter { entity ->
             !entity.hidden && (wholeBook || entity.firstOrdinal < 0 ||
                 revealed(entity.firstOrdinal, entity.firstStart, cutoff, false) ||
-                effective.mentions.any {
-                    it.entityId == entity.id &&
-                        revealed(it.elementOrdinal, it.start, cutoff, false)
-                })
+                entity.id in visibleMentionIds)
         }
         return visibleEntities.firstOrNull { normalize(it.name) == normalized } ?:
             visibleEntities.firstOrNull { compact(it.name) == compactQuery } ?:
@@ -1266,10 +1286,14 @@ internal object BookBrain {
             )
             .distinctBy { normalize(it.statement) }
             .take(6)
+        // One assertion can be both a membership/relationship and a development.
+        // Keep the relationship in the connection graph, but prefer EVENT in the
+        // chronological timeline even when another fact kind has a lower rank.
         val discoveries = facts.filter { !it.premise }
-            .sortedWith(compareBy<BrainFact> { it.elementOrdinal }.thenBy { it.start })
+            .sortedWith(compareBy<BrainFact> { it.elementOrdinal }.thenBy { it.start }
+                .thenBy { if (it.kind == BrainFactKind.EVENT) 0 else 1 })
             .distinctBy { normalize(it.statement) }
-            .take(24)
+            .takeLast(48)
         val informative = storyMentions.filter { it.explanatoryScore > 0 }
         val knowledge = if (storyFacts.isEmpty() && premiseFacts.isEmpty() && informative.isEmpty()) {
             ContextKnowledge.UNKNOWN_YET
@@ -1282,13 +1306,16 @@ internal object BookBrain {
         }.map { it.name }.distinctBy { normalize(it) }
             .filter { normalize(it) !in GENERIC_TOKENS }
         val relationships = mutableListOf<BrainRelationship>()
-        facts.filter { it.objectId != null }.forEach { fact ->
-            val other = effective.entities.firstOrNull { it.id == fact.objectId && !it.hidden }
+        val visibleById = effective.entities.filterNot { it.hidden }.associateBy { it.id }
+        facts.filter { it.objectId != null && it.kind != BrainFactKind.EVENT }
+            .sortedWith(compareByDescending<BrainFact> { it.elementOrdinal }.thenByDescending { it.start })
+            .forEach { fact ->
+            val other = visibleById[fact.objectId]
             if (other != null && relationships.none { it.entityId == other.id && !it.heuristic }) {
                 relationships += BrainRelationship(
                     entityId = other.id,
                     name = other.name,
-                    label = fact.kind.label,
+                    label = fact.statement,
                     heuristic = false,
                     evidence = factEvidence(fact),
                 )
@@ -1299,7 +1326,7 @@ internal object BookBrain {
                 (wholeBook || revealed(it.firstOrdinal, 0, cutoff, false))
         }.sortedByDescending { it.weight }.take(5).forEach { edge ->
             val otherId = if (edge.firstId == entity.id) edge.secondId else edge.firstId
-            val other = effective.entities.firstOrNull { it.id == otherId && !it.hidden }
+            val other = visibleById[otherId]
             if (other != null && relationships.none { it.entityId == other.id }) {
                 relationships += BrainRelationship(
                     entityId = other.id,
@@ -1314,7 +1341,8 @@ internal object BookBrain {
                 .thenBy { it.elementOrdinal },
         )
         val firstMention = storyMentions.firstOrNull()
-        val latestFact = storyFacts.maxWithOrNull(compareBy<BrainFact> { it.elementOrdinal }.thenBy { it.start })
+        val latestFact = facts.filter { !it.premise && it.kind == BrainFactKind.EVENT }
+            .maxWithOrNull(compareBy<BrainFact> { it.elementOrdinal }.thenBy { it.start })
         val evidence = (rankedMentions.take(3) + listOfNotNull(storyMentions.lastOrNull()))
             .distinctBy { normalize(it.sentence) }
             .take(4)
@@ -1329,8 +1357,7 @@ internal object BookBrain {
             relationships = relationships.take(8),
             firstIntroduced = firstMention?.let { mentionEvidence(it, "First introduced") },
             latestDevelopment = latestFact?.takeIf { fact ->
-                fact.kind == BrainFactKind.EVENT &&
-                    normalize(fact.evidence) != firstMention?.let { normalize(it.sentence) }
+                normalize(fact.evidence) != firstMention?.let { normalize(it.sentence) }
             }?.let { factEvidence(it, "Latest development") },
             evidencePassages = evidence,
             mentionCount = storyMentions.size,

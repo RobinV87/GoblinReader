@@ -1868,21 +1868,25 @@ class ReaderActivity : FragmentActivity() {
         }
 
         fun addDiscovery(target: LinearLayout, discovery: CodexDiscovery) {
-            target.addView(codexText(discovery.evidence.chapter, 12f, muted = true))
+            target.addView(codexText(discovery.evidence.chapter + " · " + discovery.kind.label, 12f, muted = true))
             target.addView(codexText(discovery.title, 15f))
+            target.addView(evidenceButton("Read source", discovery.evidence) { dialog.dismiss() },
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4); bottomMargin = dp(10) })
         }
         if (profile.discoveries.isNotEmpty() || card.firstIntroduced != null) {
-            codexSection(layout, "Your discoveries")
+            codexSection(layout, "Discovery timeline")
             card.firstIntroduced?.let { first ->
                 layout.addView(codexText(first.chapter, 12f, muted = true))
                 layout.addView(codexText("First recorded mention", 15f))
             }
-            profile.discoveries.take(3).forEach { addDiscovery(layout, it) }
-            if (profile.discoveries.size > 3) {
-                codexExpandable(layout, "More discoveries (${profile.discoveries.size - 3})") { target ->
-                    profile.discoveries.drop(3).forEach { addDiscovery(target, it) }
+            // Keep the latest developments visible while retaining earlier discoveries in order.
+            val earlier = profile.discoveries.dropLast(4)
+            if (earlier.isNotEmpty()) {
+                codexExpandable(layout, "Earlier discoveries (" + earlier.size + ")") { target ->
+                    earlier.forEach { addDiscovery(target, it) }
                 }
             }
+            profile.discoveries.takeLast(4).forEach { addDiscovery(layout, it) }
         }
 
         fun addConnection(target: LinearLayout, relationship: BrainRelationship) {
@@ -1897,8 +1901,14 @@ class ReaderActivity : FragmentActivity() {
             }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         }
         if (profile.confirmedConnections.isNotEmpty()) {
-            codexSection(layout, "Established connections")
-            profile.confirmedConnections.forEach { addConnection(layout, it) }
+            codexSection(layout, "Connections stated in the book")
+            layout.addView(codexText("Historical claims retain their original wording. A connection is not necessarily still current.", 12f, muted = true))
+            profile.confirmedConnections.forEach { relationship ->
+                addConnection(layout, relationship)
+                relationship.evidence?.let { evidence ->
+                    layout.addView(evidenceButton("Read relationship source", evidence) { dialog.dismiss() })
+                }
+            }
         }
         if (profile.nearbyMentions.isNotEmpty()) {
             codexExpandable(layout, "Mentioned together (${profile.nearbyMentions.size})") { target ->
