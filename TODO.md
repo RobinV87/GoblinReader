@@ -86,3 +86,7 @@ Alpha.48 proposes checksummed backup v2 with v1 import, staged validation, rollb
 - Preserve user-owned books, locators, backups and existing settings. Never discard data to fix a migration.
 - Keep Codex spoiler-safe by default; only explicitly opted-in lookups may use unread material.
 - Prefer small cohesive PRs with regression coverage. Bump versions for app releases, not documentation-only changes. Update this checklist with each completed phase.
+
+## GoblinSync S4 — Google Drive pilot
+
+Alpha.51 upgrades the shared engine to 0.4.0-alpha.3. Manual Drive archives and explicit recovery are optional; Google OAuth on signed devices and disaster recovery acceptance remain pending. See GOBLINSYNC.md.
