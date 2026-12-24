@@ -7,7 +7,7 @@ import java.util.zip.ZipFile
 import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Element
 
-data class Publication(val id: String, val title: String, val spine: List<String>, val author: String = "", val coverPath: String? = null, val identifiers: List<String> = emptyList(), val comic: Boolean = false)
+data class Publication(val id: String, val title: String, val spine: List<String>, val author: String = "", val coverPath: String? = null, val identifiers: List<String> = emptyList(), val comic: Boolean = false, val genres: List<String> = emptyList(), val series: String = "", val seriesNumber: Double? = null)
 object Books {
     const val LIMIT = 128L * 1024 * 1024
     fun copyBounded(input: InputStream, output: OutputStream, limit: Long = LIMIT) {
@@ -90,9 +90,25 @@ object Books {
             it.getAttribute("properties").split(Regex("\\s+")).contains("cover-image") ||
                 (coverId != null && it.getAttribute("id") == coverId)
         }?.let { runCatching { resolve(opf, it.getAttribute("href")) }.getOrNull() }
-        Publication(id, packageDoc.elements("title").firstOrNull()?.textContent ?: "Untitled", spine,
-            packageDoc.elements("creator").joinToString(", ") { it.textContent }, cover,
-            packageDoc.elements("identifier").map { it.textContent }.take(32))
+        val metadata = packageDoc.elements("metadata").firstOrNull() ?: packageDoc
+        val metas = metadata.elements("meta")
+        // EPUB 3 collection metadata and EPUB 2 Calibre series metadata.
+        val collections = metas.filter { it.getAttribute("property") == "belongs-to-collection" }
+        val collection = collections.firstOrNull { candidate ->
+            val ref = "#" + candidate.getAttribute("id")
+            metas.any { it.getAttribute("refines") == ref && it.getAttribute("property") == "collection-type" && it.textContent.trim() == "series" }
+        }
+        val calibreSeries = metas.firstOrNull { it.getAttribute("name") == "calibre:series" }?.getAttribute("content")
+        val series = (collection?.textContent ?: calibreSeries.orEmpty()).trim().take(200)
+        val seriesNumber = (collection?.let { candidate ->
+            metas.firstOrNull { it.getAttribute("refines") == "#" + candidate.getAttribute("id") &&
+                it.getAttribute("property") == "group-position" }?.textContent
+        } ?: metas.firstOrNull { it.getAttribute("name") == "calibre:series_index" }?.getAttribute("content"))
+            ?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 && it <= 100000 }
+        val genres = metadata.elements("subject").map { it.textContent.trim().take(120) }.filter { it.isNotBlank() }.distinct().take(32)
+        Publication(id, metadata.elements("title").firstOrNull()?.textContent ?: "Untitled", spine,
+            metadata.elements("creator").joinToString(", ") { it.textContent }, cover,
+            metadata.elements("identifier").map { it.textContent }.take(32), genres = genres, series = series, seriesNumber = seriesNumber)
     }
     fun import(input: InputStream, directory: File, allowComic: Boolean = false): Publication {
         directory.mkdirs()
