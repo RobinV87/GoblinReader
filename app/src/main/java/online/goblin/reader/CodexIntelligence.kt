@@ -1,0 +1,78 @@
+package online.goblin.reader
+
+import java.util.Locale
+
+/** Directly asserted clauses only. No pronoun resolution, guesses, or inferred alliances. */
+internal data class CodexAssertion(
+    val subject: String,
+    val kind: BrainFactKind,
+    val statement: String,
+    val target: String? = null,
+    val detail: String = "",
+    val reciprocal: Boolean = false,
+)
+
+internal class CodexIntelligence(names: String) {
+    private val flags = RegexOption.IGNORE_CASE
+    private val name = """(?<![\p{L}\p{N}'’])($names)(?![\p{L}\p{N}'’])"""
+    private val possessiveName = """(?<![\p{L}\p{N}'’])($names)(?:['’]s)\b"""
+    private val end = """(?=\s*(?:[.!?,;:]|$|["”]))"""
+    private val roles = "wife|husband|spouse|sister|brother|sibling|mother|father|parent|daughter|son|child|friend|best friend|partner|mentor|student|servant|secretary|assistant|enemy|rival|ally|commander|protege|protégé"
+    private val possessive = Regex("""$name\s+(is|was)\s+$possessiveName\s+($roles)$end""", flags)
+    private val reversedPossessive = Regex("""$possessiveName\s+($roles)\s+(is|was)\s+$name$end""", flags)
+    private val relation = Regex("""$name\s+(is|was)\s+(?:a|an|the)\s+($roles)\s+of\s+$name$end""", flags)
+    private val allied = Regex("""$name\s+(allied with|became allies with|befriended|married|divorced|betrayed|became enemies with)\s+$name$end""", flags)
+    private val affiliation = Regex("""$name\s+(joined|left|defected from|resigned from|was expelled from|was recruited by|was promoted by)\s+$name$end""", flags)
+    private val travel = Regex("""$name\s+(arrived at|arrived in|returned to|escaped from|fled from|departed from|travelled to|traveled to|moved to)\s+$name$end""", flags)
+    private val action = Regex("""$name\s+(rescued|saved|captured|arrested|defeated|killed|met|discovered|inherited|lost|destroyed|founded|created)\s+$name$end""", flags)
+    private val individual = Regex("""$name\s+(died|escaped|vanished|disappeared|returned|surrendered|resigned|was arrested|was captured|was injured|was killed|was crowned|was promoted)$end""", flags)
+    private val roleChange = Regex("""$name\s+(became|was appointed|was crowned|was elected|was promoted to)\s+(?:the\s+|a\s+|an\s+)?(king|queen|captain|commander|leader|director|president|emperor|empress|heir|general|chief)(?:\s+of\s+$name)?$end""", flags)
+    private val looks = Regex("""$name\s+(has|had)\s+((?:long|short|curly|straight|dark|light|blond|blonde|black|brown|red|white|grey|gray|silver|golden|green|blue|hazel|violet|amber)(?:\s+(?:long|short|curly|straight|dark|light|blond|blonde|black|brown|red|white|grey|gray|silver|golden|green|blue|hazel|violet|amber)){0,2}\s+(?:hair|eyes|fur|scales|skin))$end""", flags)
+    private val age = Regex("""$name\s+(is|was)\s+([0-9]{1,3}|(?:[a-z]+-)?[a-z]+)\s+years old$end""", flags)
+    // Reject contextual qualifications rather than turn guesses, conditions or speech reports into facts.
+    private val uncertain = Regex("""\b(?:if|unless|whether|perhaps|maybe|possibly|probably|apparently|allegedly|supposedly|rumou?r(?:ed|s)?|seemed|seems|pretended|claimed|claims|believed|believes|suspected|suspects|imagined|dreamed|thought|thinks|might|could|would|should|not|never|no longer|almost|nearly|wanted to|planned to|hoped to|was going to|according to|as though|as if)\b""", flags)
+    private val attributedSpeech = Regex("""\b(?:said|says|asked|asks|replied|whispered|shouted|told|insisted|suggested|wondered|heard)\b""", flags)
+    companion object {
+        fun certain(text: String): Boolean {
+            val lower = text.lowercase(Locale.ROOT)
+            return !lower.contains('?') && !lower.contains('“') && !lower.contains('”') &&
+                !lower.contains('"') && !certaintyReject.containsMatchIn(text)
+        }
+        private val certaintyReject = Regex("""\b(?:if|unless|whether|perhaps|maybe|possibly|probably|apparently|allegedly|supposedly|rumou?r(?:ed|s)?|seemed|seems|pretended|claimed|claims|believed|believes|suspected|suspects|imagined|dreamed|thought|thinks|might|could|would|should|not|never|no longer|almost|nearly|wanted to|planned to|hoped to|was going to|according to|as though|as if|said|says|asked|asks|replied|whispered|shouted|told|insisted|suggested|wondered|heard)\b""", RegexOption.IGNORE_CASE)
+    }
+
+    fun extract(text: String): List<CodexAssertion> {
+        if (!certain(text) || uncertain.containsMatchIn(text) || attributedSpeech.containsMatchIn(text)) return emptyList()
+        val out = mutableListOf<CodexAssertion>()
+        fun add(subject: String, kind: BrainFactKind, statement: String, target: String? = null, detail: String = "", reciprocal: Boolean = false) {
+            if (target != null && BookBrain.normalize(subject) == BookBrain.normalize(target)) return
+            out += CodexAssertion(subject, kind, statement.trim(), target, detail, reciprocal)
+        }
+        fun family(subject: String, tense: String, target: String, role: String) {
+            add(subject, BrainFactKind.RELATIONSHIP, "$subject $tense $target's $role", target, role, true)
+        }
+        possessive.findAll(text).forEach { m ->
+            family(m.groupValues[1], m.groupValues[2], m.groupValues[3], m.groupValues[4])
+        }
+        reversedPossessive.findAll(text).forEach { m ->
+            family(m.groupValues[4], m.groupValues[3], m.groupValues[1], m.groupValues[2])
+        }
+        relation.findAll(text).forEach { m ->
+            family(m.groupValues[1], m.groupValues[2], m.groupValues[4], m.groupValues[3])
+        }
+        allied.findAll(text).forEach { m ->
+            add(m.groupValues[1], BrainFactKind.RELATIONSHIP, m.value, m.groupValues[3], m.groupValues[2], true)
+            add(m.groupValues[1], BrainFactKind.EVENT, m.value, m.groupValues[3], m.groupValues[2], true)
+        }
+        affiliation.findAll(text).forEach { m ->
+            add(m.groupValues[1], BrainFactKind.EVENT, m.value, m.groupValues[3], m.groupValues[2], true)
+        }
+        travel.findAll(text).forEach { m -> add(m.groupValues[1], BrainFactKind.EVENT, m.value, m.groupValues[3], m.groupValues[2]) }
+        action.findAll(text).forEach { m -> add(m.groupValues[1], BrainFactKind.EVENT, m.value, m.groupValues[3], m.groupValues[2], true) }
+        individual.findAll(text).forEach { m -> add(m.groupValues[1], BrainFactKind.EVENT, m.value, detail = m.groupValues[2]) }
+        roleChange.findAll(text).forEach { m -> add(m.groupValues[1], BrainFactKind.EVENT, m.value, m.groupValues[4].ifBlank { null }, m.groupValues[2]) }
+        looks.findAll(text).forEach { m -> add(m.groupValues[1], BrainFactKind.DESCRIPTION, m.value, detail = m.groupValues[3]) }
+        age.findAll(text).forEach { m -> add(m.groupValues[1], BrainFactKind.DESCRIPTION, m.value, detail = m.groupValues[3]) }
+        return out.distinctBy { listOf(BookBrain.normalize(it.subject), it.kind.name, BookBrain.normalize(it.statement)) }
+    }
+}
