@@ -8,9 +8,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Alignment
@@ -68,6 +65,17 @@ class MainActivity : ComponentActivity() {
                             val added = times.mapValues { (id, time) ->
                                 val key = "libraryAdded:$id"
                                 if (prefs.contains(key)) prefs.getLong(key, time) else time.also { edit.putLong(key, it) }
+                            }
+                            val sessionPrefs = getSharedPreferences("reading_sessions", MODE_PRIVATE)
+                            for (book in books) {
+                                val key = "libraryRead:${book.id}"
+                                if (!prefs.contains(key)) {
+                                    val previous = runCatching {
+                                        val sessions = org.json.JSONArray(sessionPrefs.getString(book.id, "[]") ?: "[]")
+                                        (0 until sessions.length()).maxOfOrNull { sessions.getJSONObject(it).getLong("started") } ?: 0L
+                                    }.getOrDefault(0L)
+                                    if (previous > 0) edit.putLong(key, previous)
+                                }
                             }
                             edit.apply()
                             Triple(books, added, organisationStore.load())
