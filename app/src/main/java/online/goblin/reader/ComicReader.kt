@@ -188,8 +188,19 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
             val state = rememberLazyListState(page)
             // Observing scroll must never issue another programmatic scroll.
             LaunchedEffect(state) {
-                snapshotFlow { state.firstVisibleItemIndex to scrollTarget }.collect { (index, pending) ->
-                    if (pending == null && page != index) { page = index; save(index) }
+                var wasScrolling = false
+                snapshotFlow {
+                    val index = if (!state.canScrollForward &&
+                        state.layoutInfo.visibleItemsInfo.lastOrNull()?.index == book.spine.lastIndex) book.spine.lastIndex
+                        else state.firstVisibleItemIndex
+                    Triple(index, state.isScrollInProgress, scrollTarget)
+                }.collect { (index, scrolling, pending) ->
+                    // Keep the requested page when a short final item cannot align to
+                    // the top; only actual user scrolling changes the saved anchor.
+                    if (pending == null && (scrolling || wasScrolling) && page != index) {
+                        page = index; save(index)
+                    }
+                    wasScrolling = pending == null && scrolling
                 }
             }
             LaunchedEffect(state, scrollTarget) {
