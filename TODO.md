@@ -103,3 +103,9 @@ Alpha.51 upgrades the shared engine to 0.4.0-alpha.3. Manual Drive archives and 
 - Prefer observed title aliases and entity-specific actions over unrelated nearby species words; species classification requires a name cue or direct identity predicate. Extract explicit occupational roles, including palaeontologist/paleontologist.
 - When no structured overview is extracted, show up to three already spoiler-scoped source excerpts, clearly not inferred facts. Keep Personal Codex independent. No external AI or future-book knowledge.
 - Index version 3 invalidates generated indices; source books, reading positions and user notes/overrides remain intact. A one-time rebuild may take longer. Regression tests use synthetic passages; actual long-book acceptance pending.
+
+## S5 — Keyless Drive and Codex quality (alpha.55)
+
+- Standard Drive vault: upgrade to engine 0.4.0-alpha.4, no recovery key for new standard backups or their restore. Engine package publication is a prerequisite. Legacy encrypted archives and self-hosted encryption stay compatible.
+- Codex: prefer entity-specific narrative evidence over speech attributions, deduplicate before limiting evidence and recognize explicit age appositions and eyewear. Rebuild generated index only; preserve personal edits. Actual-book acceptance remains pending: inspect Tim near 90% read, compare cited excerpts, and verify an unread distinctive fact is absent. Rule-based extraction does not guarantee a comprehensive narrative summary.
+- [ ] Verify alpha.55 CI, signed upgrade, code-free Drive backup and restore on two disposable installations, and real-book Codex quality. Automatic Drive backups and book file recovery remain separate work.
