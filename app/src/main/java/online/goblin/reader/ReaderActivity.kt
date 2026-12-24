@@ -3354,7 +3354,13 @@ class ReaderActivity : FragmentActivity() {
         else if (!hasFocus) sessions?.pause()
     }
 
-    override fun onResume() { super.onResume(); sessions?.resume() }
+    override fun onResume() {
+        super.onResume(); sessions?.resume()
+        if (::id.isInitialized && id.matches(Regex("[a-f0-9]{64}"))) {
+            getSharedPreferences("reader", MODE_PRIVATE).edit().putString("last", id)
+                .putLong("libraryRead:$id", System.currentTimeMillis()).apply()
+        }
+    }
     override fun onPause() { sessions?.pause(); super.onPause() }
 
     override fun onDestroy() {
