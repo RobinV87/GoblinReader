@@ -278,6 +278,7 @@ class ReaderActivity : FragmentActivity() {
         controls.setBackgroundColor(androidx.core.graphics.ColorUtils.blendARGB(bg, fg, 0.035f))
         for (i in 0 until controls.childCount) (controls.getChildAt(i) as? Button)?.apply {
             val tool = tag as ReaderTool
+            contentDescription = if (tool == ReaderTool.SETTINGS && midnightActive) "Reading settings. Long press to exit Midnight mode" else tool.accessibilityLabel
             val color = if (tool == ReaderTool.CODEX) brainAccent() else fg
             setTextColor(color)
             setCompoundDrawablesWithIntrinsicBounds(null, ReaderToolIcon(tool, color, dp(22)), null, null)
@@ -3505,8 +3506,9 @@ class ReaderActivity : FragmentActivity() {
             text = "Midnight mode · " + (if (midnightActive) "Active" else midnightPolicy().name.lowercase().replaceFirstChar { it.uppercase() })
             setOnClickListener { settingsDialog?.dismiss(); showMidnightSettings() }
         })
+        if (midnightActive) layout.addView(codexText("Normal theme and brightness below apply after leaving Midnight.", 12f, muted = true))
         choice("Theme", "theme", ReaderThemes.labels)
-        slider("Screen brightness %", "paperBrightness", 50, 1, 100)
+        slider("Normal screen brightness %", "paperBrightness", 50, 1, 100)
         layout.addView(Button(readerUiContext()).apply { text = "Use system brightness"; setOnClickListener { prefs.edit().remove("paperBrightness").apply(); applyChrome() } })
         choice("Font", "font", listOf("Serif", "Sans serif", "OpenDyslexic"))
         layout.addView(Button(readerUiContext()).apply {
@@ -3550,7 +3552,7 @@ class ReaderActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume(); sessions?.resume()
         midnightForeground = true
-        refreshMidnight(force = true)
+        refreshMidnight()
         midnightHandler.removeCallbacks(midnightCheck)
         midnightHandler.postDelayed(midnightCheck, 15_000L)
         if (::id.isInitialized && id.matches(Regex("[a-f0-9]{64}"))) {
