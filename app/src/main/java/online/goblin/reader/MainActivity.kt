@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import java.io.File
@@ -40,13 +41,13 @@ class MainActivity : ComponentActivity() {
             var library by remember { mutableStateOf<List<Publication>>(emptyList()) }
             var addedTimes by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
             var removeBook by remember { mutableStateOf<Publication?>(null) }
-            var comicBook by remember { mutableStateOf<Publication?>(null) }
+            var comicId by rememberSaveable { mutableStateOf<String?>(null) }
             var error by remember { mutableStateOf("") }
             var busy by remember { mutableStateOf(false) }
             val scope = rememberCoroutineScope()
             val prefs = getSharedPreferences("reader", MODE_PRIVATE)
-            var tab by remember { mutableIntStateOf(0) }
-            var query by remember { mutableStateOf("") }
+            var tab by rememberSaveable { mutableIntStateOf(0) }
+            var query by rememberSaveable { mutableStateOf("") }
             var revision by remember { mutableIntStateOf(0) }
             DisposableEffect(Unit) {
                 val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> revision++ }
@@ -82,6 +83,7 @@ class MainActivity : ComponentActivity() {
                         }
                 }
                 library = result.first; addedTimes = result.second; organisation = result.third
+                if (comicId != null && library.none { it.comic && it.id == comicId }) comicId = null
             }
             fun changeOrganisation(action: (LibraryOrganisation) -> LibraryOrganisation) {
                 if (busy) return
@@ -95,7 +97,7 @@ class MainActivity : ComponentActivity() {
             }
             fun open(book: Publication) {
                 prefs.edit().putString("last", book.id).putLong("libraryRead:${book.id}", System.currentTimeMillis()).apply()
-                if (book.comic) comicBook = book else startActivity(Intent(this@MainActivity, ReaderActivity::class.java).putExtra("book_id", book.id))
+                if (book.comic) comicId = book.id else startActivity(Intent(this@MainActivity, ReaderActivity::class.java).putExtra("book_id", book.id))
             }
             var update by remember { mutableStateOf<JSONObject?>(null) }
             var updateStatus by remember { mutableStateOf("Checking for updates…") }
@@ -137,7 +139,11 @@ class MainActivity : ComponentActivity() {
                             withContext(Dispatchers.IO) {
                                 val manifestBytes = JSONObject().apply {
                                     put("version", 1)
-                                    put("preferences", JSONObject(prefs.all))
+                                    val preferences = JSONObject()
+                                    prefs.all.forEach { (key, value) ->
+                                        preferences.put(key, if (value is Set<*>) org.json.JSONArray(value.toList()) else value)
+                                    }
+                                    put("preferences", preferences)
                                     put("readingSessions", SessionBackup.export(this@MainActivity))
                                 }.toString().toByteArray(Charsets.UTF_8)
                                 check(manifestBytes.size <= 16 * 1024 * 1024) { "Backup metadata exceeds the supported size; no backup was written" }
@@ -234,6 +240,15 @@ class MainActivity : ComponentActivity() {
                                             key.matches(Regex("locator:[a-f0-9]{64}")) && value is String -> { JSONObject(value); editor.putString(key, value) }
                                             key.matches(Regex("comicTitle:[a-f0-9]{64}")) && value is String -> editor.putString(key, value)
                                             key.matches(Regex("comicPage:[a-f0-9]{64}")) && value is Int && value >= 0 -> editor.putInt(key, value)
+                                            key.matches(Regex("comicOptions:[a-f0-9]{64}:(rtl|width|cover|taps|swipes)")) && value is Boolean -> editor.putBoolean(key, value)
+                                            key.matches(Regex("comicOptions:[a-f0-9]{64}:layout")) && value is String && value in ComicReadingRules.layouts -> editor.putString(key, value)
+                                            key.matches(Regex("comicOptions:[a-f0-9]{64}:paper")) && value is String && value in ComicReadingRules.papers -> editor.putString(key, value)
+                                            key.matches(Regex("comicOptions:[a-f0-9]{64}:contrast")) && value is Number && value.toDouble().isFinite() && value.toFloat() in 0.7f..1.4f -> editor.putFloat(key, value.toFloat())
+                                            key.matches(Regex("comicOptions:[a-f0-9]{64}:brightness")) && value is Number && value.toDouble().isFinite() && (value.toFloat() == -1f || value.toFloat() in 0.05f..1f) -> editor.putFloat(key, value.toFloat())
+                                            key.matches(Regex("comicOptions:[a-f0-9]{64}:marks")) && value is org.json.JSONArray && value.length() <= 10000 -> {
+                                                val marks = (0 until value.length()).mapNotNull { i -> value.optString(i).toIntOrNull()?.takeIf { it in 0..9999 }?.toString() }.toSet()
+                                                editor.putStringSet(key, marks)
+                                            }
                                             key == "last" && value is String && value.matches(Regex("[a-f0-9]{64}")) -> editor.putString(key, value)
                                             key == "two_pages" && value is Boolean -> editor.putBoolean(key, value)
                                             key == "readerProgressMode" && value is Int && value in 0..2 -> editor.putInt(key, value)
@@ -317,8 +332,10 @@ class MainActivity : ComponentActivity() {
             val filtered = LibraryRules.filter(libraryItems, query, LibraryFilter.ALL, LibraryFormat.ALL).map { it.book.copy(title = it.title, author = it.author) }
             MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFFA8C88C), background = Color(0xFF141715), surface = Color(0xFF202620))) {
                 removeBook?.let { book -> AlertDialog(onDismissRequest = { removeBook = null }, title = { Text("Remove publication?") }, text = { Text("Remove " + book.title + " from this device? Server and original files are untouched. Reading progress is retained.") }, confirmButton = { TextButton(onClick = { removeBook = null; scope.launch { try { withContext(Dispatchers.IO) { val file = File(directory, book.id + if (book.comic) ".cbz" else ".epub"); check(!file.exists() || file.delete()) { "Cannot remove publication" }; File(cacheDir, "epub-covers-v1/" + book.id + ".png").delete() }; refresh() } catch (e: Exception) { error = e.message ?: "Removal failed" } } }) { Text("Remove") } }, dismissButton = { TextButton(onClick = { removeBook = null }) { Text("Cancel") } }) }
-                val activeComic = comicBook
-                if (activeComic != null) ComicReader(File(directory, "${activeComic.id}.cbz"), activeComic, prefs.getInt("comicPage:${activeComic.id}", 0), { prefs.edit().putInt("comicPage:${activeComic.id}", it).apply() }, { comicBook = null })
+                val activeComic = displayBooks.firstOrNull { it.comic && it.id == comicId }
+                if (activeComic != null) key(activeComic.id) {
+                    ComicReader(File(directory, "${activeComic.id}.cbz"), activeComic, prefs.getInt("comicPage:${activeComic.id}", 0), { prefs.edit().putInt("comicPage:${activeComic.id}", it).apply() }, { comicId = null })
+                } else if (comicId != null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 else Scaffold(bottomBar = {
                     NavigationBar {
                         listOf("Home", "Library", "Settings", "Network").forEachIndexed { index, label ->
