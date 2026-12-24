@@ -19,7 +19,7 @@ object ComicArchive {
         require(zip.getEntry("mimetype") == null && zip.getEntry("META-INF/container.xml") == null) { "Not a comic archive" }
         val entries = zip.entries().asSequence().filter {
             !it.isDirectory && it.name.substringAfterLast('.').lowercase(Locale.ROOT) in imageExtensions &&
-                it.name.split('/').none { part -> part.startsWith(".") || part == "__MACOSX" }
+                !it.name.startsWith("/") && '\\' !in it.name && it.name.split('/').none { part -> part.startsWith(".") || part == "__MACOSX" }
         }.toList()
         require(entries.isNotEmpty()) { "No comic pages found" }
         require(entries.map { it.name }.distinct().size == entries.size) { "Duplicate page names" }
@@ -33,10 +33,10 @@ object ComicArchive {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(data, 0, data.size, opts)
         require(opts.outWidth > 0 && opts.outHeight > 0) { "Invalid comic image" }
-        var sample = 1
-        while (maxOf(opts.outWidth, opts.outHeight) / sample > maxSide) sample *= 2
+        val sample = ComicReadingRules.sample(opts.outWidth, opts.outHeight, maxSide)
         opts.inJustDecodeBounds = false
         opts.inSampleSize = sample
+        opts.inPreferredConfig = Bitmap.Config.ARGB_8888
         BitmapFactory.decodeByteArray(data, 0, data.size, opts) ?: error("Cannot decode comic page")
     }
 }

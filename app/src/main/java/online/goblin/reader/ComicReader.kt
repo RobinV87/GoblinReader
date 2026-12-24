@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -23,7 +24,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -50,30 +56,50 @@ private fun comicPaperFilter(mode: String, contrast: Float): ColorFilter? {
     )))
 }
 
-private class ComicCache(private val file: File, private val book: Publication) {
-    private val cache = object : LruCache<String, Bitmap>(48 * 1024 * 1024) {
+private class ComicCache(private val file: File, private val book: Publication, maxBytes: Int) {
+    private val cache = object : LruCache<String, Bitmap>(maxBytes) {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
     }
+    private val decodeLock = Mutex()
     suspend fun load(index: Int, side: Int): Bitmap = withContext(Dispatchers.IO) {
         val key = "$index:$side"
-        cache.get(key) ?: ComicArchive.decode(file, book.spine[index], side).also { cache.put(key, it) }
+        cache.get(key) ?: decodeLock.withLock {
+            cache.get(key) ?: try {
+                ComicArchive.decode(file, book.spine[index], side).also { cache.put(key, it) }
+            } catch (e: OutOfMemoryError) {
+                cache.evictAll()
+                // One lower-resolution attempt; do not loop on a damaged/oversized image.
+                try { ComicArchive.decode(file, book.spine[index], (side / 2).coerceAtLeast(64)) }
+                catch (second: OutOfMemoryError) { throw IllegalStateException("Not enough memory to display this page", second) }
+            }
+        }
     }
+    fun clear() { cache.evictAll() }
 }
 
 @Composable
-private fun ComicImage(cache: ComicCache, index: Int, modifier: Modifier, side: Int = 3072, fit: ContentScale = ContentScale.Fit, natural: Boolean = false, paper: String = "Original", contrast: Float = 1f) {
-    var failed by remember(index, side) { mutableStateOf(false) }
-    val image by produceState<Bitmap?>(null, cache, index, side) {
+private fun ComicImage(cache: ComicCache, index: Int, modifier: Modifier, side: Int = 3072, fit: ContentScale = ContentScale.Fit, natural: Boolean = false, paper: String = "Original", contrast: Float = 1f, reportRatio: ((Float) -> Unit)? = null) {
+    var retry by remember(cache, index, side) { mutableIntStateOf(0) }
+    var failed by remember(cache, index, side, retry) { mutableStateOf(false) }
+    val image by produceState<Bitmap?>(null, cache, index, side, retry) {
         value = null
+        failed = false
         try { value = cache.load(index, side) }
         catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) { failed = true }
     }
     val bitmap = image
-    if (bitmap != null) Image(bitmap.asImageBitmap(), "Page " + (index + 1),
-        if (natural) modifier.aspectRatio(bitmap.width.toFloat() / bitmap.height) else modifier, contentScale = fit, colorFilter = comicPaperFilter(paper, contrast))
+    if (bitmap != null) {
+        val ratio = bitmap.width.toFloat() / bitmap.height
+        LaunchedEffect(bitmap, index) { reportRatio?.invoke(ratio) }
+        Image(bitmap.asImageBitmap(), "Page " + (index + 1),
+            if (natural) modifier.aspectRatio(ratio) else modifier, contentScale = fit, colorFilter = comicPaperFilter(paper, contrast))
+    }
     else Box(if (natural) modifier.height(240.dp) else modifier, contentAlignment = Alignment.Center) {
-        if (failed) Text("Cannot read page", color = Color.White) else CircularProgressIndicator()
+        if (failed) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("Cannot read page " + (index + 1), color = Color.White)
+            TextButton(onClick = { retry++ }) { Text("Retry") }
+        } else CircularProgressIndicator()
     }
 }
 
@@ -82,21 +108,29 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("reader", 0) }
     val prefix = "comicOptions:" + book.id + ":"
-    val cache = remember(book.id) { ComicCache(file, book) }
-    var page by remember(book.id) { mutableIntStateOf(initialPage.coerceIn(0, book.spine.lastIndex)) }
-    var layout by remember(book.id) { mutableStateOf(prefs.getString(prefix + "layout", "Auto") ?: "Auto") }
-    var rtl by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "rtl", false)) }
-    var paper by remember(book.id) { mutableStateOf(prefs.getString(prefix + "paper", "Original") ?: "Original") }
-    var contrast by remember(book.id) { mutableFloatStateOf(prefs.getFloat(prefix + "contrast", 1f).coerceIn(0.7f, 1.4f)) }
+    val cache = remember(book.id) {
+        val manager = context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        val budgetMiB = ((manager?.memoryClass ?: 128) / 8).coerceIn(8, 48)
+        ComicCache(file, book, budgetMiB * 1024 * 1024)
+    }
+    var page by rememberSaveable(book.id) { mutableIntStateOf(initialPage.coerceIn(0, book.spine.lastIndex)) }
+    var layout by remember(book.id) { mutableStateOf(prefs.getString(prefix + "layout", "Auto")?.takeIf { it in ComicReadingRules.layouts } ?: "Auto") }
+    var rtl by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "rtl", book.comicRtl)) }
+    var paper by remember(book.id) { mutableStateOf(prefs.getString(prefix + "paper", "Original")?.takeIf { it in ComicReadingRules.papers } ?: "Original") }
+    var contrast by remember(book.id) { mutableFloatStateOf(prefs.getFloat(prefix + "contrast", 1f).takeIf { it.isFinite() }?.coerceIn(0.7f, 1.4f) ?: 1f) }
     var widthFit by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "width", false)) }
     var taps by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "taps", true)) }
     var swipes by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "swipes", true)) }
-    var brightness by remember(book.id) { mutableFloatStateOf(prefs.getFloat(prefix + "brightness", -1f)) }
-    var marks by remember(book.id) { mutableStateOf(prefs.getStringSet(prefix + "marks", emptySet()).orEmpty().mapNotNull { it.toIntOrNull() }.toSet()) }
-    var controls by remember { mutableStateOf(true) }
+    var brightness by remember(book.id) { mutableFloatStateOf(prefs.getFloat(prefix + "brightness", -1f).takeIf { it == -1f || it in 0.05f..1f } ?: -1f) }
+    var marks by remember(book.id) { mutableStateOf(prefs.getStringSet(prefix + "marks", emptySet()).orEmpty().mapNotNull { it.toIntOrNull()?.takeIf { page -> page in book.spine.indices } }.toSet()) }
+    var separateCover by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "cover", true)) }
+    var controls by rememberSaveable(book.id) { mutableStateOf(true) }
+    var scrollTarget by remember { mutableStateOf<Int?>(null) }
+    val ratios = remember(book.id) { mutableStateMapOf<Int, Float>() }
+    DisposableEffect(cache) { onDispose { cache.clear() } }
     var dialog by remember { mutableStateOf("") }
-    var zoom by remember(page, layout, widthFit) { mutableFloatStateOf(1f) }
-    var offset by remember(page, layout, widthFit) { mutableStateOf(Offset.Zero) }
+    var zoom by remember(page, layout, widthFit, separateCover) { mutableFloatStateOf(1f) }
+    var offset by remember(page, layout, widthFit, separateCover) { mutableStateOf(Offset.Zero) }
     val window = (context as? Activity)?.window
     DisposableEffect(window) {
         val old = window?.attributes?.screenBrightness ?: -1f
@@ -114,53 +148,104 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
             if (controls) controller.show(WindowInsetsCompat.Type.systemBars()) else controller.hide(WindowInsetsCompat.Type.systemBars())
         }
     }
-    LaunchedEffect(layout, rtl, widthFit, taps, swipes, brightness, marks, paper, contrast) {
+    LaunchedEffect(layout, rtl, widthFit, taps, swipes, brightness, marks, paper, contrast, separateCover) {
         prefs.edit().putString(prefix + "layout", layout).putBoolean(prefix + "rtl", rtl)
-            .putBoolean(prefix + "width", widthFit).putBoolean(prefix + "taps", taps)
+            .putBoolean(prefix + "width", widthFit).putBoolean(prefix + "cover", separateCover).putBoolean(prefix + "taps", taps)
             .putString(prefix + "paper", paper).putFloat(prefix + "contrast", contrast)
             .putBoolean(prefix + "swipes", swipes).putFloat(prefix + "brightness", brightness)
             .putStringSet(prefix + "marks", marks.map { it.toString() }.toSet()).apply()
         window?.let { it.attributes = it.attributes.apply { screenBrightness = brightness } }
     }
-    fun jump(index: Int) { page = index.coerceIn(0, book.spine.lastIndex); save(page) }
+    fun jump(index: Int) {
+        page = index.coerceIn(0, book.spine.lastIndex)
+        if (layout == "Scroll") scrollTarget = page
+        save(page)
+    }
     fun exit() { save(page); close() }
     BackHandler { if (dialog.isNotEmpty()) dialog = "" else if (!controls) controls = true else exit() }
-    LaunchedEffect(page, layout) {
-        if (layout != "Scroll") for (i in listOf(page + 1, page - 1, page + 2)) {
-            if (i in book.spine.indices) try { cache.load(i, 3072) }
-            catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (_: Exception) {}
-        }
-    }
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
         val spread = layout == "Spread" || (layout == "Auto" && maxWidth > maxHeight)
-        val count = if (spread && page != 0 && page < book.spine.lastIndex) 2 else 1
+        val groups = remember(book.id, spread, separateCover) {
+            ComicReadingRules.groups(book.spine.size, spread, separateCover, book.comicSinglePages)
+        }
+        val groupIndex = ComicReadingRules.groupIndex(groups, page)
+        val pages = groups[groupIndex]
+        val side = if (pages.size > 1) 2048 else 3072
         fun move(direction: Int) {
-            val step = if (!spread) 1 else if (direction > 0) count else if (page <= 2) 1 else 2
-            jump(page + direction * step)
+            if (layout == "Scroll") jump(page + direction)
+            else jump(ComicReadingRules.target(groups, page, direction))
+        }
+        LaunchedEffect(groupIndex, groups, layout, side) {
+            if (layout != "Scroll") {
+                kotlinx.coroutines.delay(180L)
+                val next = groups.getOrNull(groupIndex + 1)?.firstOrNull()
+                if (next != null) try { cache.load(next, if (groups[groupIndex + 1].size > 1) 2048 else 3072) }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) {}
+            }
         }
         if (layout == "Scroll") {
             val state = rememberLazyListState(page)
-            LaunchedEffect(state) { snapshotFlow { state.firstVisibleItemIndex }.collect { jump(it) } }
-            LaunchedEffect(page) { if (abs(state.firstVisibleItemIndex - page) > 0) state.scrollToItem(page) }
+            // Observing scroll must never issue another programmatic scroll.
+            LaunchedEffect(state) {
+                var wasScrolling = false
+                snapshotFlow {
+                    val index = if (!state.canScrollForward &&
+                        state.layoutInfo.visibleItemsInfo.lastOrNull()?.index == book.spine.lastIndex) book.spine.lastIndex
+                        else state.firstVisibleItemIndex
+                    Triple(index, state.isScrollInProgress, scrollTarget)
+                }.collect { (index, scrolling, pending) ->
+                    // Keep the requested page when a short final item cannot align to
+                    // the top; only actual user scrolling changes the saved anchor.
+                    if (pending == null && (scrolling || wasScrolling) && page != index) {
+                        page = index; save(index)
+                    }
+                    wasScrolling = pending == null && scrolling
+                }
+            }
+            LaunchedEffect(state, scrollTarget) {
+                val target = scrollTarget ?: return@LaunchedEffect
+                state.scrollToItem(target)
+                if (scrollTarget == target) scrollTarget = null
+            }
             LazyColumn(state = state, modifier = Modifier.fillMaxSize().pointerInput(Unit) {
                 detectTapGestures(onTap = { controls = !controls })
             }) {
-                items(book.spine.size) { i -> ComicImage(cache, i, Modifier.fillMaxWidth(), side = 2048, fit = ContentScale.FillWidth, natural = true, paper = paper, contrast = contrast) }
+                items(book.spine.size, key = { it }) { i ->
+                    ComicImage(cache, i, Modifier.fillMaxWidth(), side = 2048,
+                        fit = ContentScale.FillWidth, natural = true, paper = paper, contrast = contrast)
+                }
             }
         } else {
+            LaunchedEffect(layout) { scrollTarget = null }
+            val density = LocalDensity.current
+            val vw = with(density) { maxWidth.toPx() }
+            val vh = with(density) { maxHeight.toPx() }
+            val cellWidth = vw / pages.size
+            val fitted = pages.map { ComicReadingRules.fittedSize(cellWidth, vh, ratios[it] ?: 0.67f, widthFit) }
+            val contentWidth = if (pages.size == 1) fitted.first().first else vw
+            val contentHeight = fitted.maxOf { it.second }.coerceAtLeast(1f)
+            val rowWidth = with(density) { contentWidth.toDp() }
+            val rowHeight = with(density) { contentHeight.toDp() }
+            fun clampOffset(value: Offset, scale: Float): Offset {
+                val limitX = ComicReadingRules.panLimit(contentWidth, vw, scale)
+                val limitY = ComicReadingRules.panLimit(contentHeight, vh, scale)
+                return Offset(value.x.coerceIn(-limitX, limitX), value.y.coerceIn(-limitY, limitY))
+            }
+            LaunchedEffect(pages, vw, vh) { zoom = 1f; offset = Offset.Zero }
+            LaunchedEffect(contentWidth, contentHeight, vw, vh, zoom) { offset = clampOffset(offset, zoom) }
             Box(Modifier.fillMaxSize().clipToBounds()
-                .pointerInput(page, rtl, taps, count) {
+                .pointerInput(page, rtl, taps, pages, widthFit, contentWidth, contentHeight) {
                     detectTapGestures(onDoubleTap = {
                         zoom = if (zoom > 1f) 1f else 2.5f
                         offset = Offset.Zero
                     }, onTap = { p ->
-                        val fraction = p.x / size.width
-                        if (!taps || zoom > 1f || fraction in 0.30f..0.70f) controls = !controls
-                        else move(if ((fraction > 0.70f) != rtl) 1 else -1)
+                        val direction = ComicReadingRules.tapDirection(p.x / size.width, rtl)
+                        if (!taps || zoom > 1f || direction == 0) controls = !controls
+                        else move(direction)
                     })
                 }
-                .pointerInput(page, rtl, swipes, count, widthFit) {
+                .pointerInput(page, rtl, swipes, pages, widthFit, contentWidth, contentHeight, vw, vh) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
                         var drag = Offset.Zero
@@ -174,22 +259,30 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
                             if (multi || drag.getDistance() > viewConfiguration.touchSlop) moved = true
                             if (moved) {
                                 if (multi) zoom = (zoom * event.calculateZoom()).coerceIn(1f, 5f)
-                                if (zoom > 1f || widthFit) {
-                                    val limitX = size.width * (zoom - 1f) / 2f
-                                    val limitY = size.height * (zoom - 1f) / 2f + if (widthFit) size.height.toFloat() else 0f
-                                    offset = Offset((offset.x + pan.x).coerceIn(-limitX, limitX), (offset.y + pan.y).coerceIn(-limitY, limitY))
-                                } else offset = Offset.Zero
+                                offset = clampOffset(offset + pan, zoom)
                                 event.changes.forEach { it.consume() }
                             }
                         } while (event.changes.any { it.pressed })
-                        if (!multi && zoom <= 1f && swipes && abs(drag.x) > 64.dp.toPx() && abs(drag.x) > abs(drag.y)) {
+                        val horizontallyPannable = ComicReadingRules.panLimit(contentWidth, vw, zoom) > 0.5f
+                        if (!multi && zoom <= 1f && !horizontallyPannable && swipes &&
+                            abs(drag.x) > 64.dp.toPx() && abs(drag.x) > abs(drag.y)) {
                             move(if ((drag.x < 0) != rtl) 1 else -1)
                         }
                     }
                 }, contentAlignment = Alignment.Center) {
-                Row(Modifier.fillMaxSize().graphicsLayer(scaleX = zoom, scaleY = zoom, translationX = offset.x, translationY = offset.y)) {
-                    val indices = (page until page + count).toList().let { if (rtl) it.reversed() else it }
-                    indices.forEach { i -> ComicImage(cache, i, Modifier.weight(1f).fillMaxHeight(), fit = if (widthFit) ContentScale.FillWidth else ContentScale.Fit, paper = paper, contrast = contrast) }
+                Row(Modifier.requiredSize(rowWidth, rowHeight)
+                    .graphicsLayer(scaleX = zoom, scaleY = zoom, translationX = offset.x, translationY = offset.y),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    ComicReadingRules.visualPages(pages, rtl).forEach { i ->
+                        key(i) {
+                            val ratio = ratios[i] ?: 0.67f
+                            val height = if (widthFit) (if (pages.size == 1) contentWidth else cellWidth) / ratio else
+                                ComicReadingRules.fittedSize(cellWidth, vh, ratio, false).second
+                            ComicImage(cache, i, Modifier.weight(1f).height(with(density) { height.coerceAtLeast(1f).toDp() }),
+                                side = side, fit = if (widthFit) ContentScale.FillWidth else ContentScale.Fit,
+                                paper = paper, contrast = contrast, reportRatio = { ratios[i] = it })
+                        }
+                    }
                 }
             }
         }
@@ -198,20 +291,22 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = { exit() }) { Text("Back") }
                     Text(book.title, Modifier.weight(1f), maxLines = 1, color = Color.White)
-                    TextButton(onClick = { marks = if (page in marks) marks - page else marks + page }) { Text(if (page in marks) "★" else "☆") }
+                    TextButton(onClick = { marks = if (page in marks) marks - page else marks + page }, modifier = Modifier.semantics { contentDescription = if (page in marks) "Remove page bookmark" else "Bookmark page" }) { Text(if (page in marks) "★" else "☆") }
                     TextButton(onClick = { dialog = "Settings" }) { Text("Settings") }
                 }
             }
             Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding(), color = Color(0xE6202620)) {
                 Column(Modifier.padding(horizontal = 12.dp)) {
-                    Text("Page ${page + 1} / ${book.spine.size} · ${(page + 1) * 100 / book.spine.size}%")
+                    val shown = if (layout != "Scroll" && pages.size > 1) "${pages.first() + 1}–${pages.last() + 1}" else "${page + 1}"
+                    val visibleEnd = if (layout == "Scroll") page else pages.last()
+                    Text("Page $shown / ${book.spine.size} · ${(visibleEnd + 1) * 100 / book.spine.size}%")
                     if (book.spine.size > 1) Slider(value = page.toFloat(), onValueChange = { jump(it.roundToInt()) }, valueRange = 0f..book.spine.lastIndex.toFloat())
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        TextButton(onClick = { move(-1) }) { Text("‹") }
+                        TextButton(onClick = { move(-1) }, enabled = page > 0 && (layout == "Scroll" || groupIndex > 0)) { Text("Prev") }
                         TextButton(onClick = { dialog = "Pages" }) { Text("Pages") }
                         TextButton(onClick = { widthFit = !widthFit }) { Text(if (widthFit) "Width" else "Fit") }
                         TextButton(onClick = { dialog = "Settings" }) { Text(layout) }
-                        TextButton(onClick = { move(1) }) { Text("›") }
+                        TextButton(onClick = { move(1) }, enabled = if (layout == "Scroll") page < book.spine.lastIndex else groupIndex < groups.lastIndex) { Text("Next") }
                     }
                 }
             }
@@ -226,6 +321,8 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(rtl, { rtl = it }); Text("Right-to-left manga") }
+                Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(separateCover, { separateCover = it }); Text("Keep first page separate") }
+                Text("Declared double-page images are displayed alone.", style = MaterialTheme.typography.bodySmall)
                 Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(taps, { taps = it }); Text("Tap zones") }
                 Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(swipes, { swipes = it }); Text("Swipe navigation") }
                 Text("GoblinPaper")
