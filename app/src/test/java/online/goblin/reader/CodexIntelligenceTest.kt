@@ -57,6 +57,19 @@ class CodexIntelligenceTest {
         assertTrue(rules.extract("Mara Vale was crowned queen.").any { it.kind == BrainFactKind.EVENT })
     }
 
+    @Test
+    fun acceptsNarrativeAgeAppositionAndEyewearButNotSpeculation() {
+        assertTrue(rules.extract("Mara Vale, eleven years old, opened the door.").any {
+            it.kind == BrainFactKind.DESCRIPTION && it.detail == "eleven years old"
+        })
+        assertTrue(rules.extract("Mara Vale wore round glasses.").any {
+            it.kind == BrainFactKind.DESCRIPTION && it.detail == "round glasses"
+        })
+        assertTrue(rules.extract("Perhaps Mara Vale wore round glasses.").isEmpty())
+        assertTrue(rules.extract("Mara Vale never wore round glasses.").isEmpty())
+        assertTrue(rules.extract("Niko Reed wore glasses.").none { it.subject == "Mara Vale" })
+    }
+
     private fun element(ordinal: Int, text: String) = IndexedTextElement(
         ordinal = ordinal, resourceIndex = 0, href = "chapter.xhtml", chapter = "Chapter One", text = text
     )
