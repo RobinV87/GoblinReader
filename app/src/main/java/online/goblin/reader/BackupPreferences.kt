@@ -36,9 +36,9 @@ internal object BackupPreferences {
             if (local.containsKey(key)) local[key] as Long else default
         for (key in values.keys()) {
             val value = values.get(key)
-                if (key.matches(Regex("locator:[a-f0-9]{64}"))) {
-                    require(value is String && validLocator(value)) { "Invalid saved reading position" }
-                }
+            if (key.matches(Regex("locator:[a-f0-9]{64}"))) {
+                require(value is String && validLocator(value)) { "Invalid saved reading position" }
+            }
             if (key == LibraryRules.KEY) {
                 require(value is String) { "Invalid library organisation in backup" }
                 put(key, LibraryRules.mergeBackup(localString(key, LibraryOrganisationStore.EMPTY) ?: LibraryOrganisationStore.EMPTY, value))
@@ -47,8 +47,8 @@ internal object BackupPreferences {
             if (key.matches(Regex("library(Added|Read):[a-f0-9]{64}")) && value is Number) {
                 val time = value.toLong()
                 require(time >= 0 && value.toDouble().isFinite() && value.toDouble() == time.toDouble())
-                val local = localLong(key, 0L)
-                val merged = if (key.startsWith("libraryRead:")) maxOf(time, local) else if (!local.containsKey(key)) time else minOf(time, local)
+                val localTime = localLong(key, 0L)
+                val merged = if (key.startsWith("libraryRead:")) maxOf(time, localTime) else if (!local.containsKey(key)) time else minOf(time, localTime)
                 put(key, merged)
                 continue
             }
@@ -70,7 +70,7 @@ internal object BackupPreferences {
             }
             if (local.containsKey(key)) continue
             when {
-                key.matches(Regex("locator:[a-f0-9]{64}")) && value is String -> { require(validLocator(value)) { "Invalid saved reading position" }; put(key, value) }
+                key.matches(Regex("locator:[a-f0-9]{64}")) && value is String -> put(key, value)
                 key.matches(Regex("comicTitle:[a-f0-9]{64}")) && value is String -> put(key, value)
                 key.matches(Regex("comicPage:[a-f0-9]{64}")) && value is Int && value >= 0 -> put(key, value)
                 key.matches(Regex("comicOptions:[a-f0-9]{64}:(rtl|width|cover|taps|swipes)")) && value is Boolean -> put(key, value)
