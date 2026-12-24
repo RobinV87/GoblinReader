@@ -916,7 +916,7 @@ class ReaderActivity : FragmentActivity() {
                         visitedResources.size, descriptors.size, "sections with text", "${elements.size} passages extracted"))
                 }
             }
-            textIndexProgress.report(CodexProgress(CodexStage.TEXT, detail = "${elements.size} passages extracted · classifying metadata"))
+            textIndexProgress.report(CodexProgress(CodexStage.SAVE, detail = "${elements.size} passages extracted · classifying metadata"))
             if (elements.isEmpty()) error("No readable text found in this EPUB")
 
             val sources = mutableListOf<PremiseSource>()
@@ -1421,7 +1421,10 @@ class ReaderActivity : FragmentActivity() {
             box.addView(detail)
             parent.addView(box)
         }
+        private var shown: CodexProgress? = null
         fun show(value: CodexProgress) {
+            if (box.visibility == View.VISIBLE && shown == value) return
+            shown = value
             box.visibility = View.VISIBLE
             title.text = "${value.label} · ~${value.percent.coerceAtMost(99)}%"
             bar.progress = value.percent.coerceAtMost(99)
@@ -1541,7 +1544,13 @@ class ReaderActivity : FragmentActivity() {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    if (generation == progressGeneration && dialog.isShowing) statusText.text = e.message ?: "Book Brain unavailable"
+                    if (generation == progressGeneration && dialog.isShowing) {
+                        statusText.text = e.message ?: "Book Brain unavailable"
+                        results.addView(Button(readerUiContext()).apply {
+                            text = "Retry indexing"
+                            setOnClickListener { refresh() }
+                        })
+                    }
                 } finally {
                     ticker.cancel()
                     if (generation == progressGeneration && dialog.isShowing) {
