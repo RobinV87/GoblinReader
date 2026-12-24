@@ -68,11 +68,14 @@ internal class CodexIntelligence(names: String) {
         }
         affiliation.findAll(text).forEach { m ->
             add(m.groupValues[1], BrainFactKind.EVENT, m.value, m.groupValues[3], m.groupValues[2], true)
+            if (m.groupValues[2].lowercase(Locale.ROOT) in setOf("joined", "left", "defected from", "resigned from", "was expelled from")) {
+                add(m.groupValues[1], BrainFactKind.MEMBERSHIP, m.value, m.groupValues[3], m.groupValues[2], true)
+            }
         }
         travel.findAll(text).forEach { m -> add(m.groupValues[1], BrainFactKind.EVENT, m.value, m.groupValues[3], m.groupValues[2]) }
         action.findAll(text).forEach { m -> add(m.groupValues[1], BrainFactKind.EVENT, m.value, m.groupValues[3], m.groupValues[2], true) }
         individual.findAll(text).forEach { m -> add(m.groupValues[1], BrainFactKind.EVENT, m.value, detail = m.groupValues[2]) }
-        roleChange.findAll(text).forEach { m -> add(m.groupValues[1], BrainFactKind.EVENT, m.value, m.groupValues[4].ifBlank { null }, m.groupValues[2]) }
+        roleChange.findAll(text).forEach { m -> add(m.groupValues[1], BrainFactKind.EVENT, m.value, m.groupValues[4].takeIf { it.isNotBlank() }, m.groupValues[2]) }
         looks.findAll(text).forEach { m -> add(m.groupValues[1], BrainFactKind.DESCRIPTION, m.value, detail = m.groupValues[3]) }
         age.findAll(text).forEach { m -> add(m.groupValues[1], BrainFactKind.DESCRIPTION, m.value, detail = m.groupValues[3]) }
         return out.distinctBy { listOf(BookBrain.normalize(it.subject), it.kind.name, BookBrain.normalize(it.statement)) }
