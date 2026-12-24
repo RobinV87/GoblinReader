@@ -11,3 +11,7 @@ Public no-engine builds remain available; the signed release already enables the
 ## Test plan
 
 Use two disposable installations, same S2 vault, identical test EPUB bytes. Save a position, note, highlight, vocabulary entry and Codex note on the first. Back up, restore on the second, import the identical file, and verify recovered records. Repeat recovery and verify no duplicate sessions or notes. Create conflicting positions and verify recovery refuses to overwrite. Verify background jobs only upload, Wi-Fi restrictions, offline retry, reinstallation and key retention. Never clear your sole real library.
+
+## S4 — Optional Google Drive vault
+
+The engine alpha.3 adds a separate Google Drive vault entry in the same GoblinSync settings screen. It is optional and does not change server credentials, checkpoints or automatic server schedules. Authorize the registered Android app with your Google test account and limited drive.file scope, confirm the displayed account, and use Back up or select an exact archive to Recover. Keep the 43-character recovery key offline; it is not saved in Drive. Manual immutable-by-engine encrypted archives only, not automatic Drive sync. The same snapshot content, 32 MiB cap, merge restrictions and exclusions above apply. Keep independent backups. Test signed in-place upgrade, account authorization, wrong-key rejection, and a disposable reinstall/recovery before relying on this provider. See https://github.com/RobinV87/GoblinEngine/blob/main/docs/goblinsync-drive.md for OAuth and known limitations.
