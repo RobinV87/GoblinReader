@@ -33,15 +33,22 @@ internal object SessionBackup {
             }
         }
     }
+    fun plan(local: Map<String, *>, rows: Map<String, List<JSONObject>>): Map<String, String> {
+        return rows.mapValues { (id, incoming) ->
+            val old = local[id]
+            require(old == null || old is String) { "Invalid local reading history" }
+            val existing = JSONArray(old as? String ?: "[]")
+            val validated = validate(JSONObject().put(id, existing)).getValue(id)
+            val combined = (validated + incoming)
+                .distinctBy { it.getString("id") }.sortedBy { it.getLong("started") }.takeLast(500)
+            JSONArray(combined).toString()
+        }
+    }
+
     fun merge(context: Context, rows: Map<String, List<JSONObject>>) = synchronized(ReadingSessions::class.java) {
         val prefs = prefs(context)
         val edit = prefs.edit()
-        for ((id, incoming) in rows) {
-            val existing = JSONArray(prefs.getString(id, "[]"))
-            val combined = ((0 until existing.length()).map { existing.getJSONObject(it) } + incoming)
-                .distinctBy { it.getString("id") }.sortedBy { it.getLong("started") }.takeLast(500)
-            edit.putString(id, JSONArray(combined).toString())
-        }
+        plan(prefs.all, rows).forEach { (id, raw) -> edit.putString(id, raw) }
         check(edit.commit()) { "Cannot restore reading sessions" }
     }
 }
