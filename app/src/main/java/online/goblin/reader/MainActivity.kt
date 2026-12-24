@@ -146,6 +146,8 @@ class MainActivity : ComponentActivity() {
                                         put("readingSessions", SessionBackup.export(this@MainActivity))
                                         BookBrainStore(this@MainActivity).use { store -> put("codexOverrides", store.exportUserOverrides()) }
                                     }
+                                    BackupPreferences.plan(emptyMap<String, Any>(), manifest.getJSONObject("preferences"))
+                                    SessionBackup.validate(manifest.getJSONObject("readingSessions"))
                                     val files = directory.listFiles().orEmpty().filter { BackupArchive.bookName.matches(it.name) }
                                     staged.outputStream().use { BackupArchive.write(it, manifest, files) { job.ensureActive() } }
                                     // Do not open/truncate the destination until a complete local
