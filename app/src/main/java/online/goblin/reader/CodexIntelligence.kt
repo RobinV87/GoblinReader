@@ -39,10 +39,15 @@ internal class CodexIntelligence(names: String) {
     fun regaliaEvidence(text: String): List<CodexAssertion> {
         val attribution = regaliaAttribution.findAll(text).toList()
         if (attribution.size > 1) return emptyList()
-        val speaker = attribution.singleOrNull()?.groupValues?.get(1)
+        val insertion = attribution.singleOrNull()
+        val speaker = insertion?.groupValues?.get(1)
         val narrative = if (speaker != null) regaliaAttribution.replace(text, " ") else text
-        if (!certain(narrative)) return emptyList()
-        return regalia.findAll(narrative).map { m ->
+        if (!certain(narrative) || Regex("""(?<![\p{L}\p{N}])['‘]""").containsMatchIn(narrative)) return emptyList()
+        return regalia.findAll(narrative).filter { m ->
+            // Credit only the identification immediately following this
+            // wearing verb, never a different outfit in the same sentence.
+            insertion == null || m.range.first + "wearing".length == insertion.range.first
+        }.map { m ->
             val equipment = m.groupValues[1].lowercase(Locale.ROOT)
             val group = m.groupValues[2]
             val credit = speaker?.let { " (identified by $it)" }.orEmpty()
