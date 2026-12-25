@@ -197,7 +197,8 @@ internal object PersonalCodexRules {
                     .put("offset", b.offset).put("href", b.href).put("hash", b.textHash).put("chapter", b.chapter)
                     .put("selector", b.selector ?: JSONObject.NULL))
                 .put("sourceLocator", row.sourceLocator).put("excerpt", row.excerpt)
-                .put("created", row.created).put("modified", row.modified).put("deleted", row.deleted).put("label", row.label))
+                .put("created", row.created).put("modified", row.modified).put("deleted", row.deleted)
+                .apply { if (row.label.isNotBlank()) put("label", row.label) })
         }
         return array.toString().also { require(it.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "Codex note storage limit reached" } }
     }
