@@ -26,6 +26,35 @@ class ReaderSyncRulesTest {
         }
     }
 
+    @Test fun recoveryPreviewReportsArchiveCountsWithoutExposingPrivateText() {
+        val entityId = "550e8400-e29b-41d4-a716-446655440010"
+        val entity = CodexNote(entityId, entityId, "Private name", PersonalCodexRules.ENTITY,
+            "Private name", null, true, created = 1, modified = 1, label = "Character")
+        val note = CodexNote("550e8400-e29b-41d4-a716-446655440011", entityId, entity.entityName,
+            PersonalCodexRules.NOTE, "Private text", null, true, created = 1, modified = 1)
+        val values = JSONObject().put(key, locator)
+            .put("codexNotes:$id", PersonalCodexRules.encode(listOf(entity, note)))
+        val planned = BackupPreferences.plan(emptyMap<String, Any>(), values)
+        val preview = ReaderSyncRules.previewDescription(values, planned, 2, 0)
+        assertTrue(preview.contains("1 saved reading positions"))
+        assertTrue(preview.contains("1 permanent Codex entries"))
+        assertTrue(preview.contains("1 personal Codex records"))
+        assertTrue(preview.contains("2 reading sessions"))
+        assertFalse(preview.contains("Private name"))
+        assertFalse(preview.contains("Private text"))
+    }
+
+    @Test fun snapshotParserRejectsWrongFormatAndNonIntegerVersion() {
+        val root = JSONObject().put("format", "GoblinReader sync metadata").put("version", 1)
+        assertEquals(1, ReaderSyncRules.parseSnapshot(root.toString().toByteArray()).getInt("version"))
+        assertThrows(IllegalArgumentException::class.java) {
+            ReaderSyncRules.parseSnapshot(root.put("version", 1.5).toString().toByteArray())
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ReaderSyncRules.parseSnapshot(root.put("version", 1).put("format", "Other app").toString().toByteArray())
+        }
+    }
+
     @Test fun onlyWhitelistedPreferencesAndSortedBookmarkSetsAreExported() {
         val marks = "comicOptions:$id:marks"
         val values = BackupPreferences.export(mapOf("theme" to 1, "privateServerToken" to "secret", marks to setOf("7", "3")))

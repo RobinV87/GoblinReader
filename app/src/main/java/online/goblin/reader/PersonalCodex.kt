@@ -74,6 +74,9 @@ internal data class CodexWikiSnapshot(
         .sortedWith(compareByDescending<CodexNote> { it.modified }.thenBy { it.id }).take(limit)
 }
 
+internal data class CodexBackupAudit(val entities: Int, val notes: Int, val links: Int,
+                                     val danglingLinks: Int, val duplicateOrigins: Int)
+
 internal object PersonalCodexRules {
     const val NOTE = "note"
     const val OBSERVATION = "observation"
@@ -380,7 +383,36 @@ internal object PersonalCodexRules {
         return rows
     }
 
-    fun mergeBackup(local: String, incoming: String): String = encode(merge(decode(local), decode(incoming)))
+    /** Existing UUIDs cannot refer to a different record kind. Missing endpoints
+     * may be recovered by a later snapshot; preserve but never render those links. */
+    fun auditBackup(rows: List<CodexNote>): CodexBackupAudit {
+        val byId = rows.associateBy { it.id }
+        require(byId.size == rows.size)
+        val live = rows.filterNot { it.deleted }
+        val entities = live.filter { it.kind == ENTITY }
+        val links = live.filter { it.kind == RELATIONSHIP }
+        var dangling = 0
+        for (link in links) {
+            val source = byId[link.entityId]
+            val target = byId[link.targetId]
+            require(source == null || source.kind == ENTITY) { "Invalid Codex relationship source" }
+            require(target == null || target.kind == ENTITY) { "Invalid Codex relationship target" }
+            if (source == null || target == null || source.deleted || target.deleted) dangling++
+        }
+        val duplicateOrigins = entities.filter { it.originId.isNotBlank() }.groupingBy { it.originId }
+            .eachCount().values.count { it > 1 }
+        return CodexBackupAudit(entities.size, live.count { it.kind in kinds }, links.size, dangling, duplicateOrigins)
+    }
+
+    fun mergeBackup(local: String, incoming: String): String {
+        val old = decode(local)
+        val next = decode(incoming)
+        auditBackup(old)
+        auditBackup(next)
+        val merged = merge(old, next)
+        auditBackup(merged)
+        return encode(merged)
+    }
 }
 
 internal class PersonalCodexStore(private val prefs: SharedPreferences, bookId: String) {

@@ -141,3 +141,11 @@ Remove the generated overview, generic excerpt fallback and duplicate timeline f
 - Default Living Codex entry point: category overview, recent saved profiles, searchable entries, relationships and journal, plus separate entity discovery. Counts/search use only spoiler-visible saved records. No schema or GoblinEngine dependency changes.
 - [ ] CI, signed upgrade and physical device checks: empty state, custom categories, cross-tab search, profile navigation, edit/delete refresh, whole-book reveal and return, backtracking and restored content.
 - Next: LC2E backup/restore hardening, LC2G reusable GoblinJournal primitives, beta acceptance. Visual graph and source attachments on links remain deferred.
+
+## Alpha.62 — backup and recovery hardening
+
+- Engine 0.4.0-alpha.5: account-bound opt-in WorkManager Drive uploads, daily/3-day/weekly cadence, network constraint, non-destructive archive safety cap, verified read-back, status, disable without authorization, standard archive preflight and content binding.
+- Reader: read-only metadata counts/conflict preflight, repeat merge validation, graph endpoint audit and verified local recovery ZIP. Existing standard no-code and optional encrypted modes remain.
+- [ ] Engine CI and package publication; Reader engine-enabled CI and signed upgrade.
+- [ ] Device acceptance including silent authorization, cap, re-consent/account mismatch, restore preview, clean restore, conflicts and wiki integrity.
+- Deferred: full publication file cloud backup, automatic pruning, interactive position conflict resolution, encrypted archive preview, shared GoblinJournal extraction.
