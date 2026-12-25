@@ -1755,7 +1755,7 @@ class ReaderActivity : FragmentActivity() {
         lifecycleScope.launch {
             try {
                 val snapshot = ensureBrainIndex()
-                val cutoff = currentCutoff(snapshot.elements, anchor, anchor.text.highlight)
+                val cutoff = currentCutoff(snapshot.elements, anchor, anchor.text?.highlight)
                 val raw = anchor.toJSON().toString()
                 if (!PersonalCodexRules.passageVisible(raw, snapshot.elements, cutoff)) {
                     Toast.makeText(this@ReaderActivity, "Select a shorter, verifiable passage in the current reading scope.", Toast.LENGTH_LONG).show()
@@ -2216,242 +2216,40 @@ class ReaderActivity : FragmentActivity() {
                     }
                 }
                 tracker.report(CodexProgress(CodexStage.RESULTS, detail = "Looking for matching source passages"))
-                val summary = withContext(Dispatchers.Default) {
-                    ReaderSearch.context(
-                        elements = elements,
-                        query = query,
-                        cutoff = cutoff,
-                        premiseSources = if (wholeBook) premiseSources else emptyList(),
-                        wholeBook = wholeBook,
-                        queryWasSelected = selectedText != null,
-                    )
+                val matches = withContext(Dispatchers.Default) {
+                    ReaderSearch.search(elements, query, cutoff, wholeBook, limit = 100,
+                        options = SearchOptions(includePartial = false, includeFuzzy = false, includeAliases = false))
                 }
                 if (!dialog.isShowing) return@launch
                 layout.removeAllViews()
-                layout.addView(dialogText(summary.query, 20f, bold = true))
-
-                fun wholeBookButton() {
-                    if (wholeBook) return
-                    layout.addView(Button(readerUiContext()).apply {
-                        text = "Show whole-book context (future spoilers)"
-                        isAllCaps = false
-                        setOnClickListener {
-                            dialog.dismiss()
-                            showContext(
-                                query,
-                                anchorLocator,
-                                selectedText = null,
-                                preservedCutoff = cutoff,
-                                wholeBook = true,
-                            )
-                        }
-                    }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+                layout.addView(dialogText(query, 20f, bold = true))
+                layout.addView(codexText(if (wholeBook) "Whole-book search · future spoilers visible"
+                    else "Spoiler shield active · ${cutoff?.label ?: "current page"}", 13f, muted = true))
+                layout.addView(codexText("No matching entity suggestion. Here are matching passages, not interpretations.", 14f))
+                if (matches.occurrences.isEmpty()) layout.addView(codexText("No exact passage matches in this reading scope.", 14f))
+                else {
+                    layout.addView(dialogText("${matches.totalCount} matching mentions", 16f, bold = true))
+                    matches.occurrences.forEach { occurrence ->
+                        layout.addView(passageButton("Open passage", occurrence) { dialog.dismiss() },
+                            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+                    }
+                    if (matches.totalCount > matches.occurrences.size)
+                        layout.addView(codexText("Showing the first 100 matches. Use Search in book for further navigation.", 12f, muted = true))
                 }
-
-                fun narrowerButton() {
-                    val suggestion = summary.narrowerQuerySuggestion ?: return
-                    layout.addView(Button(readerUiContext()).apply {
-                        text = "Try '$suggestion'"
-                        isAllCaps = false
-                        setOnClickListener {
-                            dialog.dismiss()
-                            showContext(
-                                suggestion,
-                                anchorLocator,
-                                selectedText = null,
-                                preservedCutoff = cutoff,
-                                wholeBook = wholeBook,
-                            )
-                        }
-                    }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+                ReaderSearch.narrowerQuerySuggestion(query)?.let { suggestion ->
+                    lexiconAction(layout, "Try '$suggestion'") {
+                        dialog.dismiss()
+                        showContext(suggestion, anchorLocator, selectedText = null, preservedCutoff = cutoff, wholeBook = wholeBook)
+                    }
                 }
-
-                if (summary.knowledge == ContextKnowledge.UNKNOWN_YET) {
-                    // The book has not explained this yet. Say that plainly
-                    // instead of reporting the absence at length.
-                    layout.addView(
-                        dialogText(
-                            if (wholeBook) {
-                                "The book never explains this."
-                            } else {
-                                "The book hasn't explained this yet."
-                            },
-                            17f,
-                            bold = true,
-                        ),
-                    )
-                    val where = when {
-                        wholeBook -> "In the whole book"
-                        summary.cutoffPercent != null && summary.cutoffChapter.isNotBlank() ->
-                            "At ${summary.cutoffPercent}% through ${summary.cutoffChapter}"
-                        summary.cutoffLabel.isNotBlank() -> "Up to ${summary.cutoffLabel}"
-                        else -> "Up to here"
-                    }
-                    val beyond = when {
-                        summary.totalCount == 0 -> "yet"
-                        summary.queryWasSelected -> "beyond the words you selected"
-                        else -> "beyond the mention itself"
-                    }
-                    layout.addView(
-                        dialogText(
-                            "$where, there's no premise or story information about " +
-                                "'${summary.query}' $beyond.",
-                        ),
-                    )
-                    narrowerButton()
-                    wholeBookButton()
-                } else {
-                    layout.addView(
-                        dialogText(
-                            if (wholeBook) {
-                                "Whole-book context: may reveal future events."
-                            } else {
-                                "Spoiler shield on · up to " +
-                                    summary.cutoffLabel.ifBlank { "current page" } + "."
-                            },
-                            13f,
-                        ),
-                    )
-                    if (summary.aliases.isNotEmpty()) {
-                        layout.addView(
-                            dialogText(
-                                "Also known as: " + summary.aliases.joinToString(", ") + ".",
-                                13f,
-                            ),
-                        )
-                    }
-
-                    layout.addView(dialogText("Premise-safe context", 17f, bold = true))
-                    if (summary.premiseEvidence.isEmpty()) {
-                        layout.addView(dialogText("No premise-safe mention in this EPUB.", 13f))
-                    } else {
-                        summary.premiseEvidence
-                            .mapNotNull { it.identityHint }
-                            .distinct()
-                            .forEach { hint ->
-                                layout.addView(
-                                    dialogText("Premise evidence describes it as: $hint", 15f, bold = true),
-                                )
-                            }
-                        summary.premiseEvidence
-                            .distinctBy { it.sentence }
-                            .forEach { evidence ->
-                                if (evidence.source.elementOrdinal != null &&
-                                    indexedLocators.containsKey(evidence.source.elementOrdinal)
-                                ) {
-                                    layout.addView(
-                                        passageButton(evidence.source.label, evidence.occurrence) {
-                                            dialog.dismiss()
-                                        },
-                                        LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) },
-                                    )
-                                } else {
-                                    layout.addView(
-                                        dialogText("${evidence.source.label}\n${evidence.sentence}"),
-                                    )
-                                }
-                            }
-                    }
-
-                    layout.addView(
-                        dialogText(
-                            if (wholeBook) "Whole book (spoilers)" else "In the book so far",
-                            17f,
-                            bold = true,
-                        ),
-                    )
-                    if (summary.informativeMentionCount == 0) {
-                        layout.addView(
-                            dialogText(
-                                if (wholeBook) {
-                                    "No explanatory mention in the book itself."
-                                } else {
-                                    "The story hasn't explained it yet."
-                                },
-                                13f,
-                            ),
-                        )
-                    } else {
-                        val recoveryNote = summary.matchBreakdown
-                            .filter { it.first == MatchKind.PARTIAL || it.first == MatchKind.FUZZY }
-                            .joinToString(", ") { (kind, count) ->
-                                "${kind.label.lowercase()}: $count"
-                            }
-                        layout.addView(
-                            dialogText(
-                                "${summary.totalCount} mention" +
-                                    (if (summary.totalCount == 1) "" else "s") +
-                                    (if (wholeBook) " in the whole book" else " up to here") +
-                                    (if (recoveryNote.isNotEmpty()) " ($recoveryNote)" else "") + ".",
-                                15f,
-                                bold = true,
-                            ),
-                        )
-                        summary.first?.let { first ->
-                            layout.addView(passageButton("First mention", first) { dialog.dismiss() })
-                        }
-                        summary.latest?.takeIf { it != summary.first }?.let { latest ->
-                            layout.addView(
-                                passageButton(
-                                    if (wholeBook) "Latest mention in book" else "Latest mention before here",
-                                    latest,
-                                ) { dialog.dismiss() },
-                            )
-                        }
-                        if (summary.chapterCounts.size > 1) {
-                            layout.addView(dialogText("Chapters", 16f, bold = true))
-                            layout.addView(
-                                dialogText(
-                                    summary.chapterCounts.joinToString("\n") { (chapter, count) ->
-                                        "$chapter — $count"
-                                    },
-                                ),
-                            )
-                        }
-                        if (summary.coOccurringTerms.isNotEmpty()) {
-                            layout.addView(dialogText("Often appears near", 16f, bold = true))
-                            summary.coOccurringTerms.forEach { (term, count) ->
-                                layout.addView(Button(readerUiContext()).apply {
-                                    text = "$term · $count passages"
-                                    isAllCaps = false
-                                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                                    setOnClickListener {
-                                        dialog.dismiss()
-                                        showContext(
-                                            term,
-                                            anchorLocator,
-                                            selectedText = null,
-                                            preservedCutoff = cutoff,
-                                            wholeBook = wholeBook,
-                                        )
-                                    }
-                                })
-                            }
-                        }
-                        if (summary.possibleShorterForms.isNotEmpty()) {
-                            layout.addView(dialogText("Possible shorter forms", 16f, bold = true))
-                            layout.addView(
-                                dialogText(
-                                    summary.possibleShorterForms.joinToString("\n") { (form, count) ->
-                                        "$form — appears on its own $count " +
-                                            "time${if (count == 1) "" else "s"} in this scope"
-                                    } + "\nNot merged automatically.",
-                                    13f,
-                                ),
-                            )
-                        }
-                        if (summary.displayPassages.isNotEmpty()) {
-                            layout.addView(dialogText("More passages", 16f, bold = true))
-                            summary.displayPassages.forEach { occurrence ->
-                                layout.addView(
-                                    passageButton("Passage", occurrence) { dialog.dismiss() },
-                                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) },
-                                )
-                            }
-                        }
-                    }
-                    narrowerButton()
-                    wholeBookButton()
+                if (!wholeBook) lexiconAction(layout, "Reveal whole-book mentions…") {
+                    readerDialog().setTitle("Reveal future spoilers?")
+                        .setMessage("This lookup will include unread text.")
+                        .setNegativeButton("Keep shield on", null)
+                        .setPositiveButton("Reveal") { _, _ ->
+                            dialog.dismiss()
+                            showContext(query, anchorLocator, selectedText = null, preservedCutoff = cutoff, wholeBook = true)
+                        }.show()
                 }
             } catch (e: CancellationException) {
                 throw e
