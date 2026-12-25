@@ -1446,7 +1446,7 @@ class ReaderActivity : FragmentActivity() {
 
     private fun showBookBrain() = showPersonalCodexJournal()
 
-    private fun showCodexSuggestions() {
+    private fun showCodexSuggestions(preservedCutoff: ReadingCutoff? = null) {
         if (publication == null || navigator == null) {
             Toast.makeText(this, "Book is still opening", Toast.LENGTH_SHORT).show()
             return
@@ -1481,13 +1481,13 @@ class ReaderActivity : FragmentActivity() {
             .create()
         showBrainDialog(dialog, layout)
 
-        personalNotesButton.setOnClickListener { dialog.dismiss(); showPersonalCodexJournal() }
+        personalNotesButton.setOnClickListener { dialog.dismiss(); showPersonalCodexJournal(preservedCutoff = preservedCutoff) }
         createEntry.setOnClickListener {
             lifecycleScope.launch {
                 try {
                     val snapshot = ensureBrainIndex()
                     val anchor = currentLocator
-                    val cutoff = currentCutoff(snapshot.elements, anchor, null)
+                    val cutoff = preservedCutoff ?: currentCutoff(snapshot.elements, anchor, null)
                     if (!dialog.isShowing) return@launch
                     showCodexEntityEditor(anchor, cutoff, false) { saved ->
                         dialog.dismiss()
@@ -1520,7 +1520,7 @@ class ReaderActivity : FragmentActivity() {
                     val brain = ensureBrainIndex(forceRebuild)
                     tracker.report(CodexProgress(CodexStage.NAMES, detail = "Preparing spoiler-safe reading scope"))
                     val elements = indexedElements.orEmpty()
-                    val cutoff = currentCutoff(elements, currentLocator, null)
+                    val cutoff = preservedCutoff ?: currentCutoff(elements, currentLocator, null)
                     val overrides = withContext(Dispatchers.IO) { brainStore.overrides(id) }
                     val entries = withContext(Dispatchers.Default) {
                         val workContext = kotlinx.coroutines.currentCoroutineContext()
@@ -2410,22 +2410,19 @@ class ReaderActivity : FragmentActivity() {
         val anchor = currentLocator
         val layout = lexiconLayout()
         val dialog = lexiconDialog("Living Codex", layout)
-        val header = dialogText("Your book wiki", 24f, bold = true)
+        val header = dialogText(publication?.metadata?.title?.takeIf { it.isNotBlank() } ?: "Your book wiki", 24f, bold = true)
         layout.addView(header)
         val scope = codexText("Preparing reading scope…", 13f, muted = true)
         layout.addView(scope)
+        val progressPanel = CodexProgressPanel(layout)
         val summary = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         layout.addView(summary)
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         layout.addView(actions)
         val create = Button(readerUiContext()).apply { text = "+ Create entry"; isEnabled = false }
         actions.addView(create, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(4) })
-        val discover = Button(readerUiContext()).apply { text = "Discover entities" }
+        val discover = Button(readerUiContext()).apply { text = if (wholeBook) "Discover read entities" else "Discover entities"; isEnabled = false }
         actions.addView(discover, LinearLayout.LayoutParams(0, -2, 1f))
-        discover.setOnClickListener {
-            dialog.dismiss()
-            showCodexSuggestions()
-        }
         if (wholeBook) {
             lexiconAction(layout, "Return to spoiler-safe wiki") {
                 dialog.dismiss(); showPersonalCodexJournal()
@@ -2448,6 +2445,11 @@ class ReaderActivity : FragmentActivity() {
         var data: CodexWikiSnapshot? = null
         var elements: List<IndexedTextElement> = emptyList()
         var cutoff: ReadingCutoff? = preservedCutoff
+        var scopeResolved = preservedCutoff != null
+        discover.setOnClickListener {
+            dialog.dismiss()
+            showCodexSuggestions(if (wholeBook) null else cutoff)
+        }
         val tabRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         layout.addView(android.widget.HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false; addView(tabRow)
@@ -2621,10 +2623,19 @@ class ReaderActivity : FragmentActivity() {
         refresh = {
             refreshJob?.cancel()
             refreshJob = lifecycleScope.launch {
+                val ticker = launch {
+                    while (dialog.isShowing && data == null) {
+                        progressPanel.show(textIndexProgress.value ?: CodexProgress(CodexStage.CHECK))
+                        kotlinx.coroutines.delay(150)
+                    }
+                }
                 try {
                     val snapshot = ensureBrainIndex()
                     elements = snapshot.elements
-                    cutoff = preservedCutoff ?: currentCutoff(elements, anchor, null)
+                    if (!scopeResolved) {
+                        cutoff = currentCutoff(elements, anchor, null)
+                        scopeResolved = true
+                    }
                     val wiki = withContext(Dispatchers.IO) {
                         PersonalCodexRules.wikiSnapshot(personalCodex().list(), elements, cutoff, wholeBook)
                     }
@@ -2634,16 +2645,25 @@ class ReaderActivity : FragmentActivity() {
                     scope.text = if (wholeBook) "Whole book · future spoilers visible"
                         else "Spoiler shield active · ${cutoff?.label ?: "current page"}"
                     create.isEnabled = wholeBook || cutoff != null
+                    discover.isEnabled = wholeBook || cutoff != null
                     render()
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) {
+                    data = null
+                    create.isEnabled = false
+                    discover.isEnabled = false
                     if (dialog.isShowing) {
                         results.removeAllViews()
+                        summary.removeAllViews()
+                        categoryRow.removeAllViews()
                         scope.text = "Unable to load wiki"
                         results.addView(codexText(e.message ?: "Unable to read saved entries"))
                         lexiconAction(results, "Retry") { refresh() }
                         styleBrainContent(layout)
                     }
+                } finally {
+                    ticker.cancel()
+                    if (dialog.isShowing) progressPanel.hide()
                 }
             }
         }
