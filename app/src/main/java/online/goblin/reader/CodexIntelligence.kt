@@ -31,6 +31,16 @@ internal class CodexIntelligence(names: String) {
     private val age = Regex("""$name\s+(is|was)\s+([0-9]{1,3}|(?:[a-z]+-)?[a-z]+)\s+years old$end""", flags)
     private val ageApposition = Regex("""$name,\s+(?:aged\s+)?([0-9]{1,3}|(?:[a-z]+-)?[a-z]+)\s+years old\s*(?=,|[.;:]|$)""", flags)
     private val eyewear = Regex("""$name\s+(wore|wears|had)\s+((?:(?:round|thick|thin|wire-rimmed|black|large|small)\s+){0,2}(?:glasses|spectacles))$end""", flags)
+    // Explicit, subject-bound narrative forms common in prose. Preserve
+    // wording and tense rather than invent a character biography.
+    private val kinship = "(?:mother|father|parents?|sister|brother|daughter|son|husband|wife|spouse|uncle|aunt|cousin|grandfather|grandmother|guardian)"
+    private val office = "(?:emperor|empress|king|queen|prince|princess|heir|regent|duke|duchess|chancellor|minister|captain|commander|general|governor|mayor|president|ambassador)"
+    private val namedKinApposition = Regex("""$possessiveName\s+($kinship),\s*$name\s*(?=,|[.;:]|$)""", flags)
+    private val numberedKin = Regex("""$name\s+(?:is|was)\s+(?:the\s+)?(?:(?:first|second|third|fourth|fifth|sixth|eldest|oldest|youngest|only)\s+)?($kinship)\s+of\s+$name$end""", flags)
+    private val kinOffice = Regex("""$possessiveName\s+($kinship)\s+(?:is|was)\s+(?:the\s+)?($office)$end""", flags)
+    private val subjectOffice = Regex("""$name\s+(?:is|was|became)\s+(?:the\s+)?($office)$end""", flags)
+    private val birth = Regex("""$name\s+was\s+born\s+(?:in|at)\s+$name$end""", flags)
+    private val succession = Regex("""$name\s+succeeded\s+$name\s+as\s+(?:the\s+)?($office)$end""", flags)
     // Only a narrow, explicit identification parenthetical is accepted. Its
     // attribution is retained in the fact; claims inside it are never mined.
     private val regaliaAttribution = Regex("""(?<=\bwearing)\s+\(([\p{Lu}][\p{L}'’.-]*(?:\s+[\p{Lu}][\p{L}'’.-]*){0,3})\s+told\s+(?:him|her|them|me|us)(?:\s+in\s+(?:a|an)\s+(?:[\p{L}-]+\s+){0,2}(?:whisper|voice))?\)\s+""")
@@ -83,7 +93,7 @@ internal class CodexIntelligence(names: String) {
 
     fun extract(text: String): List<CodexAssertion> {
         if (!certain(text)) return emptyList()
-        if (!eventCue.containsMatchIn(text) && !ageApposition.containsMatchIn(text) && !eyewear.containsMatchIn(text)) return emptyList()
+        if (!eventCue.containsMatchIn(text) && !ageApposition.containsMatchIn(text) && !eyewear.containsMatchIn(text) && !namedKinApposition.containsMatchIn(text) && !succession.containsMatchIn(text)) return emptyList()
         val out = mutableListOf<CodexAssertion>()
         fun add(subject: String, kind: BrainFactKind, statement: String, target: String? = null, detail: String = "", reciprocal: Boolean = false) {
             if (target != null && BookBrain.normalize(subject) == BookBrain.normalize(target)) return
@@ -122,6 +132,24 @@ internal class CodexIntelligence(names: String) {
         }
         eyewear.findAll(text).forEach { m ->
             add(m.groupValues[1], BrainFactKind.DESCRIPTION, m.value, detail = m.groupValues[3])
+        }
+        namedKinApposition.findAll(text).forEach { m ->
+            add(m.groupValues[1], BrainFactKind.RELATIONSHIP, m.value, m.groupValues[3], m.groupValues[2], true)
+        }
+        numberedKin.findAll(text).forEach { m ->
+            add(m.groupValues[1], BrainFactKind.RELATIONSHIP, m.value, m.groupValues[3], m.groupValues[2], true)
+        }
+        kinOffice.findAll(text).forEach { m ->
+            add(m.groupValues[1], BrainFactKind.RELATIONSHIP, m.value, detail = m.groupValues[2])
+        }
+        subjectOffice.findAll(text).forEach { m ->
+            add(m.groupValues[1], BrainFactKind.ROLE, m.value, detail = m.groupValues[2])
+        }
+        birth.findAll(text).forEach { m ->
+            add(m.groupValues[1], BrainFactKind.LOCATION, m.value, m.groupValues[2])
+        }
+        succession.findAll(text).forEach { m ->
+            add(m.groupValues[1], BrainFactKind.EVENT, m.value, m.groupValues[2], m.groupValues[3])
         }
         return out.distinctBy { listOf(BookBrain.normalize(it.subject), it.kind.name, BookBrain.normalize(it.statement)) }
     }
