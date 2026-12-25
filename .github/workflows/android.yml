@@ -36,7 +36,6 @@ jobs:
           SMB_TEST_HOST: 127.0.0.1
         run: gradle --no-daemon :app:testDebugUnitTest --tests '*SmbIntegrationTest' --rerun-tasks
       - name: Validate GoblinEngine dependency
-        if: ${{ vars.GOBLINENGINE_PILOT == 'true' }}
         env:
           GOBLINENGINE_USER: ${{ github.actor }}
           GOBLINENGINE_TOKEN: ${{ secrets.GOBLINENGINE_TOKEN || github.token }}
@@ -110,4 +109,8 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk GoblinReader.apk
           sha256sum GoblinReader.apk > GoblinReader.apk.sha256
           zip GoblinReader.zip GoblinReader.apk
-          gh release create "v$VERSION" GoblinReader.apk GoblinReader.apk.sha256 GoblinReader.zip --target "$GITHUB_SHA" --generate-notes
+          args=()
+          case "$VERSION" in
+            *-alpha.*|*-beta.*|*-rc.*) args+=(--prerelease) ;;
+          esac
+          gh release create "v$VERSION" GoblinReader.apk GoblinReader.apk.sha256 GoblinReader.zip --target "$GITHUB_SHA" --generate-notes "${args[@]}"
