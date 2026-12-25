@@ -112,6 +112,61 @@ class CodexIntelligenceTest {
         assertEquals(card, BookBrain.card(full, "Ashen Guard", cutoff))
     }
 
+    @Test
+    fun factsCaptureKinshipAndOfficeWithoutAttributingAnotherPersonsRole() {
+        assertTrue(rules.extract("Mara Vale was the fourth daughter of Niko Reed.").any {
+            it.kind == BrainFactKind.RELATIONSHIP && it.subject == "Mara Vale" && it.target == "Niko Reed"
+        })
+        assertTrue(rules.extract("Mara Vale's father was the emperor.").any {
+            it.kind == BrainFactKind.RELATIONSHIP && it.subject == "Mara Vale"
+        })
+        assertFalse(rules.extract("Mara Vale's father was the emperor.").any {
+            it.kind == BrainFactKind.ROLE && it.subject == "Mara Vale"
+        })
+        assertTrue(rules.extract("Mara Vale succeeded Niko Reed as emperor.").any {
+            it.kind == BrainFactKind.EVENT && it.subject == "Mara Vale"
+        })
+        assertTrue(rules.extract("Mara Vale was born in Old Harbor.").any {
+            it.kind == BrainFactKind.LOCATION && it.target == "Old Harbor"
+        })
+        assertTrue(rules.extract("Mara Vale's mother, Niko Reed, opened the door.").any {
+            it.kind == BrainFactKind.RELATIONSHIP && it.target == "Niko Reed"
+        })
+        assertTrue(rules.extract("Mara Vale might be the daughter of Niko Reed.").isEmpty())
+        assertTrue(rules.extract("Mara Vale was not the emperor.").isEmpty())
+    }
+
+    @Test
+    fun journalContainsSourcedFactsBeyondTheOldSummaryAndNeverUnreadFacts() {
+        val early = listOf(
+            element(0, "Mara Vale was the fourth daughter of Niko Reed."),
+            element(1, "Mara Vale was born in Old Harbor."),
+            element(2, "Mara Vale wore round glasses."),
+            element(3, "Mara Vale had dark curly hair."),
+            element(4, "Mara Vale joined Silver Guild."),
+            element(5, "Mara Vale was a doctor."),
+            element(6, "Mara Vale succeeded Niko Reed as emperor."),
+            element(7, "Mara Vale returned to Old Harbor."),
+            element(8, "Mara Vale met Orin Pike.")
+        )
+        val later = element(9, "Mara Vale was killed.")
+        val prefix = BookBrain.build("b", "h", early, emptyList(), emptyList())
+        val full = BookBrain.build("b", "h", early + later, emptyList(), emptyList())
+        val cutoff = ReadingCutoff(8, early.last().text.length)
+        fun entries(data: BookBrainData, boundary: ReadingCutoff) =
+            requireNotNull(LivingCodex.profile(BookBrain.card(data, "Mara Vale", boundary)))
+                .factGroups.flatMap { it.entries }
+        val visible = entries(full, cutoff)
+        assertEquals(entries(prefix, cutoff), visible)
+        assertTrue(visible.size > 6)
+        assertTrue(visible.all { it.evidence.elementOrdinal != null && it.evidence.elementOrdinal!! <= 8 })
+        assertTrue(visible.any { it.title.contains("fourth daughter") })
+        assertTrue(visible.any { it.title.contains("succeeded") })
+        assertTrue(visible.none { it.title.contains("killed") })
+        assertTrue(entries(full, ReadingCutoff(9, later.text.length)).any { it.title.contains("killed") })
+        assertEquals(visible, entries(full, cutoff))
+    }
+
     private fun element(ordinal: Int, text: String) = IndexedTextElement(
         ordinal = ordinal, resourceIndex = 0, href = "chapter.xhtml", chapter = "Chapter One", text = text
     )
