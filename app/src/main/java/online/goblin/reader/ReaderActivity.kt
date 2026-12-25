@@ -1934,18 +1934,39 @@ class ReaderActivity : FragmentActivity() {
                 }
                 val overrides = withContext(Dispatchers.IO) { brainStore.overrides(id) }
                 val entries = withContext(Dispatchers.Default) { BookBrain.browser(snapshot, cutoff, overrides = overrides) }
+                val savedEntries = withContext(Dispatchers.IO) {
+                    PersonalCodexRules.visibleEntities(personalCodex().list(), snapshot.elements, cutoff, false)
+                }
                 val layout = lexiconLayout()
-                val search = EditText(readerUiContext()).apply { hint = "Search suggested entities"; isSingleLine = true }
+                val search = EditText(readerUiContext()).apply { hint = "Search saved or suggested entities"; isSingleLine = true }
                 layout.addView(search)
                 val matches = LinearLayout(this@ReaderActivity).apply { orientation = LinearLayout.VERTICAL }
                 layout.addView(matches)
                 val picker = lexiconDialog("Attach passage to Codex", layout)
+                lexiconAction(layout, "+ Create entry and attach passage") {
+                    showCodexEntityEditor(anchor, cutoff, false) { saved ->
+                        picker.dismiss()
+                        showCodexNoteEditor(saved.id, saved.entityName, anchor, cutoff, false, attachImmediately = true) {
+                            Toast.makeText(this@ReaderActivity, "Added to your Codex", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
                 fun render() {
                     matches.removeAllViews()
                     val q = BookBrain.normalize(search.text.toString())
-                    val filtered = entries.filter { q.isBlank() || BookBrain.normalize(it.entity.name).contains(q) ||
-                        it.entity.aliases.any { alias -> alias.normalized.contains(q) } }
-                    if (filtered.isEmpty()) matches.addView(codexText("No matching suggestions. Try another name.", 14f, muted = true))
+                    val savedMatches = savedEntries.filter { q.isBlank() || BookBrain.normalize(it.entityName).contains(q) }
+                    savedMatches.forEach { saved ->
+                        lexiconAction(matches, saved.entityName + " · " + saved.label + " · My entry") {
+                            picker.dismiss()
+                            showCodexNoteEditor(saved.id, saved.entityName, anchor, cutoff, false, attachImmediately = true) {
+                                Toast.makeText(this@ReaderActivity, "Added to your Codex", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                    val filtered = entries.filter { PersonalCodexRules.adoptedEntity(savedEntries, it.entity.id) == null &&
+                        (q.isBlank() || BookBrain.normalize(it.entity.name).contains(q) ||
+                            it.entity.aliases.any { alias -> alias.normalized.contains(q) }) }
+                    if (filtered.isEmpty() && savedMatches.isEmpty()) matches.addView(codexText("No matching entries. Try another name or create one.", 14f, muted = true))
                     filtered.take(100).forEach { entry ->
                         lexiconAction(matches, entry.entity.name + " · " + entry.entity.type.label) {
                             picker.dismiss()
