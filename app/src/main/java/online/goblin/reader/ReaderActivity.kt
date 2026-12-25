@@ -628,7 +628,9 @@ class ReaderActivity : FragmentActivity() {
                     .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
                 menu.add(0, MENU_UNHIGHLIGHT, 7, "Remove highlight")
                     .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
-                menu.add(0, MENU_SHARE, 8, "Share")
+                menu.add(0, MENU_CODEX_ATTACH, 8, "Add to Codex")
+                    .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
+                menu.add(0, MENU_SHARE, 9, "Share")
                     .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
                 return true
             }
@@ -636,7 +638,7 @@ class ReaderActivity : FragmentActivity() {
             override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = false
 
             override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-                if (item.itemId !in listOf(MENU_CONTEXT, MENU_SEARCH, MENU_COPY, MENU_SHARE, MENU_DICTIONARY, MENU_TRANSLATE, MENU_NOTE, MENU_HIGHLIGHT, MENU_UNHIGHLIGHT)) {
+                if (item.itemId !in listOf(MENU_CONTEXT, MENU_SEARCH, MENU_COPY, MENU_SHARE, MENU_DICTIONARY, MENU_TRANSLATE, MENU_NOTE, MENU_HIGHLIGHT, MENU_UNHIGHLIGHT, MENU_CODEX_ATTACH)) {
                     return false
                 }
                 lifecycleScope.launch {
@@ -668,6 +670,11 @@ class ReaderActivity : FragmentActivity() {
                         MENU_DICTIONARY -> showLexicon(selectedText, anchor)
                         MENU_TRANSLATE -> showTranslation(selectedText, anchor)
                         MENU_CONTEXT -> showContext(selectedText, anchor, selectedText)
+                        MENU_CODEX_ATTACH -> {
+                            val range = selection?.locator ?: pendingAnchor
+                            if (range == null) Toast.makeText(this@ReaderActivity, "Select a passage first", Toast.LENGTH_SHORT).show()
+                            else showCodexAttachmentPicker(range)
+                        }
                         MENU_SEARCH -> showSearch(selectedText, anchor, selectedText)
                         MENU_COPY -> {
                             val clipboard = getSystemService(ClipboardManager::class.java)
@@ -1744,6 +1751,52 @@ class ReaderActivity : FragmentActivity() {
 
     private fun personalCodex() = PersonalCodexStore(prefs, id)
 
+    private fun showCodexAttachmentPicker(anchor: Locator) {
+        lifecycleScope.launch {
+            try {
+                val snapshot = ensureBrainIndex()
+                val cutoff = currentCutoff(snapshot.elements, anchor, anchor.text.highlight)
+                val raw = anchor.toJSON().toString()
+                if (!PersonalCodexRules.passageVisible(raw, snapshot.elements, cutoff)) {
+                    Toast.makeText(this@ReaderActivity, "Select a shorter, verifiable passage in the current reading scope.", Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+                val overrides = withContext(Dispatchers.IO) { brainStore.overrides(id) }
+                val entries = withContext(Dispatchers.Default) { BookBrain.browser(snapshot, cutoff, overrides = overrides) }
+                val layout = lexiconLayout()
+                val search = EditText(readerUiContext()).apply { hint = "Search suggested entities"; isSingleLine = true }
+                layout.addView(search)
+                val matches = LinearLayout(this@ReaderActivity).apply { orientation = LinearLayout.VERTICAL }
+                layout.addView(matches)
+                val picker = lexiconDialog("Attach passage to Codex", layout)
+                fun render() {
+                    matches.removeAllViews()
+                    val q = BookBrain.normalize(search.text.toString())
+                    val filtered = entries.filter { q.isBlank() || BookBrain.normalize(it.entity.name).contains(q) ||
+                        it.entity.aliases.any { alias -> alias.normalized.contains(q) } }
+                    if (filtered.isEmpty()) matches.addView(codexText("No matching suggestions. Try another name.", 14f, muted = true))
+                    filtered.take(100).forEach { entry ->
+                        lexiconAction(matches, entry.entity.name + " · " + entry.entity.type.label) {
+                            picker.dismiss()
+                            showCodexNoteEditor(entry.entity.id, entry.entity.name, anchor, cutoff, false, attachImmediately = true) {
+                                Toast.makeText(this@ReaderActivity, "Added to your Codex", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                    if (filtered.size > 100) matches.addView(codexText("Search to narrow down more matches.", 12f, muted = true))
+                    styleBrainContent(matches)
+                }
+                search.addTextChangedListener(object : android.text.TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { render() }
+                    override fun afterTextChanged(s: android.text.Editable?) = Unit
+                })
+                render()
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { Toast.makeText(this@ReaderActivity, e.message ?: "Unable to attach passage", Toast.LENGTH_LONG).show() }
+        }
+    }
+
     private fun showCodexNoteEditor(entityId: String, entityName: String, anchor: Locator?,
                                     cutoff: ReadingCutoff?, wholeBook: Boolean, existing: CodexNote? = null,
                                     initialKind: String = PersonalCodexRules.NOTE, attachImmediately: Boolean = false,
@@ -1877,7 +1930,7 @@ class ReaderActivity : FragmentActivity() {
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         actions.addView(Button(readerUiContext()).apply {
             text = "Edit"
-            setOnClickListener { showCodexNoteEditor(row.entityId, row.entityName, anchor, cutoff, wholeBook, row, refresh) }
+            setOnClickListener { showCodexNoteEditor(row.entityId, row.entityName, anchor, cutoff, wholeBook, row, saved = refresh) }
         }, LinearLayout.LayoutParams(0, -2, 1f))
         actions.addView(Button(readerUiContext()).apply {
             text = "Delete"
@@ -3676,6 +3729,7 @@ class ReaderActivity : FragmentActivity() {
         const val MENU_NOTE = 7107
         const val MENU_HIGHLIGHT = 7108
         const val MENU_UNHIGHLIGHT = 7109
+        const val MENU_CODEX_ATTACH = 7110
         const val HIGHLIGHT_GROUP = "reader-highlights"
     }
 }
