@@ -312,7 +312,7 @@ class MainActivity : ComponentActivity() {
                                 HorizontalDivider()
                                 Text("GoblinSync", style = MaterialTheme.typography.titleLarge)
                                 if (readerSyncAvailable()) {
-                                    Text("Encrypted reading-data backups to Google Drive or your own GoblinSync server. Book and comic files are not included.")
+                                    Text("Back up reading data to Google Drive without a recovery code. Optional encrypted backups and self-hosted vaults are available. Book and comic files are not included.")
                                     Button(enabled = !busy, onClick = { openReaderSync(this@MainActivity) }) {
                                         Text("Open GoblinSync vault")
                                     }

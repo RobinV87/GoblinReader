@@ -193,7 +193,7 @@ internal object DeterministicBookBrainSummaryProvider : BookBrainSummaryProvider
 }
 
 internal object BookBrain {
-    const val INDEX_VERSION = 3
+    const val INDEX_VERSION = 4
 
     private val STOP_WORDS = setOf(
         "the", "a", "an", "and", "or", "but", "if", "when", "then", "than", "of", "to", "in",
@@ -846,6 +846,19 @@ internal object BookBrain {
         return score
     }
 
+    // Evidence presentation must not change which entities the graph accepts.
+    private fun profileEvidenceScore(mention: BrainMention): Int {
+        val sentence = mention.sentence
+        val lower = sentence.lowercase(Locale.ROOT)
+        val subject = Regex.escape(mention.alias.lowercase(Locale.ROOT))
+        var score = mention.explanatoryScore
+        if (Regex("""\b$subject\s+(?:said|asked|replied|whispered|shouted|told)\b""").containsMatchIn(lower)) score -= 7
+        if (Regex("""\b$subject\s+(?:was|is|had|has|wore|wears|loved|liked|enjoyed|studied|worked|lived|wanted|grew up)\b""").containsMatchIn(lower)) score += 7
+        if (Regex("""\b$subject['’]s\s+(?:mother|father|sister|brother|parents|hair|eyes|age)\b""").containsMatchIn(lower)) score += 6
+        if (sentence.length < 35 || sentence.trimStart().firstOrNull()?.isUpperCase() != true) score -= 3
+        return score
+    }
+
     private fun coOccurrenceEdges(mentions: List<BrainMention>, onProgress: (CodexProgress) -> Unit): List<BrainEdge> {
         val bySentence = mentions.filter { !it.premise }
             .groupBy { it.elementOrdinal to it.sentence }
@@ -1346,7 +1359,7 @@ internal object BookBrain {
                 .thenBy { if (it.kind == BrainFactKind.EVENT) 0 else 1 })
             .distinctBy { normalize(it.statement) }
             .takeLast(48)
-        val informative = storyMentions.filter { it.explanatoryScore > 0 }
+        val informative = storyMentions.filter { profileEvidenceScore(it) > 0 }
         val knowledge = if (storyFacts.isEmpty() && premiseFacts.isEmpty() && informative.isEmpty()) {
             ContextKnowledge.UNKNOWN_YET
         } else {
@@ -1389,13 +1402,13 @@ internal object BookBrain {
             }
         }
         val rankedMentions = informative.sortedWith(
-            compareByDescending<BrainMention> { it.explanatoryScore }
+            compareByDescending<BrainMention> { profileEvidenceScore(it) }
                 .thenBy { it.elementOrdinal },
         )
         val firstMention = storyMentions.firstOrNull()
         val latestFact = facts.filter { !it.premise && it.kind == BrainFactKind.EVENT }
             .maxWithOrNull(compareBy<BrainFact> { it.elementOrdinal }.thenBy { it.start })
-        val evidence = (rankedMentions.take(3) + listOfNotNull(storyMentions.lastOrNull()))
+        val evidence = (rankedMentions + listOfNotNull(storyMentions.lastOrNull()))
             .distinctBy { normalize(it.sentence) }
             .take(4)
             .map { mentionEvidence(it) }
