@@ -1,7 +1,10 @@
 package online.goblin.reader
 
 import android.content.SharedPreferences
-import org.json.JSONArray
+import com.goblinengine.journal.JournalRecord
+import com.goblinengine.journal.JournalRules
+import com.goblinengine.journal.JournalAudit
+import com.goblinengine.android.journal.JournalJsonCodec
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.UUID
@@ -16,23 +19,7 @@ internal data class CodexBoundary(
     val selector: String? = null,
 )
 
-internal data class CodexNote(
-    val id: String,
-    val entityId: String,
-    val entityName: String,
-    val kind: String,
-    val text: String,
-    val boundary: CodexBoundary?,
-    val wholeBookOnly: Boolean,
-    val sourceLocator: String = "",
-    val excerpt: String = "",
-    val created: Long,
-    val modified: Long,
-    val deleted: Boolean = false,
-    val label: String = "",
-    val originId: String = "",
-    val targetId: String = "",
-)
+internal typealias CodexNote = JournalRecord<CodexBoundary>
 
 internal data class CodexLink(val record: CodexNote, val source: CodexNote, val target: CodexNote)
 
@@ -74,25 +61,24 @@ internal data class CodexWikiSnapshot(
         .sortedWith(compareByDescending<CodexNote> { it.modified }.thenBy { it.id }).take(limit)
 }
 
-internal data class CodexBackupAudit(val entities: Int, val notes: Int, val links: Int,
-                                     val danglingLinks: Int, val duplicateOrigins: Int)
+internal typealias CodexBackupAudit = JournalAudit
 
 internal object PersonalCodexRules {
-    const val NOTE = "note"
-    const val OBSERVATION = "observation"
-    const val THEORY = "theory"
-    const val DESCRIPTION = "description"
-    const val ATTRIBUTE = "attribute"
-    const val ENTITY = "entity"
-    const val RELATIONSHIP = "relationship"
+    const val NOTE = JournalRules.NOTE
+    const val OBSERVATION = JournalRules.OBSERVATION
+    const val THEORY = JournalRules.THEORY
+    const val DESCRIPTION = JournalRules.DESCRIPTION
+    const val ATTRIBUTE = JournalRules.ATTRIBUTE
+    const val ENTITY = JournalRules.ENTITY
+    const val RELATIONSHIP = JournalRules.RELATIONSHIP
     val relationshipLabels = listOf("is related to", "is parent of", "is sibling of", "is friend of", "is ally of", "is enemy of", "belongs to", "serves", "lives in", "owns", "created", "is located in")
-    const val MAX_ENTITY_NAME = 200
+    const val MAX_ENTITY_NAME = JournalRules.MAX_ENTITY_NAME
     val entityCategories = listOf("Character", "Location", "Organisation", "Faction", "Object", "Species", "Concept", "Other")
-    const val MAX_LABEL = 100
-    const val MAX_TEXT = 12000
-    const val MAX_ROWS = 1500
-    const val MAX_BYTES = 2 * 1024 * 1024
-    val kinds = linkedMapOf(DESCRIPTION to "Description", ATTRIBUTE to "Attribute", NOTE to "Note", OBSERVATION to "Observation", THEORY to "Theory")
+    const val MAX_LABEL = JournalRules.MAX_LABEL
+    const val MAX_TEXT = JournalRules.MAX_TEXT
+    const val MAX_ROWS = JournalRules.MAX_ROWS
+    const val MAX_BYTES = JournalRules.MAX_BYTES
+    val kinds = JournalRules.kinds
 
     fun isKey(key: String) = key.matches(Regex("codexNotes:[a-f0-9]{64}"))
     private fun hash(text: String): String = MessageDigest.getInstance("SHA-256")
@@ -293,126 +279,35 @@ internal object PersonalCodexRules {
         return rows.map { if (it.id == entityId) edited else it }.also { encode(it) }
     }
 
-    fun merge(local: List<CodexNote>, incoming: List<CodexNote>): List<CodexNote> {
-        val rows = local.associateBy { it.id }.toMutableMap()
-        for (row in incoming) {
-            val old = rows[row.id]
-            if (old == null) { rows[row.id] = row; continue }
-            if (old == row) continue
-            require((old.kind == ENTITY) == (row.kind == ENTITY) && (old.kind == RELATIONSHIP) == (row.kind == RELATIONSHIP)) { "Conflicting Codex record identity" }
-            if (row.kind == RELATIONSHIP) require(old.entityId == row.entityId && old.targetId == row.targetId) { "Conflicting connection endpoints" }
-            val winner = if (old.modified > row.modified || (old.modified == row.modified && (old.deleted || !row.deleted))) old else row
-            val loser = if (winner == old) row else old
-            rows[row.id] = winner
-            // Retain a same-timestamp concurrent edit, but don't duplicate older backup revisions.
-            if (winner.modified == loser.modified && !winner.deleted && !loser.deleted) {
-                val copyId = UUID.nameUUIDFromBytes(encode(listOf(loser)).toByteArray(Charsets.UTF_8)).toString()
-                rows.putIfAbsent(copyId, if (loser.kind == ENTITY) loser.copy(id = copyId, entityId = copyId, originId = "") else loser.copy(id = copyId))
-            }
-        }
-        return rows.values.toList()
-    }
-
-    private fun validate(row: CodexNote) {
-        require(UUID.fromString(row.id).toString() == row.id)
-        require(row.entityId.isNotBlank() && row.entityId.length <= 500 && row.entityName.length in 1..500)
-        require((row.kind in kinds || row.kind == ENTITY || row.kind == RELATIONSHIP) && row.text.length <= MAX_TEXT && row.excerpt.length <= MarkRules.MAX_EXCERPT)
-        require(row.deleted || row.kind == RELATIONSHIP || row.text.isNotBlank() || row.excerpt.isNotBlank())
-        require(row.label.length <= MAX_LABEL && (row.label.isBlank() || row.kind == ATTRIBUTE || row.kind == ENTITY || row.kind == RELATIONSHIP))
-        require(row.originId.length <= 500 && (row.originId.isBlank() || row.kind == ENTITY))
-        require(row.targetId.isBlank() || row.kind == RELATIONSHIP)
-        if (row.kind == RELATIONSHIP) {
-            require(UUID.fromString(row.entityId).toString() == row.entityId && UUID.fromString(row.targetId).toString() == row.targetId)
-            require(row.id != row.entityId && row.id != row.targetId && row.entityId != row.targetId)
-            require(row.sourceLocator.isBlank() && row.excerpt.isBlank() && (row.deleted || row.label.isNotBlank()))
-        }
-        if (row.kind == ENTITY) {
-            require(row.id == row.entityId && row.sourceLocator.isBlank() && row.excerpt.isBlank())
-            require(row.deleted || (row.entityName.isNotBlank() && row.entityName.length <= MAX_ENTITY_NAME &&
-                row.text == row.entityName && row.label.isNotBlank()))
-        }
-        require(row.deleted || row.kind != ATTRIBUTE || (row.label.isNotBlank() && row.text.isNotBlank()))
-        require(row.deleted || row.kind != DESCRIPTION || row.text.isNotBlank())
-        require(row.created >= 0 && row.modified >= row.created && row.modified < Long.MAX_VALUE)
-        require(row.wholeBookOnly || row.boundary != null) { "Missing spoiler boundary" }
-        row.boundary?.let {
+    // Only the reader interprets EPUB scope and source locations. The engine
+    // receives opaque boundary values and validation callbacks.
+    private val journal = JournalJsonCodec<CodexBoundary>(
+        encodeBoundary = { b ->
+            JSONObject().put("ordinal", b.ordinal).put("offset", b.offset)
+                .put("href", b.href).put("hash", b.textHash).put("chapter", b.chapter)
+                .put("selector", b.selector ?: JSONObject.NULL)
+        },
+        decodeBoundary = {
+            CodexBoundary(it.getInt("ordinal"), it.getInt("offset"), it.getString("href"),
+                it.getString("hash"), it.getString("chapter"),
+                it.optString("selector").takeIf { value -> value.isNotBlank() && value != "null" })
+        },
+        validateBoundary = {
             require(it.ordinal >= 0 && it.offset >= 0 && it.href.length in 1..4096 && it.chapter.length <= 500)
             require(it.textHash.matches(Regex("[a-f0-9]{64}")) && (it.selector?.length ?: 0) <= 4096)
-        }
-        require(row.sourceLocator.length <= 64000)
-        if (row.sourceLocator.isNotBlank()) {
-            val locator = JSONObject(row.sourceLocator)
+        },
+        validateSource = { source, excerpt ->
+            val locator = JSONObject(source)
             require(locator.getString("href").isNotBlank() && locator.getString("type").isNotBlank())
-            require(row.excerpt.isNotBlank() && locator.optJSONObject("text")?.optString("highlight") == row.excerpt)
-        } else require(row.excerpt.isBlank())
-    }
+            require(locator.optJSONObject("text")?.optString("highlight") == excerpt)
+        },
+    )
 
-    fun encode(rows: List<CodexNote>): String {
-        require(rows.size <= MAX_ROWS && rows.distinctBy { it.id }.size == rows.size) { "Codex note limit reached" }
-        val array = JSONArray()
-        rows.forEach { row ->
-            validate(row)
-            val b = row.boundary
-            array.put(JSONObject().put("id", row.id).put("entityId", row.entityId).put("entityName", row.entityName)
-                .put("kind", row.kind).put("text", row.text).put("wholeBookOnly", row.wholeBookOnly)
-                .put("boundary", if (b == null) JSONObject.NULL else JSONObject().put("ordinal", b.ordinal)
-                    .put("offset", b.offset).put("href", b.href).put("hash", b.textHash).put("chapter", b.chapter)
-                    .put("selector", b.selector ?: JSONObject.NULL))
-                .put("sourceLocator", row.sourceLocator).put("excerpt", row.excerpt)
-                .put("created", row.created).put("modified", row.modified).put("deleted", row.deleted)
-                .apply { if (row.label.isNotBlank()) put("label", row.label); if (row.originId.isNotBlank()) put("originId", row.originId); if (row.targetId.isNotBlank()) put("targetId", row.targetId) })
-        }
-        return array.toString().also { require(it.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "Codex note storage limit reached" } }
-    }
-
-    fun decode(raw: String): List<CodexNote> {
-        require(raw.toByteArray(Charsets.UTF_8).size <= MAX_BYTES)
-        val json = JSONArray(raw)
-        require(json.length() <= MAX_ROWS)
-        val rows = (0 until json.length()).map { i ->
-            val j = json.getJSONObject(i)
-            val b = j.optJSONObject("boundary")?.let {
-                CodexBoundary(it.getInt("ordinal"), it.getInt("offset"), it.getString("href"), it.getString("hash"), it.getString("chapter"), it.optString("selector").takeIf { value -> value.isNotBlank() && value != "null" })
-            }
-            CodexNote(j.getString("id"), j.getString("entityId"), j.getString("entityName"),
-                j.getString("kind"), j.getString("text"), b, j.getBoolean("wholeBookOnly"),
-                j.optString("sourceLocator"), j.optString("excerpt"), j.getLong("created"), j.getLong("modified"),
-                j.optBoolean("deleted"), j.optString("label"), j.optString("originId"), j.optString("targetId")).also { validate(it) }
-        }
-        require(rows.distinctBy { it.id }.size == rows.size)
-        return rows
-    }
-
-    /** Existing UUIDs cannot refer to a different record kind. Missing endpoints
-     * may be recovered by a later snapshot; preserve but never render those links. */
-    fun auditBackup(rows: List<CodexNote>): CodexBackupAudit {
-        val byId = rows.associateBy { it.id }
-        require(byId.size == rows.size)
-        val live = rows.filterNot { it.deleted }
-        val entities = live.filter { it.kind == ENTITY }
-        val links = live.filter { it.kind == RELATIONSHIP }
-        var dangling = 0
-        for (link in links) {
-            val source = byId[link.entityId]
-            val target = byId[link.targetId]
-            require(source == null || source.kind == ENTITY) { "Invalid Codex relationship source" }
-            require(target == null || target.kind == ENTITY) { "Invalid Codex relationship target" }
-            if (source == null || target == null || source.deleted || target.deleted) dangling++
-        }
-        val duplicateOrigins = entities.filter { it.originId.isNotBlank() }.groupingBy { it.originId }
-            .eachCount().values.count { it > 1 }
-        return CodexBackupAudit(entities.size, live.count { it.kind in kinds }, links.size, dangling, duplicateOrigins)
-    }
-
-    fun mergeBackup(local: String, incoming: String): String {
-        val old = decode(local)
-        val next = decode(incoming)
-        auditBackup(old)
-        auditBackup(next)
-        val merged = merge(old, next)
-        auditBackup(merged)
-        return encode(merged)
-    }
+    fun merge(local: List<CodexNote>, incoming: List<CodexNote>): List<CodexNote> = journal.merge(local, incoming)
+    fun encode(rows: List<CodexNote>): String = journal.encode(rows)
+    fun decode(raw: String): List<CodexNote> = journal.decode(raw)
+    fun auditBackup(rows: List<CodexNote>): CodexBackupAudit = journal.audit(rows)
+    fun mergeBackup(local: String, incoming: String): String = journal.mergeBackup(local, incoming)
 }
 
 internal class PersonalCodexStore(private val prefs: SharedPreferences, bookId: String) {
