@@ -156,3 +156,12 @@ Remove the generated overview, generic excerpt fallback and duplicate timeline f
 - Reader: standalone metadata/full ZIP export, streamed read-back fingerprint, review/cancel restore, local safety ZIP and revalidation.
 - [ ] Engine CI and publication; Reader standalone and engine-enabled CI; signed upgrade and offline/removable-storage device acceptance.
 - Next: alpha.64 native NAS destinations and alpha.65 reusable GoblinJournal. Automatic full-library export, local retention deletion and interactive conflict reconciliation deferred.
+
+
+## Alpha.64 — NAS Hoard
+
+- Engine 0.4.0-alpha.7: SMB2/3 signed and HTTPS WebDAV standard metadata archive destinations, encrypted device-local credentials, connection test, opt-in periodic backup, read-back verification, cap, history, preview and recovery.
+- Reader uses existing metadata adapter, validation, conflict checks and local safety ZIP. No changes to Codex storage schema.
+- [ ] Engine CI including Samba round trip, credential instrumentation, publish package, Reader engine-enabled CI and signed release.
+- [ ] Real device acceptance for both NAS transports, failures and fresh-device recovery. Keep independent backup.
+- Next: alpha.65 GoblinJournal extraction; defer automatic full-library NAS backups and native SMB directory browsing.

@@ -379,7 +379,7 @@ class MainActivity : ComponentActivity() {
                                 HorizontalDivider()
                                 Text("GoblinSync", style = MaterialTheme.typography.titleLarge)
                                 if (readerSyncAvailable()) {
-                                    Text("Choose local folders, Google Drive or a self-hosted vault for metadata backups. Local and standard Drive backups need no recovery code. Book and comic files use the portable ZIP option below.")
+                                    Text("Choose local folders, SMB or HTTPS WebDAV NAS, Google Drive or a self-hosted vault for metadata backups. Local, NAS and standard Drive backups need no recovery code. Book and comic files use the portable ZIP option below.")
                                     Button(enabled = !busy, onClick = { openReaderSync(this@MainActivity) }) {
                                         Text("Open GoblinSync vault")
                                     }
