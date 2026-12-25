@@ -43,9 +43,9 @@ class SyncSettingsNavigationTest {
             click("Settings")
             if (readerSyncAvailable()) {
                 click("Open GoblinSync vault")
-                assertTrue(findText("Google Drive vault").isVisibleToUser)
+                assertTrue(findText("Local backup").isVisibleToUser)
             } else {
-                assertTrue(findText("GoblinSync is unavailable in this standalone build").isVisibleToUser)
+                assertTrue(findText("Scheduled folder backups and vaults require the engine-enabled release").isVisibleToUser)
             }
         } finally {
             instrumentation.runOnMainSync { if (!activity.isFinishing) activity.finish() }
