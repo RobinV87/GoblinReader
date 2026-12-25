@@ -31,6 +31,26 @@ internal class CodexIntelligence(names: String) {
     private val age = Regex("""$name\s+(is|was)\s+([0-9]{1,3}|(?:[a-z]+-)?[a-z]+)\s+years old$end""", flags)
     private val ageApposition = Regex("""$name,\s+(?:aged\s+)?([0-9]{1,3}|(?:[a-z]+-)?[a-z]+)\s+years old\s*(?=,|[.;:]|$)""", flags)
     private val eyewear = Regex("""$name\s+(wore|wears|had)\s+((?:(?:round|thick|thin|wire-rimmed|black|large|small)\s+){0,2}(?:glasses|spectacles))$end""", flags)
+    // Only a narrow, explicit identification parenthetical is accepted. Its
+    // attribution is retained in the fact; claims inside it are never mined.
+    private val regaliaAttribution = Regex("""(?<=\bwearing)\s+\(([\p{Lu}][\p{L}'’.-]*(?:\s+[\p{Lu}][\p{L}'’.-]*){0,3})\s+told\s+(?:him|her|them|me|us)(?:\s+in\s+(?:a|an)\s+(?:[\p{L}-]+\s+){0,2}(?:whisper|voice))?\)\s+""")
+    private val regalia = Regex("""\b(?:wearing|wore|wears)\s+(?:the\s+)?(?:full\s+)?(ceremonial regalia|uniforms?)\s+of\s+(?:the\s+)?$name$end""", flags)
+
+    fun regaliaEvidence(text: String): List<CodexAssertion> {
+        val attribution = regaliaAttribution.findAll(text).toList()
+        if (attribution.size > 1) return emptyList()
+        val speaker = attribution.singleOrNull()?.groupValues?.get(1)
+        val narrative = if (speaker != null) regaliaAttribution.replace(text, " ") else text
+        if (!certain(narrative)) return emptyList()
+        return regalia.findAll(narrative).map { m ->
+            val equipment = m.groupValues[1].lowercase(Locale.ROOT)
+            val group = m.groupValues[2]
+            val credit = speaker?.let { " (identified by $it)" }.orEmpty()
+            CodexAssertion(group, BrainFactKind.DESCRIPTION,
+                "The passage describes $equipment of $group$credit", detail = equipment)
+        }.toList()
+    }
+
     // Reject contextual qualifications rather than turn guesses, conditions or speech reports into facts.
     private val eventCue = Regex("""\b(?:is|was|has|had|joined|left|defected|resigned|allied|became|befriended|married|divorced|betrayed|arrived|returned|escaped|fled|departed|travelled|traveled|moved|rescued|saved|captured|arrested|defeated|killed|met|discovered|inherited|lost|destroyed|founded|created|died|vanished|disappeared|surrendered)\b""", flags)
     companion object {
@@ -40,6 +60,18 @@ internal class CodexIntelligence(names: String) {
             val lower = text.lowercase(Locale.ROOT)
             return !lower.contains('?') && !lower.contains('“') && !lower.contains('”') &&
                 !lower.contains('"') && !text.trimStart().startsWith("‘") && !text.trimStart().startsWith("'") && !certaintyReject.containsMatchIn(text)
+        }
+        // Keep independent, certain leading clauses even when a later
+        // semicolon-delimited clause is uncertain. Never cross a rejected
+        // clause, quotation, question or conditional scope.
+        fun narrativeClauses(text: String): List<String> {
+            if (certain(text)) return listOf(text)
+            if (';' !in text || text.any { it in charArrayOf('?', '"', '“', '”', '‘', '’') } ||
+                text.trimStart().startsWith("'") ||
+                Regex("""\b(?:if|unless|whether|provided that|as long as)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
+                return emptyList()
+            }
+            return text.split(';').map { it.trim() }.takeWhile { it.isNotBlank() && certain(it) }
         }
         private val certaintyReject = Regex("""\b(?:if|unless|whether|perhaps|maybe|possibly|probably|apparently|allegedly|supposedly|rumou?r(?:ed|s)?|seemed|seems|pretended|claimed|claims|believed|believes|suspected|suspects|imagined|dreamed|thought|thinks|might|could|would|should|not|never|no longer|almost|nearly|wanted to|planned to|hoped to|was going to|according to|as though|as if|said|says|asked|asks|replied|whispered|shouted|told|insisted|suggested|wondered|heard)\b""", RegexOption.IGNORE_CASE)
     }
