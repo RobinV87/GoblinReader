@@ -165,3 +165,11 @@ Remove the generated overview, generic excerpt fallback and duplicate timeline f
 - [ ] Engine CI including Samba round trip, credential instrumentation, publish package, Reader engine-enabled CI and signed release.
 - [ ] Real device acceptance for both NAS transports, failures and fresh-device recovery. Keep independent backup.
 - Next: alpha.65 GoblinJournal extraction; defer automatic full-library NAS backups and native SMB directory browsing.
+
+
+## Alpha.65 — LC2G shared GoblinJournal
+
+- Engine 0.4.0-alpha.8: generic scoped records, structural validation, graph audit, legacy merge policy, reusable JSON codec and journal-ID-bound versioned envelope API.
+- Reader uses shared model and codec; reader-specific spoilers, EPUB anchors, per-book storage, wiki and backup format retained. Standalone source fallback matches pinned engine code.
+- [ ] Engine CI and package publication; standalone and engine-enabled Reader CI; signed upgrade with existing Codex data; verify restore from pre-alpha.65 archives.
+- [ ] Feature freeze after acceptance. Independent security and reliability audit, physical device backup/recovery matrix, performance and accessibility testing. No new consumer app integrations until verified.
