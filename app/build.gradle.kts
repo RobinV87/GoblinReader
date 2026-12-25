@@ -2,7 +2,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id(
 android {
  namespace = "online.goblin.reader"
  compileSdk = 35
- defaultConfig { applicationId = "online.goblin.reader"; minSdk = 26; targetSdk = 35; versionCode = 62; versionName = "0.1.0-alpha.62"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+ defaultConfig { applicationId = "online.goblin.reader"; minSdk = 26; targetSdk = 35; versionCode = 63; versionName = "0.1.0-alpha.63"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
  signingConfigs {
   if (System.getenv("READER_KEYSTORE") != null) create("distribution") {
    storeFile = file(System.getenv("READER_KEYSTORE"))
@@ -20,7 +20,7 @@ dependencies {
  implementation("com.google.mlkit:translate:17.0.3")
  implementation("com.github.junrar:junrar:7.5.5")
  implementation("com.hierynomus:smbj:0.13.0")
- if (providers.gradleProperty("goblinEnginePilot").orNull == "true") implementation("com.goblinengine:goblinengine-android:0.4.0-alpha.5")
+ if (providers.gradleProperty("goblinEnginePilot").orNull == "true") implementation("com.goblinengine:goblinengine-android:0.4.0-alpha.6")
  coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
  implementation("androidx.activity:activity-compose:1.9.3")
  implementation("androidx.compose.material3:material3:1.3.1")

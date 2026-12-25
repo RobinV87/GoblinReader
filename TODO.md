@@ -149,3 +149,10 @@ Remove the generated overview, generic excerpt fallback and duplicate timeline f
 - [ ] Engine CI and package publication; Reader engine-enabled CI and signed upgrade.
 - [ ] Device acceptance including silent authorization, cap, re-consent/account mismatch, restore preview, clean restore, conflicts and wiki integrity.
 - Deferred: full publication file cloud backup, automatic pruning, interactive position conflict resolution, encrypted archive preview, shared GoblinJournal extraction.
+
+## Alpha.63 — Local Hoard
+
+- Engine 0.4.0-alpha.6: SAF persistent local folder, manual and periodic metadata backups, offline operation, verification/history/preview, non-destructive cap, disconnect/disable.
+- Reader: standalone metadata/full ZIP export, streamed read-back fingerprint, review/cancel restore, local safety ZIP and revalidation.
+- [ ] Engine CI and publication; Reader standalone and engine-enabled CI; signed upgrade and offline/removable-storage device acceptance.
+- Next: alpha.64 native NAS destinations and alpha.65 reusable GoblinJournal. Automatic full-library export, local retention deletion and interactive conflict reconciliation deferred.

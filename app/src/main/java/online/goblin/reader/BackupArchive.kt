@@ -36,6 +36,24 @@ internal object BackupArchive {
         return count
     }
 
+    data class Fingerprint(val bytes: Long, val sha256: String)
+
+    /** Stream read-back verification, including multi-gigabyte ZIPs, without
+     * loading the archive or allocating a second temporary copy. */
+    fun fingerprint(input: InputStream, checkActive: () -> Unit = {}): Fingerprint {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val counted = copy(java.security.DigestInputStream(input, digest), object : OutputStream() {
+            override fun write(b: Int) = Unit
+            override fun write(b: ByteArray, off: Int, len: Int) = Unit
+        }, MAX_ARCHIVE, checkActive)
+        require(counted > 0) { "Empty backup file" }
+        return Fingerprint(counted, hex(digest))
+    }
+
+    fun requireReadBack(expected: Fingerprint, input: InputStream, checkActive: () -> Unit = {}) {
+        require(fingerprint(input, checkActive) == expected) { "Saved backup does not match the exported archive" }
+    }
+
     private fun hex(digest: MessageDigest) = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
 
     fun verifiedCopy(input: InputStream, output: OutputStream, name: String, size: Long, checkActive: () -> Unit = {}) {

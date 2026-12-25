@@ -71,6 +71,31 @@ class BackupArchiveTest {
         }
     }
 
+    @Test fun readBackVerificationRejectsTruncationAndSameLengthTampering() = fixture { root ->
+        val original = File(root, "original.zip")
+        original.outputStream().use { BackupArchive.write(it, manifest(2), emptyList()) }
+        val expected = original.inputStream().use { BackupArchive.fingerprint(it) }
+        original.inputStream().use { BackupArchive.requireReadBack(expected, it) }
+        val bytes = original.readBytes()
+        assertThrows(IllegalArgumentException::class.java) {
+            BackupArchive.requireReadBack(expected, bytes.copyOf(bytes.size - 1).inputStream())
+        }
+        bytes[bytes.lastIndex] = (bytes.last().toInt() xor 1).toByte()
+        assertThrows(IllegalArgumentException::class.java) {
+            BackupArchive.requireReadBack(expected, bytes.inputStream())
+        }
+    }
+
+    @Test fun metadataOnlyPortableZipHasEmptyInventoryAndRestorablePreferences() = fixture { root ->
+        val metadata = manifest(2).put("preferences", JSONObject().put("theme", 1))
+        val backup = File(root, "metadata.zip")
+        backup.outputStream().use { BackupArchive.write(it, metadata, emptyList()) }
+        val staged = BackupArchive.stage(backup, File(root, "stage-metadata").apply { mkdir() }, {})
+        assertTrue(staged.files.isEmpty())
+        assertEquals(0, staged.manifest.getJSONArray("books").length())
+        assertEquals(1, staged.manifest.getJSONObject("preferences").getInt("theme"))
+    }
+
     @Test fun exportRefusesCorruptLocalFile() = fixture { root ->
         val file = File(root, name).apply { writeText("different data") }
         assertThrows(IllegalArgumentException::class.java) {
