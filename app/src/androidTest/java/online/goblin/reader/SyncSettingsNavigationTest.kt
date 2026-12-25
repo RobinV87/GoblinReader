@@ -1,57 +1,47 @@
 package online.goblin.reader
 
-import android.content.Intent
 import android.os.SystemClock
-import android.view.accessibility.AccessibilityNodeInfo
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class SyncSettingsNavigationTest {
+    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
 
-    private fun findText(label: String): AccessibilityNodeInfo {
-        val deadline = SystemClock.uptimeMillis() + 15000L
-        while (SystemClock.uptimeMillis() < deadline) {
-            val root = instrumentation.uiAutomation.rootInActiveWindow
-            val node = root?.findAccessibilityNodeInfosByText(label)
-                ?.firstOrNull { it.text?.toString()?.contains(label) == true || it.contentDescription?.toString()?.contains(label) == true }
-            if (node != null && node.isVisibleToUser) return node
-            SystemClock.sleep(200)
-        }
-        throw AssertionError("Missing visible UI: $label")
-    }
-
-    private fun click(label: String) {
-        var node: AccessibilityNodeInfo? = findText(label)
-        while (node != null) {
-            if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
-            node = node.parent
-        }
-        throw AssertionError("Not clickable: $label")
-    }
-
     @Test fun settingsExposeVaultOrExplainStandaloneBuild() {
-        val context = instrumentation.targetContext
-        val activity = instrumentation.startActivitySync(
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-        )
-        try {
-            click("Settings")
-            if (readerSyncAvailable()) {
-                click("Open GoblinSync vault")
-                assertTrue(findText("Local backup").isVisibleToUser)
-            } else {
-                assertTrue(findText("Scheduled folder backups and vaults require the engine-enabled release").isVisibleToUser)
+        // Compose semantics are the authoritative selectors for the library
+        // screen; accessibility text can be merged with icon/selection state.
+        compose.onNodeWithTag("reader-tab-2").assertIsDisplayed().performClick()
+        if (readerSyncAvailable()) {
+            compose.onNodeWithTag("open-goblinsync").performScrollTo().assertIsDisplayed().performClick()
+            // The Engine settings activity is native Android, not Compose.
+            // Verify a real visible control, not merely an emitted Intent.
+            try {
+                val deadline = SystemClock.uptimeMillis() + 30000L
+                while (SystemClock.uptimeMillis() < deadline) {
+                    val root = instrumentation.uiAutomation.rootInActiveWindow
+                    val nodes = root?.findAccessibilityNodeInfosByText("Local backup").orEmpty()
+                    if (nodes.any { it.isVisibleToUser && it.text?.toString() == "Local backup" && it.isEnabled }) return
+                    SystemClock.sleep(200)
+                }
+                val root = instrumentation.uiAutomation.rootInActiveWindow
+                throw AssertionError("GoblinSync local backup control not visible; active package: " + root?.packageName)
+            } finally {
+                instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
             }
-        } finally {
-            instrumentation.runOnMainSync { if (!activity.isFinishing) activity.finish() }
-            // The test does not authorize an account or modify vault data.
-            // Return from the shared settings screen when it was opened.
-            if (readerSyncAvailable()) instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        } else {
+            compose.onNodeWithText("Scheduled folder backups and vaults require the engine-enabled release.", substring = true)
+                .performScrollTo().assertIsDisplayed()
         }
     }
 }
