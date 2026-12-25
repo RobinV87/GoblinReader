@@ -351,6 +351,51 @@ class PersonalCodexTest {
         assertEquals(1, PersonalCodexRules.auditBackup(decoded).duplicateOrigins)
     }
 
+    // Freeze alpha.64's exact field order and optional-field behavior. Compare
+    // using the same JSON implementation to preserve historical conflict IDs.
+    private fun alpha64Encode(rows: List<CodexNote>): String {
+        val array = org.json.JSONArray()
+        rows.forEach { row ->
+            val b = row.boundary
+            array.put(JSONObject().put("id", row.id).put("entityId", row.entityId).put("entityName", row.entityName)
+                .put("kind", row.kind).put("text", row.text).put("wholeBookOnly", row.wholeBookOnly)
+                .put("boundary", if (b == null) JSONObject.NULL else JSONObject().put("ordinal", b.ordinal)
+                    .put("offset", b.offset).put("href", b.href).put("hash", b.textHash).put("chapter", b.chapter)
+                    .put("selector", b.selector ?: JSONObject.NULL))
+                .put("sourceLocator", row.sourceLocator).put("excerpt", row.excerpt)
+                .put("created", row.created).put("modified", row.modified).put("deleted", row.deleted)
+                .apply { if (row.label.isNotBlank()) put("label", row.label); if (row.originId.isNotBlank()) put("originId", row.originId); if (row.targetId.isNotBlank()) put("targetId", row.targetId) })
+        }
+        return array.toString()
+    }
+
+
+    @Test fun sharedJournalPreservesAlpha64BytesAndConflictIds() {
+        val entity = entity(origin = "donut")
+        val target = entity.copy(id = targetId, entityId = targetId,
+            entityName = "Carl", text = "Carl", originId = "")
+        val original = note().copy(entityId = entity.id, sourceLocator = locator("chapter1.xhtml", "Carl meets Donut"),
+            excerpt = "Carl meets Donut")
+        val attribute = original.copy(id = "550e8400-e29b-41d4-a716-446655440030",
+            kind = PersonalCodexRules.ATTRIBUTE, label = "Occupation", text = "Pilot")
+        val description = original.copy(id = "550e8400-e29b-41d4-a716-446655440031",
+            kind = PersonalCodexRules.DESCRIPTION, text = "My description", wholeBookOnly = true, boundary = null)
+        val rows = PersonalCodexRules.saveLinkRows(listOf(entity, target, original, attribute, description),
+            linkId, entity.id, target.id, "knows", "", elements, scope(2), false, 10)
+        val legacy = alpha64Encode(rows)
+        assertEquals(legacy, PersonalCodexRules.encode(rows))
+        assertEquals(rows, PersonalCodexRules.decode(legacy))
+        assertEquals(legacy, PersonalCodexRules.mergeBackup("[]", legacy))
+        val incoming = original.copy(text = "Concurrent revision")
+        val copyId = java.util.UUID.nameUUIDFromBytes(alpha64Encode(listOf(incoming)).toByteArray(Charsets.UTF_8)).toString()
+        val merged = PersonalCodexRules.merge(listOf(original), listOf(incoming))
+        assertEquals(incoming.copy(id = copyId), merged.last())
+        assertEquals(merged, PersonalCodexRules.merge(merged, listOf(incoming)))
+        val deleted = original.copy(deleted = true, text = "", excerpt = "", sourceLocator = "", modified = 2)
+        assertEquals(listOf(deleted), PersonalCodexRules.decode(
+            PersonalCodexRules.mergeBackup(alpha64Encode(listOf(deleted)), alpha64Encode(listOf(original)))))
+    }
+
     @Test fun invalidNotesCannotBeImported() {
         assertTrue(PersonalCodexRules.isKey("codexNotes:$bookId"))
         assertFalse(PersonalCodexRules.isKey("codexNotes:bad"))
