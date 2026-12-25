@@ -173,3 +173,14 @@ Remove the generated overview, generic excerpt fallback and duplicate timeline f
 - Reader uses shared model and codec; reader-specific spoilers, EPUB anchors, per-book storage, wiki and backup format retained. Standalone source fallback matches pinned engine code.
 - [ ] Engine CI and package publication; standalone and engine-enabled Reader CI; signed upgrade with existing Codex data; verify restore from pre-alpha.65 archives.
 - [ ] Feature freeze after acceptance. Independent security and reliability audit, physical device backup/recovery matrix, performance and accessibility testing. No new consumer app integrations until verified.
+
+
+## Beta 1 — stabilization and feature freeze
+
+- Reader version 0.1.0-beta.1, versionCode 66; keep GoblinEngine 0.4.0-alpha.8.
+- Fix alpha/beta/RC/stable version ordering, prerelease discovery and stable-channel isolation.
+- Bound release metadata, restrict update asset URLs and HTTPS redirects; retain APK signature and checksum checks.
+- Require Engine-enabled CI before signed release. Publish alpha/beta/RC as prereleases, never overwrite tags.
+- [ ] Independent audit of Reader and Engine, [beta acceptance matrix](BETA_ACCEPTANCE.md), physical-device tests, performance baselines, accessibility.
+- [ ] Resolve P0/P1 defects before RC. No new feature expansion.
+- [ ] Separate Engine release automation design: publish only approved unused versions after all required checks; do not weaken package immutability or publish on arbitrary PRs.
