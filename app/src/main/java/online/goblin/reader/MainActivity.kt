@@ -34,6 +34,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ensureActive
 
+private data class LocalRestorePrompt(val message: String, val approval: kotlinx.coroutines.CompletableDeferred<Boolean>)
+
 class MainActivity : ComponentActivity() {
     private val directory get() = File(filesDir, "books")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -45,6 +47,8 @@ class MainActivity : ComponentActivity() {
             var comicId by rememberSaveable { mutableStateOf<String?>(null) }
             var error by remember { mutableStateOf("") }
             var busy by remember { mutableStateOf(false) }
+            var fullBackup by rememberSaveable { mutableStateOf(true) }
+            var restorePrompt by remember { mutableStateOf<LocalRestorePrompt?>(null) }
             val scope = rememberCoroutineScope()
             val prefs = getSharedPreferences("reader", MODE_PRIVATE)
             var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -97,6 +101,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             fun open(book: Publication) {
+                if (busy) return
                 prefs.edit().putString("last", book.id).putLong("libraryRead:${book.id}", System.currentTimeMillis()).apply()
                 if (book.comic) comicId = book.id else startActivity(Intent(this@MainActivity, ReaderActivity::class.java).putExtra("book_id", book.id))
             }
@@ -133,8 +138,20 @@ class MainActivity : ComponentActivity() {
                 checkUpdate()
 
             }
+            fun backupManifest(): JSONObject = synchronized(ReadingSessions::class.java) {
+                JSONObject().apply {
+                    put("preferences", BackupPreferences.export(prefs.all))
+                    put("readingSessions", SessionBackup.export(this@MainActivity))
+                    BookBrainStore(this@MainActivity).use { store -> put("codexOverrides", store.exportUserOverrides()) }
+                }.also {
+                    BackupPreferences.plan(emptyMap<String, Any>(), it.getJSONObject("preferences"))
+                    SessionBackup.validate(it.getJSONObject("readingSessions"))
+                    OverrideBackup.validate(it.getJSONObject("codexOverrides"))
+                }
+            }
             val backupPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
                 if (uri != null && !busy) {
+                    val includeFiles = fullBackup
                     busy = true
                     scope.launch {
                         try {
@@ -142,23 +159,21 @@ class MainActivity : ComponentActivity() {
                                 val job = kotlinx.coroutines.currentCoroutineContext()
                                 val staged = File.createTempFile("goblin-backup-", ".zip", cacheDir)
                                 try {
-                                    val manifest = JSONObject().apply {
-                                        put("preferences", BackupPreferences.export(prefs.all))
-                                        put("readingSessions", SessionBackup.export(this@MainActivity))
-                                        BookBrainStore(this@MainActivity).use { store -> put("codexOverrides", store.exportUserOverrides()) }
-                                    }
-                                    BackupPreferences.plan(emptyMap<String, Any>(), manifest.getJSONObject("preferences"))
-                                    SessionBackup.validate(manifest.getJSONObject("readingSessions"))
-                                    val files = directory.listFiles().orEmpty().filter { BackupArchive.bookName.matches(it.name) }
+                                    val manifest = backupManifest()
+                                    val files = if (includeFiles) directory.listFiles().orEmpty().filter { BackupArchive.bookName.matches(it.name) } else emptyList()
                                     staged.outputStream().use { BackupArchive.write(it, manifest, files) { job.ensureActive() } }
                                     // Do not open/truncate the destination until a complete local
                                     // backup has passed all size and checksum checks.
                                     check(staged.length() <= BackupArchive.MAX_ARCHIVE) { "Backup archive too large" }
+                                    val fingerprint = staged.inputStream().use { BackupArchive.fingerprint(it) { job.ensureActive() } }
                                     val output = contentResolver.openOutputStream(uri, "wt") ?: error("Cannot open backup")
                                     output.use { out -> staged.inputStream().use { BackupArchive.copy(it, out, BackupArchive.MAX_ARCHIVE) { job.ensureActive() } } }
+                                    requireNotNull(contentResolver.openInputStream(uri)) { "Cannot read back saved archive" }.use {
+                                        BackupArchive.requireReadBack(fingerprint, it) { job.ensureActive() }
+                                    }
                                 } finally { staged.delete() }
                             }
-                            error = "Backup exported successfully"
+                            error = if (includeFiles) "Full library ZIP exported and read-back verified" else "Metadata ZIP exported and read-back verified"
                         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                         catch (e: Exception) { error = e.message ?: "Backup failed; check the destination before using it" }
                         finally { busy = false }
@@ -170,7 +185,7 @@ class MainActivity : ComponentActivity() {
                     busy = true
                     scope.launch {
                         try {
-                            withContext(Dispatchers.IO) {
+                            val restored = withContext(Dispatchers.IO) {
                                 val job = kotlinx.coroutines.currentCoroutineContext()
                                 val archive = File.createTempFile("goblin-restore-", ".zip", cacheDir)
                                 val staging = java.nio.file.Files.createTempDirectory(cacheDir.toPath(), "restore-").toFile()
@@ -184,26 +199,72 @@ class MainActivity : ComponentActivity() {
                                     }) { job.ensureActive() }
                                     archive.delete()
                                     val manifest = staged.manifest
-                                    val changes = BackupPreferences.plan(prefs.all, manifest.getJSONObject("preferences"))
+                                    val incoming = manifest.getJSONObject("preferences")
                                     fun optionalObject(key: String): JSONObject? =
                                         if (manifest.has(key)) manifest.getJSONObject(key) else null
                                     val sessionRows = SessionBackup.validate(optionalObject("readingSessions"))
                                     val overrides = OverrideBackup.validate(optionalObject("codexOverrides"))
                                     val sessionPrefs = getSharedPreferences("reading_sessions", MODE_PRIVATE)
-                                    job.ensureActive()
-                                    // Once installation starts, finish or roll back synchronously.
-                                    synchronized(ReadingSessions::class.java) {
-                                        val sessions = SessionBackup.plan(sessionPrefs.all, sessionRows)
-                                        BookBrainStore(this@MainActivity).use { store ->
-                                            RestoreCommit.apply(directory, staged.files, prefs, changes, sessionPrefs, sessions) {
-                                                store.restoreUserOverrides(overrides)
-                                            }
+                                    fun checkOverrides(store: BookBrainStore) {
+                                        val local = OverrideBackup.validate(store.exportUserOverrides())
+                                        require(overrides.all { (key, rows) -> local[key] == null || local[key] == rows }) {
+                                            "Conflicting Codex corrections. Keep both backups and reconcile before restoring."
                                         }
                                     }
+                                    val changes = BackupPreferences.plan(prefs.all, incoming)
+                                    SessionBackup.plan(sessionPrefs.all, sessionRows)
+                                    BookBrainStore(this@MainActivity).use { checkOverrides(it) }
+                                    val audit = incoming.keys().asSequence().filter { PersonalCodexRules.isKey(it) }
+                                        .map { PersonalCodexRules.auditBackup(PersonalCodexRules.decode(incoming.getString(it))) }.toList()
+                                    val mergedAudit = changes.filterKeys { PersonalCodexRules.isKey(it) }.values
+                                        .map { PersonalCodexRules.auditBackup(PersonalCodexRules.decode(it as String)) }
+                                    val prompt = LocalRestorePrompt(buildString {
+                                        append("${staged.files.size} publication files in this archive\n")
+                                        append("${audit.sumOf { it.entities }} permanent Codex entries\n")
+                                        append("${audit.sumOf { it.notes }} personal Codex records\n")
+                                        append("${audit.sumOf { it.links }} relationships\n")
+                                        append("${sessionRows.values.sumOf { it.size }} reading sessions\n\n")
+                                        val dangling = mergedAudit.sumOf { it.danglingLinks }
+                                        val duplicates = mergedAudit.sumOf { it.duplicateOrigins }
+                                        if (dangling > 0) append("$dangling incomplete links will remain stored but hidden.\n")
+                                        if (duplicates > 0) append("$duplicates shared suggestion identities need reconciliation.\n")
+                                        append("Counts describe the archive, not new additions. Existing local positions and appearance win; user records merge. Existing publications are never overwritten. A local safety metadata ZIP is created before applying changes.")
+                                    }, kotlinx.coroutines.CompletableDeferred<Boolean>())
+                                    val approved = withContext(Dispatchers.Main) {
+                                        restorePrompt = prompt
+                                        try { prompt.approval.await() } finally { restorePrompt = null }
+                                    }
+                                    if (!approved) return@withContext false
+                                    job.ensureActive()
+                                    // Revalidate against current local state immediately before writing.
+                                    synchronized(ReadingSessions::class.java) {
+                                        val finalChanges = BackupPreferences.plan(prefs.all, incoming)
+                                        val sessions = SessionBackup.plan(sessionPrefs.all, sessionRows)
+                                        BookBrainStore(this@MainActivity).use { store ->
+                                            checkOverrides(store)
+                                            val folder = File(noBackupFilesDir, "local-restore-safety").apply { check(isDirectory || mkdirs()) }
+                                            val safety = File.createTempFile("reader-", ".zip", folder)
+                                            try {
+                                                safety.outputStream().use { BackupArchive.write(it, backupManifest(), emptyList()) }
+                                                java.io.RandomAccessFile(safety, "rw").use { it.fd.sync() }
+                                                val checkDir = java.nio.file.Files.createTempDirectory(cacheDir.toPath(), "local-check-").toFile()
+                                                try { BackupArchive.stage(safety, checkDir, {}) }
+                                                finally { checkDir.deleteRecursively() }
+                                            } catch (e: Exception) { safety.delete(); throw e }
+                                            RestoreCommit.apply(directory, staged.files, prefs, finalChanges, sessionPrefs, sessions) {
+                                                store.restoreUserOverrides(overrides)
+                                            }
+                                            folder.listFiles().orEmpty().filter { it.name.startsWith("reader-") && it.extension == "zip" }
+                                                .sortedByDescending { it.lastModified() }.drop(3).forEach { it.delete() }
+                                        }
+                                    }
+                                    true
                                 } finally { archive.delete(); staging.deleteRecursively() }
                             }
-                            refresh()
-                            error = "Backup restored. Local reading positions and settings kept; user records merged."
+                            if (restored) {
+                                refresh()
+                                error = "Backup restored. Local reading positions and settings kept; user records merged."
+                            } else error = "Restore cancelled; no library changes applied."
                         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                         catch (e: Exception) { error = e.message ?: "Restore failed" }
                         finally { busy = false }
@@ -248,6 +309,12 @@ class MainActivity : ComponentActivity() {
             val last = remember(revision, displayBooks) { displayBooks.firstOrNull { it.id == prefs.getString("last", null) } }
             val filtered = LibraryRules.filter(libraryItems, query, LibraryFilter.ALL, LibraryFormat.ALL).map { it.book.copy(title = it.title, author = it.author) }
             MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFFA8C88C), background = Color(0xFF141715), surface = Color(0xFF202620))) {
+                restorePrompt?.let { prompt ->
+                    AlertDialog(onDismissRequest = { prompt.approval.complete(false) }, title = { Text("Review local recovery") },
+                        text = { Column(Modifier.verticalScroll(rememberScrollState())) { Text(prompt.message) } },
+                        confirmButton = { TextButton(onClick = { prompt.approval.complete(true) }) { Text("Restore") } },
+                        dismissButton = { TextButton(onClick = { prompt.approval.complete(false) }) { Text("Cancel") } })
+                }
                 removeBook?.let { book -> AlertDialog(onDismissRequest = { removeBook = null }, title = { Text("Remove publication?") }, text = { Text("Remove " + book.title + " from this device? Server and original files are untouched. Reading progress is retained.") }, confirmButton = { TextButton(onClick = { removeBook = null; scope.launch { try { withContext(Dispatchers.IO) { val file = File(directory, book.id + if (book.comic) ".cbz" else ".epub"); check(!file.exists() || file.delete()) { "Cannot remove publication" }; File(cacheDir, "epub-covers-v1/" + book.id + ".png").delete() }; refresh() } catch (e: Exception) { error = e.message ?: "Removal failed" } } }) { Text("Remove") } }, dismissButton = { TextButton(onClick = { removeBook = null }) { Text("Cancel") } }) }
                 val activeComic = displayBooks.firstOrNull { it.comic && it.id == comicId }
                 if (activeComic != null) key(activeComic.id) {
@@ -256,7 +323,7 @@ class MainActivity : ComponentActivity() {
                 else Scaffold(bottomBar = {
                     NavigationBar {
                         listOf("Home", "Library", "Settings", "Network").forEachIndexed { index, label ->
-                            NavigationBarItem(selected = tab == index, onClick = { tab = index }, icon = { Text(listOf("⌂", "▥", "⚙", "⇄")[index]) }, label = { Text(label) })
+                            NavigationBarItem(selected = tab == index, enabled = !busy, onClick = { tab = index }, icon = { Text(listOf("⌂", "▥", "⚙", "⇄")[index]) }, label = { Text(label) })
                         }
                     }
                 }) { padding ->
@@ -265,7 +332,7 @@ class MainActivity : ComponentActivity() {
                             Text(listOf("Home", "Library", "Settings", "Network")[tab], style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
                             TextButton(enabled = !busy, onClick = { picker.launch(arrayOf("*/*")) }) { Text("Import book / comic") }
                         }
-                        if (update != null) TextButton(onClick = { tab = 2 }) { Text("GoblinReader update available") }
+                        if (update != null) TextButton(enabled = !busy, onClick = { tab = 2 }) { Text("GoblinReader update available") }
                         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                         if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
                         if (tab < 2) OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp), singleLine = true, placeholder = { Text("Search titles, authors, genres or series") })
@@ -312,18 +379,27 @@ class MainActivity : ComponentActivity() {
                                 HorizontalDivider()
                                 Text("GoblinSync", style = MaterialTheme.typography.titleLarge)
                                 if (readerSyncAvailable()) {
-                                    Text("Back up reading data to Google Drive without a recovery code. Optional encrypted backups and self-hosted vaults are available. Book and comic files are not included.")
+                                    Text("Choose local folders, Google Drive or a self-hosted vault for metadata backups. Local and standard Drive backups need no recovery code. Book and comic files use the portable ZIP option below.")
                                     Button(enabled = !busy, onClick = { openReaderSync(this@MainActivity) }) {
                                         Text("Open GoblinSync vault")
                                     }
                                 } else {
-                                    Text("GoblinSync is unavailable in this standalone build. Install the official signed release to use the vault.")
+                                    Text("Scheduled folder backups and vaults require the engine-enabled release. Portable local ZIP backups below work without GoblinSync.")
                                 }
                                 HorizontalDivider()
-                                OutlinedButton(onClick = { startActivity(Intent(this@MainActivity, VocabularyActivity::class.java)) }) { Text("My vocabulary") }
-                                OutlinedButton(onClick = { startActivity(Intent(this@MainActivity, CustomDictionaryActivity::class.java)) }) { Text("Custom dictionaries") }
-                                Button(enabled = !busy, onClick = { backupPicker.launch("GoblinReader-backup.zip") }) { Text("Export library backup") }
-                                OutlinedButton(enabled = !busy, onClick = { restorePicker.launch(arrayOf("application/zip", "application/octet-stream")) }) { Text("Restore library backup") }
+                                OutlinedButton(enabled = !busy, onClick = { startActivity(Intent(this@MainActivity, VocabularyActivity::class.java)) }) { Text("My vocabulary") }
+                                OutlinedButton(enabled = !busy, onClick = { startActivity(Intent(this@MainActivity, CustomDictionaryActivity::class.java)) }) { Text("Custom dictionaries") }
+                                Text("Portable local backup", style = MaterialTheme.typography.titleLarge)
+                                Text("No account required. Save a verified ZIP to your own storage. Archives are not encrypted; keep a copy off-device.")
+                                Button(enabled = !busy, onClick = {
+                                    fullBackup = false
+                                    backupPicker.launch("GoblinReader-metadata-${System.currentTimeMillis()}.zip")
+                                }) { Text("Export metadata backup") }
+                                Button(enabled = !busy, onClick = {
+                                    fullBackup = true
+                                    backupPicker.launch("GoblinReader-library-${System.currentTimeMillis()}.zip")
+                                }) { Text("Export full library backup") }
+                                OutlinedButton(enabled = !busy, onClick = { restorePicker.launch(arrayOf("application/zip", "application/octet-stream")) }) { Text("Restore ZIP backup") }
                                 Text("Installed version: " + packageManager.getPackageInfo(packageName, 0).versionName.orEmpty())
                                 Text(updateStatus)
                                 TextButton(onClick = { scope.launch { checkUpdate() } }) { Text("Check for updates") }
