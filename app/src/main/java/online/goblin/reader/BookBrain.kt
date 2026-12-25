@@ -193,7 +193,7 @@ internal object DeterministicBookBrainSummaryProvider : BookBrainSummaryProvider
 }
 
 internal object BookBrain {
-    const val INDEX_VERSION = 4
+    const val INDEX_VERSION = 5
 
     private val STOP_WORDS = setOf(
         "the", "a", "an", "and", "or", "but", "if", "when", "then", "than", "of", "to", "in",
@@ -776,6 +776,16 @@ internal object BookBrain {
         fun add(type: BrainEntityType, points: Int) {
             scores[type] = (scores[type] ?: 0) + points
         }
+        // A named military unit is not a person merely because another
+        // character speaks nearby. "Guard" alone can still be a surname.
+        val militarySuffix = tokens.size > 1 && normalize(name).substringAfterLast(' ') in
+            setOf("guard", "guards", "regiment", "battalion", "brigade", "legion", "corps", "garrison", "squadron", "militia")
+        val militaryContext = group.any { span ->
+            val before = span.element.text.substring(span.sentence.start, span.start)
+            Regex("""\b(?:the\s+|(?:regalia|uniforms?)\s+of\s+(?:the\s+)?)$""", RegexOption.IGNORE_CASE)
+                .containsMatchIn(before)
+        }
+        if (militarySuffix && militaryContext) add(BrainEntityType.ORGANISATION, 18)
         if (tokens.any { it in ORG_WORDS }) add(BrainEntityType.ORGANISATION, 12)
         if (tokens.any { it in PLACE_WORDS }) add(BrainEntityType.PLACE, 12)
         if (tokens.any { it in FACTION_WORDS }) add(BrainEntityType.FACTION, 4)
@@ -983,140 +993,146 @@ internal object BookBrain {
                 while (scanned < sentence.start) {
                     when (source.element.text[scanned++]) { '“' -> quoted = true; '”' -> quoted = false; '"' -> quoted = !quoted }
                 }
-                val text = sentence.text
+                val originalText = sentence.text
                 val insideQuote = quoted
                 while (scanned < sentence.end) {
                     when (source.element.text[scanned++]) { '“' -> quoted = true; '”' -> quoted = false; '"' -> quoted = !quoted }
                 }
-                if (insideQuote || !CodexIntelligence.certain(text)) return@forEach
-                // Explicit epithet, e.g. "Donut the cat". Retain the source wording.
-                identityPattern.findAll(text).forEach { match ->
-                    val subject = resolve(match.groupValues[1]) ?: return@forEach
-                    val noun = match.groupValues[3]
-                    addFact(source, sentence, subject.name, BrainFactKind.DEFINITION,
-                        "${subject.name} is ${match.groupValues[2]} $noun",
-                        objectText = noun, confidence = 0.90)
+                if (insideQuote) return@forEach
+                intelligence.regaliaEvidence(originalText).forEach { assertion ->
+                    addFact(source, sentence, assertion.subject, assertion.kind, assertion.statement,
+                        objectText = assertion.detail, confidence = 0.85)
                 }
-                namedIdentityPattern.findAll(text).forEach { match ->
-                    val subject = resolve(match.groupValues[2]) ?: return@forEach
-                    val noun = match.groupValues[1]
-                    addFact(source, sentence, subject.name, BrainFactKind.DEFINITION,
-                        "${subject.name} is ${if (noun.first() in "aeiou") "an" else "a"} $noun",
-                        objectText = noun, confidence = 0.95)
-                }
-                professionPattern.findAll(text).forEach { match ->
-                    addFact(source, sentence, match.groupValues[1], BrainFactKind.ROLE, match.value, confidence = 0.9)
-                }
-                professionBeforeName.findAll(text).forEach { match ->
-                    val noun = match.groupValues[1]
-                    val subject = resolve(match.groupValues[2]) ?: return@forEach
-                    if (subject.type == BrainEntityType.CHARACTER) {
-                        addFact(source, sentence, subject.name, BrainFactKind.ROLE,
-                            "${subject.name} is ${if (noun.first() in "aeiou") "an" else "a"} $noun", confidence = 0.9)
+                for (text in CodexIntelligence.narrativeClauses(originalText)) {
+                    // Explicit epithet, e.g. "Donut the cat". Retain the source wording.
+                    identityPattern.findAll(text).forEach { match ->
+                        val subject = resolve(match.groupValues[1]) ?: return@forEach
+                        val noun = match.groupValues[3]
+                        addFact(source, sentence, subject.name, BrainFactKind.DEFINITION,
+                            "${subject.name} is ${match.groupValues[2]} $noun",
+                            objectText = noun, confidence = 0.90)
                     }
-                }
-                // Definition / apposition.
-                factPattern0
-                    .findAll(text).forEach { match ->
-                        addFact(
-                            source, sentence, match.groupValues[1], BrainFactKind.DEFINITION,
-                            "${match.groupValues[1]} is ${match.groupValues[2]}",
-                        )
+                    namedIdentityPattern.findAll(text).forEach { match ->
+                        val subject = resolve(match.groupValues[2]) ?: return@forEach
+                        val noun = match.groupValues[1]
+                        addFact(source, sentence, subject.name, BrainFactKind.DEFINITION,
+                            "${subject.name} is ${if (noun.first() in "aeiou") "an" else "a"} $noun",
+                            objectText = noun, confidence = 0.95)
                     }
-                factPattern1
-                    .findAll(text).forEach { match ->
-                        val description = match.groupValues[3].trim()
-                        val kind = if (factPattern2.containsMatchIn(description)) {
-                            BrainFactKind.ROLE
-                        } else {
-                            BrainFactKind.DEFINITION
+                    professionPattern.findAll(text).forEach { match ->
+                        addFact(source, sentence, match.groupValues[1], BrainFactKind.ROLE, match.value, confidence = 0.9)
+                    }
+                    professionBeforeName.findAll(text).forEach { match ->
+                        val noun = match.groupValues[1]
+                        val subject = resolve(match.groupValues[2]) ?: return@forEach
+                        if (subject.type == BrainEntityType.CHARACTER) {
+                            addFact(source, sentence, subject.name, BrainFactKind.ROLE,
+                                "${subject.name} is ${if (noun.first() in "aeiou") "an" else "a"} $noun", confidence = 0.9)
                         }
-                        addFact(
-                            source, sentence, match.groupValues[1], kind,
-                            "${match.groupValues[1]} ${match.groupValues[2]} $description",
-                        )
                     }
-                // Dramatis/glossary definition.
-                if (source.premise) {
-                    factPattern3
-                        .find(text)?.let { match ->
+                    // Definition / apposition.
+                    factPattern0
+                        .findAll(text).forEach { match ->
                             addFact(
                                 source, sentence, match.groupValues[1], BrainFactKind.DEFINITION,
-                                "${match.groupValues[1]}: ${match.groupValues[2]}",
-                                confidence = 0.9,
+                                "${match.groupValues[1]} is ${match.groupValues[2]}",
                             )
                         }
-                }
-                // Affiliation / role at organisation.
-                factPattern4
-                    .findAll(text).forEach { match ->
-                        addFact(
-                            source, sentence, match.groupValues[1], BrainFactKind.AFFILIATION,
-                            match.value,
-                            objectName = match.groupValues[3],
-                        )
-                    }
-                factPattern5
-                    .findAll(text).forEach { match ->
-                        addFact(
-                            source, sentence, match.groupValues[1], BrainFactKind.ROLE,
-                            "${match.groupValues[1]} is ${match.groupValues[2].trim()} of ${match.groupValues[3]}",
-                            objectName = match.groupValues[3],
-                        )
-                    }
-                factPattern6
-                    .findAll(text).forEach { match ->
-                        addFact(
-                            source, sentence, match.groupValues[1], BrainFactKind.MEMBERSHIP,
-                            match.value,
-                            objectName = match.groupValues[3],
-                        )
-                    }
-                // Creator / owner / operator, both directions.
-                factPattern7
-                    .findAll(text).forEach { match ->
-                        val verb = match.groupValues[2].lowercase(Locale.ROOT)
-                        val kind = if (verb in setOf("owns", "owned")) {
-                            BrainFactKind.OWNERSHIP
-                        } else {
-                            BrainFactKind.CREATOR_OPERATOR
+                    factPattern1
+                        .findAll(text).forEach { match ->
+                            val description = match.groupValues[3].trim()
+                            val kind = if (factPattern2.containsMatchIn(description)) {
+                                BrainFactKind.ROLE
+                            } else {
+                                BrainFactKind.DEFINITION
+                            }
+                            addFact(
+                                source, sentence, match.groupValues[1], kind,
+                                "${match.groupValues[1]} ${match.groupValues[2]} $description",
+                            )
                         }
-                        addFact(
-                            source, sentence, match.groupValues[1], kind,
-                            "${match.groupValues[1]} $verb ${match.groupValues[3]}",
-                            objectName = match.groupValues[3],
-                        )
-                        addFact(
-                            source, sentence, match.groupValues[3], kind,
-                            "${match.groupValues[1]} $verb ${match.groupValues[3]}",
-                            objectName = match.groupValues[1],
-                            confidence = 0.8,
-                        )
+                    // Dramatis/glossary definition.
+                    if (source.premise) {
+                        factPattern3
+                            .find(text)?.let { match ->
+                                addFact(
+                                    source, sentence, match.groupValues[1], BrainFactKind.DEFINITION,
+                                    "${match.groupValues[1]}: ${match.groupValues[2]}",
+                                    confidence = 0.9,
+                                )
+                            }
                     }
-                factPattern8
-                    .findAll(text).forEach { match ->
-                        addFact(
-                            source, sentence, match.groupValues[1], if (match.groupValues[3].equals("owned", true)) BrainFactKind.OWNERSHIP else BrainFactKind.CREATOR_OPERATOR,
-                            match.value,
-                            objectName = match.groupValues[4],
-                        )
-                    }
-                // Location.
-                factPattern9
-                    .findAll(text).forEach { match ->
-                        addFact(
-                            source, sentence, match.groupValues[1], BrainFactKind.LOCATION,
-                            match.value,
-                            objectName = match.groupValues[3],
-                        )
-                    }
-                // Explicit assertions are independent of proximity; preserve the actual claim on both profiles.
-                intelligence.extract(text).forEach { assertion ->
-                    addFact(source, sentence, assertion.subject, assertion.kind, assertion.statement,
-                        objectName = assertion.target, objectText = assertion.detail, confidence = 0.9)
-                    if (assertion.reciprocal) assertion.target?.let { target ->
-                        addFact(source, sentence, target, assertion.kind, assertion.statement,
-                            objectName = assertion.subject, objectText = assertion.detail, confidence = 0.9)
+                    // Affiliation / role at organisation.
+                    factPattern4
+                        .findAll(text).forEach { match ->
+                            addFact(
+                                source, sentence, match.groupValues[1], BrainFactKind.AFFILIATION,
+                                match.value,
+                                objectName = match.groupValues[3],
+                            )
+                        }
+                    factPattern5
+                        .findAll(text).forEach { match ->
+                            addFact(
+                                source, sentence, match.groupValues[1], BrainFactKind.ROLE,
+                                "${match.groupValues[1]} is ${match.groupValues[2].trim()} of ${match.groupValues[3]}",
+                                objectName = match.groupValues[3],
+                            )
+                        }
+                    factPattern6
+                        .findAll(text).forEach { match ->
+                            addFact(
+                                source, sentence, match.groupValues[1], BrainFactKind.MEMBERSHIP,
+                                match.value,
+                                objectName = match.groupValues[3],
+                            )
+                        }
+                    // Creator / owner / operator, both directions.
+                    factPattern7
+                        .findAll(text).forEach { match ->
+                            val verb = match.groupValues[2].lowercase(Locale.ROOT)
+                            val kind = if (verb in setOf("owns", "owned")) {
+                                BrainFactKind.OWNERSHIP
+                            } else {
+                                BrainFactKind.CREATOR_OPERATOR
+                            }
+                            addFact(
+                                source, sentence, match.groupValues[1], kind,
+                                "${match.groupValues[1]} $verb ${match.groupValues[3]}",
+                                objectName = match.groupValues[3],
+                            )
+                            addFact(
+                                source, sentence, match.groupValues[3], kind,
+                                "${match.groupValues[1]} $verb ${match.groupValues[3]}",
+                                objectName = match.groupValues[1],
+                                confidence = 0.8,
+                            )
+                        }
+                    factPattern8
+                        .findAll(text).forEach { match ->
+                            addFact(
+                                source, sentence, match.groupValues[1], if (match.groupValues[3].equals("owned", true)) BrainFactKind.OWNERSHIP else BrainFactKind.CREATOR_OPERATOR,
+                                match.value,
+                                objectName = match.groupValues[4],
+                            )
+                        }
+                    // Location.
+                    factPattern9
+                        .findAll(text).forEach { match ->
+                            addFact(
+                                source, sentence, match.groupValues[1], BrainFactKind.LOCATION,
+                                match.value,
+                                objectName = match.groupValues[3],
+                            )
+                        }
+                    // Explicit assertions are independent of proximity; preserve the actual claim on both profiles.
+                    intelligence.extract(text).forEach { assertion ->
+                        addFact(source, sentence, assertion.subject, assertion.kind, assertion.statement,
+                            objectName = assertion.target, objectText = assertion.detail, confidence = 0.9)
+                        if (assertion.reciprocal) assertion.target?.let { target ->
+                            addFact(source, sentence, target, assertion.kind, assertion.statement,
+                                objectName = assertion.subject, objectText = assertion.detail, confidence = 0.9)
+                        }
                     }
                 }
             }

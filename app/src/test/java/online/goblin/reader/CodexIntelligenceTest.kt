@@ -70,6 +70,48 @@ class CodexIntelligenceTest {
         assertTrue(rules.extract("Niko Reed wore glasses.").none { it.subject == "Mara Vale" })
     }
 
+    @Test
+    fun keepsIndependentNarrativeClauseWithoutPromotingRumour() {
+        val sentence = "Mara Vale had dark curly hair; Orin Pike thought Mara Vale killed Niko Reed."
+        val facts = CodexIntelligence.narrativeClauses(sentence).flatMap { rules.extract(it) }
+        assertTrue(facts.any { it.detail == "dark curly hair" })
+        assertFalse(facts.any { it.kind == BrainFactKind.EVENT })
+        assertTrue(CodexIntelligence.narrativeClauses("If Mara Vale joined Silver Guild; Niko Reed died.").isEmpty())
+        assertTrue(CodexIntelligence.narrativeClauses("\"Mara Vale had dark curly hair; Niko Reed died.\"").isEmpty())
+        assertTrue(CodexIntelligence.narrativeClauses("Orin Pike thought Mara Vale killed Niko Reed; Mara Vale died.").isEmpty())
+    }
+
+    @Test
+    fun namedMilitaryRegaliaSurvivesAttributionButNotUncertainty() {
+        val military = CodexIntelligence(Regex.escape("Ashen Guard"))
+        val text = "Two enormous warriors appeared, wearing (Orin Pike told him in a hasty whisper) the full ceremonial regalia of the Ashen Guard."
+        val assertion = military.regaliaEvidence(text).single()
+        assertEquals("Ashen Guard", assertion.subject)
+        assertTrue(assertion.statement.contains("identified by Orin Pike"))
+        assertTrue(military.regaliaEvidence("Two warriors were not wearing the ceremonial regalia of the Ashen Guard.").isEmpty())
+        assertTrue(military.regaliaEvidence("Perhaps two warriors were wearing the ceremonial regalia of the Ashen Guard.").isEmpty())
+        assertTrue(military.regaliaEvidence("\"Two warriors were wearing the ceremonial regalia of the Ashen Guard.\"").isEmpty())
+        assertTrue(military.regaliaEvidence("Two warriors were wearing (Orin Pike thought they might have stolen) the ceremonial regalia of the Ashen Guard.").isEmpty())
+        assertTrue(military.regaliaEvidence("Two warriors wore the ceremonial regalia of the Ashen Guard.").isNotEmpty())
+    }
+
+    @Test
+    fun militaryProfileUsesOnlyReadableEvidenceAndRetainsAttribution() {
+        val first = element(0, "Two enormous warriors appeared, wearing (Orin Pike told him in a hasty whisper) the full ceremonial regalia of the Ashen Guard.")
+        val later = element(1, "The Ashen Guard was a secret rebellion.")
+        val full = BookBrain.build("b", "h", listOf(first, later), emptyList(), emptyList())
+        val prefix = BookBrain.build("b", "h", listOf(first), emptyList(), emptyList())
+        val cutoff = ReadingCutoff(0, first.text.length)
+        val card = BookBrain.card(full, "Ashen Guard", cutoff)
+        assertEquals(BookBrain.card(prefix, "Ashen Guard", cutoff), card)
+        assertEquals(BrainEntityType.ORGANISATION, card.entity?.type)
+        assertTrue(card.factBullets.any { it.first.statement.contains("ceremonial regalia") && it.first.statement.contains("identified by Orin Pike") })
+        assertFalse(card.factBullets.any { it.first.statement.contains("secret rebellion") })
+        assertTrue(BookBrain.card(full, "Ashen Guard", ReadingCutoff(0, first.text.length - 1)).factBullets.isEmpty())
+        assertTrue(BookBrain.card(full, "Ashen Guard", ReadingCutoff(1, later.text.length)).factBullets.any { it.first.statement.contains("secret rebellion") })
+        assertEquals(card, BookBrain.card(full, "Ashen Guard", cutoff))
+    }
+
     private fun element(ordinal: Int, text: String) = IndexedTextElement(
         ordinal = ordinal, resourceIndex = 0, href = "chapter.xhtml", chapter = "Chapter One", text = text
     )
