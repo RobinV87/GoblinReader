@@ -120,6 +120,8 @@ internal data class BookBrainData(
     val mentions: List<BrainMention>,
     val facts: List<BrainFact>,
     val edges: List<BrainEdge>,
+    // Legacy analysis is retained only for internal regression coverage.
+    val journalOnly: Boolean = false,
 )
 
 internal data class BrainEvidence(
@@ -157,6 +159,7 @@ internal data class BrainCard(
     val wholeBook: Boolean,
     val discoveries: List<Pair<BrainFact, BrainEvidence>> = emptyList(),
     val scopedFacts: List<Pair<BrainFact, BrainEvidence>> = emptyList(),
+    val mentionPassages: List<BrainEvidence> = emptyList(),
 )
 
 internal data class BrainBrowserEntry(
@@ -194,7 +197,7 @@ internal object DeterministicBookBrainSummaryProvider : BookBrainSummaryProvider
 }
 
 internal object BookBrain {
-    const val INDEX_VERSION = 6
+    const val INDEX_VERSION = 7
 
     private val STOP_WORDS = setOf(
         "the", "a", "an", "and", "or", "but", "if", "when", "then", "than", "of", "to", "in",
@@ -327,6 +330,7 @@ internal object BookBrain {
         premiseSources: List<PremiseSource>,
         progress: (Int, String) -> Unit = { _, _ -> },
         onProgress: (CodexProgress) -> Unit = {},
+        journalOnly: Boolean = false,
     ): BookBrainData {
         onProgress(CodexProgress(CodexStage.NAMES, detail = "Preparing text structure"))
         val structured = structureElements(elements, descriptors)
@@ -425,11 +429,18 @@ internal object BookBrain {
         }
 
         reportCodexWork(onProgress, CodexStage.ALIASES, groups.size, groups.size, "name groups")
-        progress(70, "Extracting facts and relationships")
-        onProgress(CodexProgress(CodexStage.FACTS, detail = "Preparing fact patterns"))
-        val facts = extractFacts(structured, genuinePremise, entities, aliasToEntity, onProgress)
-        onProgress(CodexProgress(CodexStage.CONNECTIONS, detail = "Grouping shared passages"))
-        val edges = coOccurrenceEdges(mentions, onProgress)
+        val facts: List<BrainFact>
+        val edges: List<BrainEdge>
+        if (journalOnly) {
+            facts = emptyList()
+            edges = emptyList()
+        } else {
+            progress(70, "Extracting facts and relationships")
+            onProgress(CodexProgress(CodexStage.FACTS, detail = "Preparing fact patterns"))
+            facts = extractFacts(structured, genuinePremise, entities, aliasToEntity, onProgress)
+            onProgress(CodexProgress(CodexStage.CONNECTIONS, detail = "Grouping shared passages"))
+            edges = coOccurrenceEdges(mentions, onProgress)
+        }
         progress(90, "Finishing Book Brain")
         onProgress(CodexProgress(CodexStage.RESULTS, detail = "Sorting indexed evidence"))
         return BookBrainData(
@@ -448,6 +459,7 @@ internal object BookBrain {
                     .thenBy { it.kind.rank },
             ),
             edges = edges,
+            journalOnly = journalOnly,
         )
     }
 
@@ -1275,7 +1287,7 @@ internal object BookBrain {
             }
         }
         val elements = data.elements.subList(0, boundaryIndex + 1)
-        val graph = build(data.bookKey, data.fileHash, elements, emptyList(), emptyList(), onProgress = onProgress)
+        val graph = build(data.bookKey, data.fileHash, elements, emptyList(), emptyList(), onProgress = onProgress, journalOnly = data.journalOnly)
         prefixSource = data
         prefixLastOrdinal = lastOrdinal
         prefixGraph = graph
@@ -1376,7 +1388,7 @@ internal object BookBrain {
                 .thenBy { if (it.kind == BrainFactKind.EVENT) 0 else 1 })
             .distinctBy { normalize(it.statement) }
             .takeLast(48)
-        val informative = storyMentions.filter { profileEvidenceScore(it) > 0 }
+        val informative = if (effective.journalOnly) emptyList() else storyMentions.filter { profileEvidenceScore(it) > 0 }
         val knowledge = if (storyFacts.isEmpty() && premiseFacts.isEmpty() && informative.isEmpty()) {
             ContextKnowledge.UNKNOWN_YET
         } else {
@@ -1447,6 +1459,9 @@ internal object BookBrain {
             narrowerQuerySuggestion = narrower,
             wholeBook = wholeBook,
             discoveries = discoveries.map { it to factEvidence(it) },
+            mentionPassages = if (effective.journalOnly) storyMentions
+                .distinctBy { it.elementOrdinal to normalize(it.sentence) }
+                .map { mentionEvidence(it, "Mention") } else emptyList(),
             // The facts journal uses the complete readable set, not the old
             // six-item summary or recent-event limit.
             scopedFacts = facts.filterNot { it.premise }.sortedWith(
