@@ -128,3 +128,10 @@ Remove the generated overview, generic excerpt fallback and duplicate timeline f
 - Reuse the validated Personal Codex record store and existing GoblinSync adapter. Existing notes are not silently reassigned based on text/name similarity. No new GoblinEngine release.
 - [ ] Verify CI, physical device creation/adoption, signed update, rebuild, backtracking and backup restoration.
 - Next: explicit user-linked relationships, richer journal dashboard, saved aliases/entry management, backup hardening, reusable GoblinJournal extraction after acceptance.
+
+## Alpha.60 — LC2D manual relationships
+
+- Directed, user-authored links between permanent UUID entries, standard/custom labels, optional explanation, edit/delete, clickable endpoint navigation and book-wide relationship listing.
+- Both endpoints plus the link must pass the spoiler shield; link tombstones use the existing backup merge. No automatic inference, external calls or new engine package.
+- [ ] CI, signed upgrade, two-way navigation, backtracking, deletion and backup/restore device acceptance.
+- Next: book-wide wiki dashboard (LC2F), migration/backup hardening (LC2E), generic journal model extraction (LC2G). Relationship graph and link-specific attached passages deferred.
