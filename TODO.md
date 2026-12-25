@@ -113,3 +113,11 @@ Alpha.51 upgrades the shared engine to 0.4.0-alpha.3. Manual Drive archives and 
 ## Alpha.57 — Living Codex facts-first journal
 
 Remove the generated overview, generic excerpt fallback and duplicate timeline from the visible profile. Present direct source-backed facts from the complete readable fact set, grouped by category with expandable rows. Preserve Personal Codex, known names, explicit premise context, spoiler cutoff and offline operation. New extraction covers explicit family appositions, ordinal kinship, named offices, birthplace and succession without guessing or treating nearby names as relationships. No local/cloud language model. Generated index v6; personal data stays unchanged. Device acceptance: Maia and Tim profiles should be evaluated for meaningful evidence, correct attribution, navigable sources and absence of unread facts; if insufficient, prefer a modest factual journal rather than a fabricated summary. CI and device acceptance remain pending.
+
+## Alpha.58 — Living Codex 2.0 personal-journal foundation
+
+- LC2A: retire automatic fact and co-occurrence extraction from active graph building and profile UI; keep regression-tested legacy code inactive. Generated index v7.
+- LC2B: user-authored descriptions and named attributes use existing spoiler-aware personal record storage and backup merge.
+- LC2C (partial): selection-menu Add to Codex attaches a verified quote to an existing suggested entity; manual entity creation remains pending.
+- [ ] CI, signed upgrade, old note migration, backtracking and backup/restore device acceptance.
+- [ ] Durable user entity UUID mapping, manual creation and category confirmation, explicit relationship records, journal dashboard, portable exports, and subsequent generic GoblinEngine extraction. No LLM, online search or new engine dependency.
