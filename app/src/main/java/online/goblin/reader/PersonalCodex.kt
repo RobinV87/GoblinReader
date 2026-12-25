@@ -163,7 +163,7 @@ internal object PersonalCodexRules {
                          elements: List<IndexedTextElement>): List<CodexNote> {
         require(entity.kind == ENTITY && !entity.deleted && rows.none { it.id == entity.id })
         require(entity.originId.isBlank() || rows.none { it.kind == ENTITY && !it.deleted && it.originId == entity.originId }) {
-            "A saved entry already uses this suggestion. Open it from your journal when available."
+            "Unable to save this suggestion at this reading position. You can create a separate entry manually."
         }
         require(description == null || (description.kind == DESCRIPTION && description.entityId == entity.id))
         val moved = if (entity.originId.isBlank()) rows else rows.map { row ->
@@ -190,6 +190,7 @@ internal object PersonalCodexRules {
             val old = rows[row.id]
             if (old == null) { rows[row.id] = row; continue }
             if (old == row) continue
+            require((old.kind == ENTITY) == (row.kind == ENTITY)) { "Conflicting Codex record identity" }
             val winner = if (old.modified > row.modified || (old.modified == row.modified && (old.deleted || !row.deleted))) old else row
             val loser = if (winner == old) row else old
             rows[row.id] = winner
