@@ -95,13 +95,19 @@ internal class ReaderSyncAdapter(private val context: Context) : SyncAdapter, Ar
                 "Conflicting Codex edits require manual reconciliation"
             }
         }
+        val before = metadata().apply {
+            remove("format"); put("version", BackupArchive.VERSION); put("books", JSONArray())
+        }
+        require(before.toString().toByteArray(Charsets.UTF_8).size.toLong() <= BackupArchive.MAX_METADATA) {
+            "Local safety backup exceeds portable metadata limit"
+        }
         val description = ReaderSyncRules.previewDescription(incoming, changes, rows.values.sumOf { it.size }, overrides.size)
         return RecoveryPlan(changes, mergedSessions, overrides, description)
     }
 
     override fun inspectSnapshot(snapshot: ByteArray): ArchiveSnapshotInspection = synchronized(ReaderSyncFence) {
-        synchronized(ReadingSessions::class.java) {
-            if (ReaderSyncFence.active.isNotEmpty()) return@synchronized ArchiveSnapshotInspection(
+        synchronized(ReadingSessions::class.java) inspection@{
+            if (ReaderSyncFence.active.isNotEmpty()) return@inspection ArchiveSnapshotInspection(
                 "Close all reader and library screens before recovering.", false)
             try {
                 BookBrainStore(context).use { store ->
@@ -114,6 +120,8 @@ internal class ReaderSyncAdapter(private val context: Context) : SyncAdapter, Ar
                         "Reading positions differ between this device and the selected backup. Keep both backups and reconcile before recovering."
                     "Conflicting Codex edits require manual reconciliation" ->
                         "Codex suggestion edits conflict with local changes. Keep both backups and reconcile before recovering."
+                    "Local safety backup exceeds portable metadata limit" ->
+                        "Local metadata is too large for the safety ZIP. Recovery was blocked before any restore writes."
                     else -> "This snapshot could not be validated against the local library. No data was changed. Check backup and app compatibility."
                 }
                 ArchiveSnapshotInspection(reason, false)
@@ -156,7 +164,8 @@ internal object ReaderSyncRules {
         val raw = String(snapshot, Charsets.UTF_8)
         require(raw.toByteArray(Charsets.UTF_8).contentEquals(snapshot)) { "Invalid snapshot encoding" }
         val root = JSONObject(raw)
-        require(root.getString("format") == "GoblinReader sync metadata" && root.getInt("version") == 1)
+        val version = root.get("version")
+        require(root.getString("format") == "GoblinReader sync metadata" && version is Number && version.toDouble() == 1.0)
         return root
     }
 
@@ -167,7 +176,7 @@ internal object ReaderSyncRules {
             .map { PersonalCodexRules.auditBackup(PersonalCodexRules.decode(incoming.getString(it))) }
         val mergedCodex = mergedPreferences.filterKeys(PersonalCodexRules::isKey).values
             .map { PersonalCodexRules.auditBackup(PersonalCodexRules.decode(it as String)) }
-        val marks = keys.filter(ReaderMarks::isKey).sumOf {
+        val marks = keys.filter { ReaderMarks.isKey(it) }.sumOf {
             ReaderMarks.decode(incoming.getString(it)).count { row -> !row.deleted }
         }
         val positions = keys.count { it.matches(Regex("(locator:|comicPage:)[a-f0-9]{64}")) }
