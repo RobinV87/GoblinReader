@@ -36,7 +36,6 @@ jobs:
           SMB_TEST_HOST: 127.0.0.1
         run: gradle --no-daemon :app:testDebugUnitTest --tests '*SmbIntegrationTest' --rerun-tasks
       - name: Validate GoblinEngine dependency
-        if: ${{ vars.GOBLINENGINE_PILOT == 'true' }}
         env:
           GOBLINENGINE_USER: ${{ github.actor }}
           GOBLINENGINE_TOKEN: ${{ secrets.GOBLINENGINE_TOKEN || github.token }}
@@ -46,9 +45,52 @@ jobs:
           name: GoblinReader-debug
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+  instrumentation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [26, 35]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run Reader restore and settings smoke tests
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          GOBLINENGINE_USER: ${{ github.actor }}
+          GOBLINENGINE_TOKEN: ${{ secrets.GOBLINENGINE_TOKEN || github.token }}
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            adb shell input keyevent 82
+            gradle --no-daemon -PgoblinEnginePilot=true :app:connectedDebugAndroidTest
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Reader-instrumentation-api-${{ matrix.api }}
+          path: |
+            app/build/reports/androidTests/
+            app/build/outputs/androidTest-results/
+          if-no-files-found: warn
   release:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-    needs: build
+    needs: [build, instrumentation]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -110,4 +152,8 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk GoblinReader.apk
           sha256sum GoblinReader.apk > GoblinReader.apk.sha256
           zip GoblinReader.zip GoblinReader.apk
-          gh release create "v$VERSION" GoblinReader.apk GoblinReader.apk.sha256 GoblinReader.zip --target "$GITHUB_SHA" --generate-notes
+          args=()
+          case "$VERSION" in
+            *-alpha.*|*-beta.*|*-rc.*) args+=(--prerelease) ;;
+          esac
+          gh release create "v$VERSION" GoblinReader.apk GoblinReader.apk.sha256 GoblinReader.zip --target "$GITHUB_SHA" --generate-notes "${args[@]}"

@@ -15,37 +15,59 @@ object UpdateInstaller {
     private const val root = "https://github.com/RobinV87/GoblinReader/releases/download/"
     private fun download(url: String, limit: Long, output: java.io.OutputStream, progress: (Long, Long) -> Unit) {
         require(url.startsWith(root))
-        val connection = URL(url).openConnection() as HttpURLConnection
-        connection.connectTimeout = 15000
-        connection.readTimeout = 30000
-        try {
-            check(connection.responseCode == 200) { "Download failed" }
-            check(connection.url.protocol == "https")
-            val length = connection.contentLengthLong
-            check(length <= limit)
-            connection.inputStream.use { input ->
-                val buffer = ByteArray(65536)
-                var total = 0L
-                while (true) {
-                    val n = input.read(buffer)
-                    if (n < 0) break
-                    total += n
-                    check(total <= limit) { "Download too large" }
-                    output.write(buffer, 0, n)
-                    progress(total, length)
+        var next = URL(url)
+        // GitHub release assets redirect to signed HTTPS object URLs. Never
+        // follow an insecure or arbitrary host, or forward any credentials.
+        repeat(6) {
+            require(next.protocol == "https" && next.userInfo == null &&
+                (next.port == -1 || next.port == 443) && next.host in setOf(
+                    "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com",
+                    "github-releases.githubusercontent.com"))
+            val connection = next.openConnection() as HttpURLConnection
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = 15000
+            connection.readTimeout = 30000
+            try {
+                val status = connection.responseCode
+                if (status in setOf(301, 302, 303, 307, 308)) {
+                    next = URL(next, requireNotNull(connection.getHeaderField("Location")))
+                    return@repeat
                 }
-                check(length < 0 || total == length) { "Incomplete download" }
-            }
-        } finally { connection.disconnect() }
+                check(status == 200) { "Download failed" }
+                val length = connection.contentLengthLong
+                check(length <= limit)
+                connection.inputStream.use { input ->
+                    val buffer = ByteArray(65536)
+                    var total = 0L
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        total += n
+                        check(total <= limit) { "Download too large" }
+                        output.write(buffer, 0, n)
+                        progress(total, length)
+                    }
+                    check(length < 0 || total == length) { "Incomplete download" }
+                }
+                return
+            } finally { connection.disconnect() }
+        }
+        error("Too many download redirects")
     }
 
     @Suppress("DEPRECATION")
     fun prepare(context: Context, release: JSONObject, progress: (Long, Long) -> Unit): Intent {
+        val tag = release.getString("tag_name")
+        require(ReleaseVersion.parse(tag) != null && tag.startsWith("v"))
         val assets = release.getJSONArray("assets")
         fun asset(name: String): String {
             for (i in 0 until assets.length()) {
                 val item = assets.getJSONObject(i)
-                if (item.getString("name") == name) return item.getString("browser_download_url")
+                if (item.getString("name") == name) {
+                    val expected = root + tag + "/" + name
+                    require(item.getString("browser_download_url") == expected) { "Unexpected release asset location" }
+                    return expected
+                }
             }
             error("Release asset missing: " + name)
         }

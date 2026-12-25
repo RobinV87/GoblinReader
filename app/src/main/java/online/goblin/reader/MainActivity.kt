@@ -27,6 +27,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -108,27 +109,33 @@ class MainActivity : ComponentActivity() {
             var update by remember { mutableStateOf<JSONObject?>(null) }
             var updateStatus by remember { mutableStateOf("Checking for updates…") }
             suspend fun checkUpdate() {
+                update = null
                 updateStatus = "Checking for updates…"
                 try {
+                    val installed = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
                     val release = withContext(Dispatchers.IO) {
-                        val connection = java.net.URL("https://api.github.com/repos/RobinV87/GoblinReader/releases/latest").openConnection() as java.net.HttpURLConnection
+                        val connection = java.net.URL("https://api.github.com/repos/RobinV87/GoblinReader/releases?per_page=30").openConnection() as java.net.HttpURLConnection
+                        connection.instanceFollowRedirects = false
                         connection.connectTimeout = 8000
                         connection.readTimeout = 8000
                         try {
-                            if (connection.responseCode == 404) null
-                            else {
-                                check(connection.responseCode == 200) { "GitHub unavailable" }
-                                JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                            check(connection.responseCode == 200) { "GitHub unavailable" }
+                            val bytes = connection.inputStream.use { input ->
+                                val out = java.io.ByteArrayOutputStream()
+                                val buffer = ByteArray(8192)
+                                while (true) {
+                                    val n = input.read(buffer)
+                                    if (n < 0) break
+                                    check(out.size() + n <= 4 * 1024 * 1024) { "Release response too large" }
+                                    out.write(buffer, 0, n)
+                                }
+                                out.toString("UTF-8")
                             }
+                            ReleaseVersion.selectNewer(installed, org.json.JSONArray(bytes))
                         } finally { connection.disconnect() }
                     }
-                    val installed = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
-                    fun parts(v: String) = Regex("[0-9]+").findAll(v).map { it.value.toIntOrNull() ?: 0 }.toList()
-                    val a = parts(release?.optString("tag_name").orEmpty())
-                    val b = parts(installed)
-                    val diff = (0 until maxOf(a.size, b.size)).map { a.getOrElse(it) { 0 }.compareTo(b.getOrElse(it) { 0 }) }.firstOrNull { it != 0 } ?: 0
-                    update = release?.takeIf { diff > 0 }
-                    updateStatus = if (release == null) "No published release yet" else if (update != null) "Update available" else "Up to date"
+                    update = release
+                    updateStatus = if (release != null) "Update available" else "Up to date"
                 } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                 catch (e: Exception) { updateStatus = "Could not check for updates" }
             }
@@ -323,7 +330,7 @@ class MainActivity : ComponentActivity() {
                 else Scaffold(bottomBar = {
                     NavigationBar {
                         listOf("Home", "Library", "Settings", "Network").forEachIndexed { index, label ->
-                            NavigationBarItem(selected = tab == index, enabled = !busy, onClick = { tab = index }, icon = { Text(listOf("⌂", "▥", "⚙", "⇄")[index]) }, label = { Text(label) })
+                            NavigationBarItem(modifier = Modifier.testTag("reader-tab-$index"), selected = tab == index, enabled = !busy, onClick = { tab = index }, icon = { Text(listOf("⌂", "▥", "⚙", "⇄")[index]) }, label = { Text(label) })
                         }
                     }
                 }) { padding ->
@@ -380,7 +387,7 @@ class MainActivity : ComponentActivity() {
                                 Text("GoblinSync", style = MaterialTheme.typography.titleLarge)
                                 if (readerSyncAvailable()) {
                                     Text("Choose local folders, SMB or HTTPS WebDAV NAS, Google Drive or a self-hosted vault for metadata backups. Local, NAS and standard Drive backups need no recovery code. Book and comic files use the portable ZIP option below.")
-                                    Button(enabled = !busy, onClick = { openReaderSync(this@MainActivity) }) {
+                                    Button(modifier = Modifier.testTag("open-goblinsync"), enabled = !busy, onClick = { openReaderSync(this@MainActivity) }) {
                                         Text("Open GoblinSync vault")
                                     }
                                 } else {

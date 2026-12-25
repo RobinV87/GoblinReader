@@ -2,7 +2,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id(
 android {
  namespace = "online.goblin.reader"
  compileSdk = 35
- defaultConfig { applicationId = "online.goblin.reader"; minSdk = 26; targetSdk = 35; versionCode = 65; versionName = "0.1.0-alpha.65"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+ defaultConfig { applicationId = "online.goblin.reader"; minSdk = 26; targetSdk = 35; versionCode = 66; versionName = "0.1.0-beta.1"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
  signingConfigs {
   if (System.getenv("READER_KEYSTORE") != null) create("distribution") {
    storeFile = file(System.getenv("READER_KEYSTORE"))
@@ -31,6 +31,8 @@ dependencies {
  testImplementation("org.json:json:20240303")
  androidTestImplementation("androidx.test.ext:junit:1.2.1")
  androidTestImplementation("androidx.test:runner:1.6.2")
+ androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.7.5")
+ debugImplementation("androidx.compose.ui:ui-test-manifest:1.7.5")
 }
 android.sourceSets.getByName("main").java.srcDir(
     if (providers.gradleProperty("goblinEnginePilot").orNull == "true") "src/engineSync/java" else "src/legacySync/java"
