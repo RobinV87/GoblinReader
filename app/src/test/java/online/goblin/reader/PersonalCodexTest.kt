@@ -322,6 +322,35 @@ class PersonalCodexTest {
         assertEquals(listOf(attribute), snapshot.findNotes("ARCHIVIST"))
     }
 
+    @Test fun backupAuditRejectsWrongKindEndpointButPreservesMissingEndpoint() {
+        val rows = PersonalCodexRules.saveLinkRows(endpoints(), linkId, entityId, targetId,
+            "visits", "", elements, scope(1), false, 10)
+        val audit = PersonalCodexRules.auditBackup(rows)
+        assertEquals(2, audit.entities)
+        assertEquals(1, audit.links)
+        assertEquals(0, audit.danglingLinks)
+        val partial = rows.filterNot { it.id == targetId }
+        val restored = PersonalCodexRules.decode(PersonalCodexRules.mergeBackup("[]", PersonalCodexRules.encode(partial)))
+        assertEquals(1, PersonalCodexRules.auditBackup(restored).danglingLinks)
+        assertTrue(PersonalCodexRules.visibleLinks(restored, elements, scope(2), false).isEmpty())
+        val repaired = PersonalCodexRules.decode(PersonalCodexRules.mergeBackup(
+            PersonalCodexRules.encode(restored), PersonalCodexRules.encode(listOf(rows.single { it.id == targetId }))))
+        assertEquals(0, PersonalCodexRules.auditBackup(repaired).danglingLinks)
+        val wrongKind = note().copy(id = targetId)
+        assertThrows(IllegalArgumentException::class.java) {
+            PersonalCodexRules.mergeBackup("[]", PersonalCodexRules.encode(partial + wrongKind))
+        }
+    }
+
+    @Test fun backupAuditCountsDuplicateOriginsWithoutSilentlyMergingEntities() {
+        val first = entity(origin = "same")
+        val second = first.copy(id = targetId, entityId = targetId)
+        val rows = listOf(first, second)
+        val decoded = PersonalCodexRules.decode(PersonalCodexRules.mergeBackup("[]", PersonalCodexRules.encode(rows)))
+        assertEquals(2, decoded.size)
+        assertEquals(1, PersonalCodexRules.auditBackup(decoded).duplicateOrigins)
+    }
+
     @Test fun invalidNotesCannotBeImported() {
         assertTrue(PersonalCodexRules.isKey("codexNotes:$bookId"))
         assertFalse(PersonalCodexRules.isKey("codexNotes:bad"))
