@@ -27,6 +27,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -329,7 +330,7 @@ class MainActivity : ComponentActivity() {
                 else Scaffold(bottomBar = {
                     NavigationBar {
                         listOf("Home", "Library", "Settings", "Network").forEachIndexed { index, label ->
-                            NavigationBarItem(selected = tab == index, enabled = !busy, onClick = { tab = index }, icon = { Text(listOf("⌂", "▥", "⚙", "⇄")[index]) }, label = { Text(label) })
+                            NavigationBarItem(modifier = Modifier.testTag("reader-tab-$index"), selected = tab == index, enabled = !busy, onClick = { tab = index }, icon = { Text(listOf("⌂", "▥", "⚙", "⇄")[index]) }, label = { Text(label) })
                         }
                     }
                 }) { padding ->
@@ -386,7 +387,7 @@ class MainActivity : ComponentActivity() {
                                 Text("GoblinSync", style = MaterialTheme.typography.titleLarge)
                                 if (readerSyncAvailable()) {
                                     Text("Choose local folders, SMB or HTTPS WebDAV NAS, Google Drive or a self-hosted vault for metadata backups. Local, NAS and standard Drive backups need no recovery code. Book and comic files use the portable ZIP option below.")
-                                    Button(enabled = !busy, onClick = { openReaderSync(this@MainActivity) }) {
+                                    Button(modifier = Modifier.testTag("open-goblinsync"), enabled = !busy, onClick = { openReaderSync(this@MainActivity) }) {
                                         Text("Open GoblinSync vault")
                                     }
                                 } else {
