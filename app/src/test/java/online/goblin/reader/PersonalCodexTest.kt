@@ -91,6 +91,22 @@ class PersonalCodexTest {
         assertEquals(merged, PersonalCodexRules.merge(merged, listOf(conflicting)))
     }
 
+    @Test fun profileEntriesRoundTripAndRespectTheSameSpoilerAndBackupRules() {
+        val attr = note().copy(kind = PersonalCodexRules.ATTRIBUTE, label = "Occupation", text = "Pilot")
+        val desc = note().copy(id = "550e8400-e29b-41d4-a716-446655440001", kind = PersonalCodexRules.DESCRIPTION, text = "My description")
+        val rows = listOf(attr, desc)
+        assertEquals(rows, PersonalCodexRules.decode(PersonalCodexRules.encode(rows)))
+        assertEquals(rows, PersonalCodexRules.decode(PersonalCodexRules.mergeBackup("[]", PersonalCodexRules.encode(rows))))
+        assertTrue(rows.none { PersonalCodexRules.visible(it, elements, scope(0), false) })
+        assertTrue(rows.all { PersonalCodexRules.visible(it, elements, scope(1), false) })
+        assertThrows(IllegalArgumentException::class.java) {
+            PersonalCodexRules.encode(listOf(attr.copy(label = "")))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            PersonalCodexRules.encode(listOf(attr.copy(text = "")))
+        }
+    }
+
     @Test fun invalidNotesCannotBeImported() {
         assertTrue(PersonalCodexRules.isKey("codexNotes:$bookId"))
         assertFalse(PersonalCodexRules.isKey("codexNotes:bad"))
