@@ -366,6 +366,7 @@ internal class BookBrainStore(context: Context) :
         return BookBrainData(
             bookKey, fileHash, BookBrain.INDEX_VERSION,
             elements, descriptors, premise, entities, mentions, facts, edges,
+            journalOnly = true,
         )
     }
 

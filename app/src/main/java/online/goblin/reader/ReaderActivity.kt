@@ -628,7 +628,9 @@ class ReaderActivity : FragmentActivity() {
                     .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
                 menu.add(0, MENU_UNHIGHLIGHT, 7, "Remove highlight")
                     .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
-                menu.add(0, MENU_SHARE, 8, "Share")
+                menu.add(0, MENU_CODEX_ATTACH, 8, "Add to Codex")
+                    .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
+                menu.add(0, MENU_SHARE, 9, "Share")
                     .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
                 return true
             }
@@ -636,7 +638,7 @@ class ReaderActivity : FragmentActivity() {
             override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = false
 
             override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-                if (item.itemId !in listOf(MENU_CONTEXT, MENU_SEARCH, MENU_COPY, MENU_SHARE, MENU_DICTIONARY, MENU_TRANSLATE, MENU_NOTE, MENU_HIGHLIGHT, MENU_UNHIGHLIGHT)) {
+                if (item.itemId !in listOf(MENU_CONTEXT, MENU_SEARCH, MENU_COPY, MENU_SHARE, MENU_DICTIONARY, MENU_TRANSLATE, MENU_NOTE, MENU_HIGHLIGHT, MENU_UNHIGHLIGHT, MENU_CODEX_ATTACH)) {
                     return false
                 }
                 lifecycleScope.launch {
@@ -668,6 +670,11 @@ class ReaderActivity : FragmentActivity() {
                         MENU_DICTIONARY -> showLexicon(selectedText, anchor)
                         MENU_TRANSLATE -> showTranslation(selectedText, anchor)
                         MENU_CONTEXT -> showContext(selectedText, anchor, selectedText)
+                        MENU_CODEX_ATTACH -> {
+                            val range = selection?.locator ?: pendingAnchor
+                            if (range == null) Toast.makeText(this@ReaderActivity, "Select a passage first", Toast.LENGTH_SHORT).show()
+                            else showCodexAttachmentPicker(range)
+                        }
                         MENU_SEARCH -> showSearch(selectedText, anchor, selectedText)
                         MENU_COPY -> {
                             val clipboard = getSystemService(ClipboardManager::class.java)
@@ -759,6 +766,7 @@ class ReaderActivity : FragmentActivity() {
                 mentions = emptyList(),
                 facts = emptyList(),
                 edges = emptyList(),
+                journalOnly = true,
             )
             brainData = snapshot
             textIndexProgress.report(CodexProgress(CodexStage.SAVE, 1, 1, "index", "Text index ready"))
@@ -794,6 +802,7 @@ class ReaderActivity : FragmentActivity() {
                 descriptors = snapshot.descriptors,
                 premiseSources = snapshot.premiseSources,
                 onProgress = { workContext.ensureActive(); fullIndexProgress.report(it) },
+                journalOnly = true,
             ).also { graph ->
                 fullIndexProgress.report(CodexProgress(CodexStage.RESULTS, detail = "Saving whole-book graph locally"))
                 withContext(Dispatchers.IO) { brainStore.saveBrain(graph) }
@@ -1454,7 +1463,7 @@ class ReaderActivity : FragmentActivity() {
         layout.addView(statusText)
         val progressPanel = CodexProgressPanel(layout)
         layout.addView(searchInput)
-        val personalNotesButton = Button(readerUiContext()).apply { text = "Personal Codex · my notes" }
+        val personalNotesButton = Button(readerUiContext()).apply { text = "My journal · notes and profiles" }
         layout.addView(personalNotesButton)
         layout.addView(android.widget.HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
@@ -1506,10 +1515,10 @@ class ReaderActivity : FragmentActivity() {
                     }
                     if (!dialog.isShowing) return@launch
                     statusText.text = "Spoiler-safe up to ${cutoff?.label ?: "current page"} · " +
-                        "${entries.size} known entit${if (entries.size == 1) "y" else "ies"}"
+                        "${entries.size} suggested entit${if (entries.size == 1) "y" else "ies"}"
                     results.removeAllViews()
                     if (entries.isEmpty()) {
-                        results.addView(dialogText("Nothing known here yet at this point in the book."))
+                        results.addView(dialogText("No matching entity suggestions in this reading scope."))
                     }
                     entries.take(100).forEach { entry ->
                         results.addView(Button(readerUiContext()).apply {
@@ -1742,8 +1751,55 @@ class ReaderActivity : FragmentActivity() {
 
     private fun personalCodex() = PersonalCodexStore(prefs, id)
 
+    private fun showCodexAttachmentPicker(anchor: Locator) {
+        lifecycleScope.launch {
+            try {
+                val snapshot = ensureBrainIndex()
+                val cutoff = currentCutoff(snapshot.elements, anchor, anchor.text?.highlight)
+                val raw = anchor.toJSON().toString()
+                if (!PersonalCodexRules.passageVisible(raw, snapshot.elements, cutoff)) {
+                    Toast.makeText(this@ReaderActivity, "Select a shorter, verifiable passage in the current reading scope.", Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+                val overrides = withContext(Dispatchers.IO) { brainStore.overrides(id) }
+                val entries = withContext(Dispatchers.Default) { BookBrain.browser(snapshot, cutoff, overrides = overrides) }
+                val layout = lexiconLayout()
+                val search = EditText(readerUiContext()).apply { hint = "Search suggested entities"; isSingleLine = true }
+                layout.addView(search)
+                val matches = LinearLayout(this@ReaderActivity).apply { orientation = LinearLayout.VERTICAL }
+                layout.addView(matches)
+                val picker = lexiconDialog("Attach passage to Codex", layout)
+                fun render() {
+                    matches.removeAllViews()
+                    val q = BookBrain.normalize(search.text.toString())
+                    val filtered = entries.filter { q.isBlank() || BookBrain.normalize(it.entity.name).contains(q) ||
+                        it.entity.aliases.any { alias -> alias.normalized.contains(q) } }
+                    if (filtered.isEmpty()) matches.addView(codexText("No matching suggestions. Try another name.", 14f, muted = true))
+                    filtered.take(100).forEach { entry ->
+                        lexiconAction(matches, entry.entity.name + " · " + entry.entity.type.label) {
+                            picker.dismiss()
+                            showCodexNoteEditor(entry.entity.id, entry.entity.name, anchor, cutoff, false, attachImmediately = true) {
+                                Toast.makeText(this@ReaderActivity, "Added to your Codex", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                    if (filtered.size > 100) matches.addView(codexText("Search to narrow down more matches.", 12f, muted = true))
+                    styleBrainContent(matches)
+                }
+                search.addTextChangedListener(object : android.text.TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { render() }
+                    override fun afterTextChanged(s: android.text.Editable?) = Unit
+                })
+                render()
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { Toast.makeText(this@ReaderActivity, e.message ?: "Unable to attach passage", Toast.LENGTH_LONG).show() }
+        }
+    }
+
     private fun showCodexNoteEditor(entityId: String, entityName: String, anchor: Locator?,
                                     cutoff: ReadingCutoff?, wholeBook: Boolean, existing: CodexNote? = null,
+                                    initialKind: String = PersonalCodexRules.NOTE, attachImmediately: Boolean = false,
                                     saved: () -> Unit) {
         val elements = indexedElements.orEmpty()
         val boundary = PersonalCodexRules.boundary(elements, cutoff)
@@ -1754,20 +1810,29 @@ class ReaderActivity : FragmentActivity() {
         val layout = lexiconLayout()
         layout.addView(dialogText(entityName, 18f, bold = true))
         layout.addView(codexText(if (wholeBook) "Whole-book note · hidden when the spoiler shield is active."
-            else "Personal writing · never treated as a book fact. Saved at this reading boundary.", 13f, muted = true))
-        var kind = existing?.kind ?: PersonalCodexRules.NOTE
+            else "Your own journal entry. Saved at this reading boundary.", 13f, muted = true))
+        var kind = existing?.kind ?: initialKind
         var source = existing?.sourceLocator.orEmpty()
         var excerpt = existing?.excerpt.orEmpty()
         val type = Button(readerUiContext()).apply { text = PersonalCodexRules.kinds.getValue(kind) }
         layout.addView(type)
+        val labelInput = EditText(readerUiContext()).apply {
+            hint = "Attribute name (e.g. Occupation)"
+            isSingleLine = true
+            setText(existing?.label.orEmpty())
+            filters = arrayOf(android.text.InputFilter.LengthFilter(PersonalCodexRules.MAX_LABEL))
+            visibility = if (kind == PersonalCodexRules.ATTRIBUTE) View.VISIBLE else View.GONE
+        }
+        layout.addView(labelInput)
         type.setOnClickListener {
             val keys = PersonalCodexRules.kinds.keys.toList()
             readerDialog().setTitle("Entry type").setItems(keys.map { PersonalCodexRules.kinds.getValue(it) }.toTypedArray()) { _, index ->
                 kind = keys[index]; type.text = PersonalCodexRules.kinds.getValue(kind)
+                labelInput.visibility = if (kind == PersonalCodexRules.ATTRIBUTE) View.VISIBLE else View.GONE
             }.setNegativeButton("Cancel", null).show()
         }
         val input = EditText(readerUiContext()).apply {
-            hint = "Your thoughts, observations or theories"
+            hint = "Your description, attribute value, note or theory"
             setText(existing?.text.orEmpty())
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             minLines = 4
@@ -1790,6 +1855,7 @@ class ReaderActivity : FragmentActivity() {
             }
             source = raw; excerpt = text; updateQuote()
         }
+        if (attachImmediately && anchor != null) attach(anchor.toJSON().toString())
         if (!anchor?.text?.highlight.isNullOrBlank()) {
             lexiconAction(layout, "Attach current selection") { anchor?.let { attach(it.toJSON().toString()) } }
         }
@@ -1823,10 +1889,13 @@ class ReaderActivity : FragmentActivity() {
             setOnClickListener {
                 val text = input.text.toString().trim()
                 if (text.isBlank() && excerpt.isBlank()) { error.text = "Write a note or attach a passage."; return@setOnClickListener }
+                val label = if (kind == PersonalCodexRules.ATTRIBUTE) labelInput.text.toString().trim() else ""
+                if (kind == PersonalCodexRules.ATTRIBUTE && (label.isBlank() || text.isBlank())) { error.text = "Enter an attribute name and value."; return@setOnClickListener }
+                if (kind == PersonalCodexRules.DESCRIPTION && text.isBlank()) { error.text = "Write a description."; return@setOnClickListener }
                 val now = System.currentTimeMillis()
                 val base = CodexNote(existing?.id ?: java.util.UUID.randomUUID().toString(), entityId,
                     existing?.entityName ?: entityName, kind, text, boundary, wholeBook || existing?.wholeBookOnly == true,
-                    source, excerpt, existing?.created ?: now, now)
+                    source, excerpt, existing?.created ?: now, now, label = label)
                 val entry = if (existing == null) base else {
                     val moved = PersonalCodexRules.moveScope(existing, entityId, boundary, wholeBook, elements)
                     base.copy(boundary = moved.boundary, wholeBookOnly = moved.wholeBookOnly)
@@ -1853,7 +1922,7 @@ class ReaderActivity : FragmentActivity() {
                               anchor: Locator?, cutoff: ReadingCutoff?, wholeBook: Boolean,
                               showEntity: Boolean, refresh: () -> Unit) {
         val card = lexiconLayout().apply { background = brainSurface(); setPadding(dp(12), dp(10), dp(12), dp(8)) }
-        val kind = PersonalCodexRules.kinds.getValue(row.kind)
+        val kind = if (row.kind == PersonalCodexRules.ATTRIBUTE) row.label else PersonalCodexRules.kinds.getValue(row.kind)
         card.addView(codexText((if (showEntity) row.entityName + " · " else "") + kind, 15f).apply { tag = "codex-accent" })
         card.addView(codexText(if (row.wholeBookOnly) "Whole-book note" else row.boundary?.chapter?.ifBlank { "Reading position" }.orEmpty(), 12f, muted = true))
         if (row.text.isNotBlank()) card.addView(codexText(row.text, 16f))
@@ -1861,13 +1930,13 @@ class ReaderActivity : FragmentActivity() {
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         actions.addView(Button(readerUiContext()).apply {
             text = "Edit"
-            setOnClickListener { showCodexNoteEditor(row.entityId, row.entityName, anchor, cutoff, wholeBook, row, refresh) }
+            setOnClickListener { showCodexNoteEditor(row.entityId, row.entityName, anchor, cutoff, wholeBook, row, saved = refresh) }
         }, LinearLayout.LayoutParams(0, -2, 1f))
         actions.addView(Button(readerUiContext()).apply {
             text = "Delete"
             setOnClickListener {
                 readerDialog().setTitle("Delete personal note?")
-                    .setMessage("This does not change the book, highlights or generated Codex facts.")
+                    .setMessage("This does not change the book or highlights.")
                     .setNegativeButton("Cancel", null).setPositiveButton("Delete") { _, _ ->
                         lifecycleScope.launch {
                             try { withContext(Dispatchers.IO) { personalCodex().remove(row.id) }; refresh() }
@@ -1895,7 +1964,7 @@ class ReaderActivity : FragmentActivity() {
     private fun addPersonalCodexSection(layout: LinearLayout, dialog: AlertDialog, entity: BrainEntity,
                                         anchor: Locator?, cutoff: ReadingCutoff?, wholeBook: Boolean) {
         codexSection(layout, "Personal Codex")
-        layout.addView(codexText("Your notes and theories, separate from the book's established facts.", 13f, muted = true))
+        layout.addView(codexText("Your profile, attributes, notes and theories. You decide what to record.", 13f, muted = true))
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         layout.addView(body)
         val elements = indexedElements.orEmpty()
@@ -1911,8 +1980,8 @@ class ReaderActivity : FragmentActivity() {
                     }
                     if (!dialog.isShowing) return@launch
                     body.removeAllViews()
-                    if (rows.isEmpty()) body.addView(codexText("No personal notes here yet.", 14f, muted = true))
-                    for ((kind, title) in listOf(PersonalCodexRules.NOTE to "My notes", PersonalCodexRules.OBSERVATION to "My observations", PersonalCodexRules.THEORY to "My theories")) {
+                    if (rows.isEmpty()) body.addView(codexText("Start your profile with a description, an attribute or a note.", 14f, muted = true))
+                    for ((kind, title) in listOf(PersonalCodexRules.DESCRIPTION to "My description", PersonalCodexRules.ATTRIBUTE to "My attributes", PersonalCodexRules.NOTE to "My notes", PersonalCodexRules.OBSERVATION to "My observations", PersonalCodexRules.THEORY to "My theories")) {
                         val group = rows.filter { it.kind == kind }
                         if (group.isNotEmpty()) {
                             body.addView(dialogText(title, 16f, bold = true))
@@ -1923,6 +1992,12 @@ class ReaderActivity : FragmentActivity() {
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) { if (dialog.isShowing) { body.removeAllViews(); body.addView(codexText(e.message ?: "Unable to load notes")); styleBrainContent(body) } }
             }
+        }
+        lexiconAction(layout, "+ Add description") {
+            showCodexNoteEditor(entity.id, entity.name, anchor, cutoff, wholeBook, initialKind = PersonalCodexRules.DESCRIPTION) { refresh() }
+        }
+        lexiconAction(layout, "+ Add attribute") {
+            showCodexNoteEditor(entity.id, entity.name, anchor, cutoff, wholeBook, initialKind = PersonalCodexRules.ATTRIBUTE) { refresh() }
         }
         lexiconAction(layout, "+ Add personal note") {
             showCodexNoteEditor(entity.id, entity.name, anchor, cutoff, wholeBook) { refresh() }
@@ -2005,10 +2080,9 @@ class ReaderActivity : FragmentActivity() {
         wholeBook: Boolean,
     ) {
         val entity = card.entity ?: return
-        val profile = LivingCodex.profile(card) ?: return
         layout.removeAllViews()
-        layout.addView(dialogText(profile.name, 28f, bold = true))
-        layout.addView(codexText(profile.category, 16f).apply { tag = "codex-accent" })
+        layout.addView(dialogText(entity.name, 28f, bold = true))
+        layout.addView(codexText("${entity.type.label} · suggested", 16f).apply { tag = "codex-accent" })
         val introduced = card.firstIntroduced?.chapter?.let { " · Introduced in $it" }.orEmpty()
         layout.addView(codexText("${card.mentionCount} mentions$introduced", 12f, muted = true))
         layout.addView(codexText(
@@ -2017,39 +2091,31 @@ class ReaderActivity : FragmentActivity() {
             13f,
         ).apply { if (!wholeBook) tag = "codex-accent" })
 
-        codexSection(layout, "Facts")
-        if (profile.factGroups.isEmpty()) {
-            layout.addView(codexText("No explicit facts indexed yet. Add a personal note if you wish.", 14f, muted = true))
-        }
-        fun addFactEntry(target: LinearLayout, fact: CodexDiscovery) {
-            target.addView(codexText(fact.evidence.chapter, 12f, muted = true))
-            target.addView(codexText(fact.title, 16f))
-            target.addView(evidenceButton("Read source", fact.evidence) { dialog.dismiss() },
-                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4); bottomMargin = dp(10) })
-        }
-        profile.factGroups.forEach { group ->
-            codexSection(layout, "${group.title} (${group.entries.size})")
-            group.entries.take(4).forEach { addFactEntry(layout, it) }
-            if (group.entries.size > 4) {
-                codexExpandable(layout, "More facts (${group.entries.size - 4})") { target ->
-                    group.entries.drop(4).forEach { addFactEntry(target, it) }
-                }
-            }
-        }
         addPersonalCodexSection(layout, dialog, entity, anchorLocator, cutoff, wholeBook)
-        if (profile.names.size > 1) {
-            codexSection(layout, "Known names")
-            profile.names.forEach { name ->
-                layout.addView(codexText(name, 14f).apply {
-                    background = brainSurface()
-                    setPadding(dp(12), dp(8), dp(12), dp(8))
-                }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+        if (card.aliases.isNotEmpty()) {
+            codexExpandable(layout, "Suggested names (${card.aliases.size})") { target ->
+                card.aliases.forEach { alias -> target.addView(codexText(alias)) }
             }
         }
-
-        if (card.premiseFacts.isNotEmpty()) {
-            codexExpandable(layout, "Premise context") { target ->
-                card.premiseFacts.forEach { (fact, evidence) -> addFactEntry(target, CodexDiscovery(fact.statement, evidence, fact.kind)) }
+        if (card.mentionPassages.isNotEmpty()) {
+            codexSection(layout, "Mentions in the book")
+            layout.addView(codexText("Source passages, not interpretations. Select a passage to return to the book.", 13f, muted = true))
+            codexExpandable(layout, "Browse mentions (${card.mentionPassages.size} passages)") { target ->
+                var offset = 0
+                fun appendPage() {
+                    val page = card.mentionPassages.drop(offset).take(20)
+                    page.forEach { evidence ->
+                        target.addView(evidenceButton("Open passage", evidence) { dialog.dismiss() },
+                            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+                    }
+                    offset += page.size
+                    if (offset < card.mentionPassages.size) {
+                        val more = Button(readerUiContext()).apply { text = "Show 20 more" }
+                        target.addView(more)
+                        more.setOnClickListener { target.removeView(more); appendPage(); styleBrainContent(target) }
+                    }
+                }
+                appendPage()
             }
         }
 
@@ -2150,242 +2216,40 @@ class ReaderActivity : FragmentActivity() {
                     }
                 }
                 tracker.report(CodexProgress(CodexStage.RESULTS, detail = "Looking for matching source passages"))
-                val summary = withContext(Dispatchers.Default) {
-                    ReaderSearch.context(
-                        elements = elements,
-                        query = query,
-                        cutoff = cutoff,
-                        premiseSources = if (wholeBook) premiseSources else emptyList(),
-                        wholeBook = wholeBook,
-                        queryWasSelected = selectedText != null,
-                    )
+                val matches = withContext(Dispatchers.Default) {
+                    ReaderSearch.search(elements, query, cutoff, wholeBook, limit = 100,
+                        options = SearchOptions(includePartial = false, includeFuzzy = false, includeAliases = false))
                 }
                 if (!dialog.isShowing) return@launch
                 layout.removeAllViews()
-                layout.addView(dialogText(summary.query, 20f, bold = true))
-
-                fun wholeBookButton() {
-                    if (wholeBook) return
-                    layout.addView(Button(readerUiContext()).apply {
-                        text = "Show whole-book context (future spoilers)"
-                        isAllCaps = false
-                        setOnClickListener {
-                            dialog.dismiss()
-                            showContext(
-                                query,
-                                anchorLocator,
-                                selectedText = null,
-                                preservedCutoff = cutoff,
-                                wholeBook = true,
-                            )
-                        }
-                    }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+                layout.addView(dialogText(query, 20f, bold = true))
+                layout.addView(codexText(if (wholeBook) "Whole-book search · future spoilers visible"
+                    else "Spoiler shield active · ${cutoff?.label ?: "current page"}", 13f, muted = true))
+                layout.addView(codexText("No matching entity suggestion. Here are matching passages, not interpretations.", 14f))
+                if (matches.occurrences.isEmpty()) layout.addView(codexText("No exact passage matches in this reading scope.", 14f))
+                else {
+                    layout.addView(dialogText("${matches.totalCount} matching mentions", 16f, bold = true))
+                    matches.occurrences.forEach { occurrence ->
+                        layout.addView(passageButton("Open passage", occurrence) { dialog.dismiss() },
+                            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+                    }
+                    if (matches.totalCount > matches.occurrences.size)
+                        layout.addView(codexText("Showing the first 100 matches. Use Search in book for further navigation.", 12f, muted = true))
                 }
-
-                fun narrowerButton() {
-                    val suggestion = summary.narrowerQuerySuggestion ?: return
-                    layout.addView(Button(readerUiContext()).apply {
-                        text = "Try '$suggestion'"
-                        isAllCaps = false
-                        setOnClickListener {
-                            dialog.dismiss()
-                            showContext(
-                                suggestion,
-                                anchorLocator,
-                                selectedText = null,
-                                preservedCutoff = cutoff,
-                                wholeBook = wholeBook,
-                            )
-                        }
-                    }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+                ReaderSearch.narrowerQuerySuggestion(query)?.let { suggestion ->
+                    lexiconAction(layout, "Try '$suggestion'") {
+                        dialog.dismiss()
+                        showContext(suggestion, anchorLocator, selectedText = null, preservedCutoff = cutoff, wholeBook = wholeBook)
+                    }
                 }
-
-                if (summary.knowledge == ContextKnowledge.UNKNOWN_YET) {
-                    // The book has not explained this yet. Say that plainly
-                    // instead of reporting the absence at length.
-                    layout.addView(
-                        dialogText(
-                            if (wholeBook) {
-                                "The book never explains this."
-                            } else {
-                                "The book hasn't explained this yet."
-                            },
-                            17f,
-                            bold = true,
-                        ),
-                    )
-                    val where = when {
-                        wholeBook -> "In the whole book"
-                        summary.cutoffPercent != null && summary.cutoffChapter.isNotBlank() ->
-                            "At ${summary.cutoffPercent}% through ${summary.cutoffChapter}"
-                        summary.cutoffLabel.isNotBlank() -> "Up to ${summary.cutoffLabel}"
-                        else -> "Up to here"
-                    }
-                    val beyond = when {
-                        summary.totalCount == 0 -> "yet"
-                        summary.queryWasSelected -> "beyond the words you selected"
-                        else -> "beyond the mention itself"
-                    }
-                    layout.addView(
-                        dialogText(
-                            "$where, there's no premise or story information about " +
-                                "'${summary.query}' $beyond.",
-                        ),
-                    )
-                    narrowerButton()
-                    wholeBookButton()
-                } else {
-                    layout.addView(
-                        dialogText(
-                            if (wholeBook) {
-                                "Whole-book context: may reveal future events."
-                            } else {
-                                "Spoiler shield on · up to " +
-                                    summary.cutoffLabel.ifBlank { "current page" } + "."
-                            },
-                            13f,
-                        ),
-                    )
-                    if (summary.aliases.isNotEmpty()) {
-                        layout.addView(
-                            dialogText(
-                                "Also known as: " + summary.aliases.joinToString(", ") + ".",
-                                13f,
-                            ),
-                        )
-                    }
-
-                    layout.addView(dialogText("Premise-safe context", 17f, bold = true))
-                    if (summary.premiseEvidence.isEmpty()) {
-                        layout.addView(dialogText("No premise-safe mention in this EPUB.", 13f))
-                    } else {
-                        summary.premiseEvidence
-                            .mapNotNull { it.identityHint }
-                            .distinct()
-                            .forEach { hint ->
-                                layout.addView(
-                                    dialogText("Premise evidence describes it as: $hint", 15f, bold = true),
-                                )
-                            }
-                        summary.premiseEvidence
-                            .distinctBy { it.sentence }
-                            .forEach { evidence ->
-                                if (evidence.source.elementOrdinal != null &&
-                                    indexedLocators.containsKey(evidence.source.elementOrdinal)
-                                ) {
-                                    layout.addView(
-                                        passageButton(evidence.source.label, evidence.occurrence) {
-                                            dialog.dismiss()
-                                        },
-                                        LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) },
-                                    )
-                                } else {
-                                    layout.addView(
-                                        dialogText("${evidence.source.label}\n${evidence.sentence}"),
-                                    )
-                                }
-                            }
-                    }
-
-                    layout.addView(
-                        dialogText(
-                            if (wholeBook) "Whole book (spoilers)" else "In the book so far",
-                            17f,
-                            bold = true,
-                        ),
-                    )
-                    if (summary.informativeMentionCount == 0) {
-                        layout.addView(
-                            dialogText(
-                                if (wholeBook) {
-                                    "No explanatory mention in the book itself."
-                                } else {
-                                    "The story hasn't explained it yet."
-                                },
-                                13f,
-                            ),
-                        )
-                    } else {
-                        val recoveryNote = summary.matchBreakdown
-                            .filter { it.first == MatchKind.PARTIAL || it.first == MatchKind.FUZZY }
-                            .joinToString(", ") { (kind, count) ->
-                                "${kind.label.lowercase()}: $count"
-                            }
-                        layout.addView(
-                            dialogText(
-                                "${summary.totalCount} mention" +
-                                    (if (summary.totalCount == 1) "" else "s") +
-                                    (if (wholeBook) " in the whole book" else " up to here") +
-                                    (if (recoveryNote.isNotEmpty()) " ($recoveryNote)" else "") + ".",
-                                15f,
-                                bold = true,
-                            ),
-                        )
-                        summary.first?.let { first ->
-                            layout.addView(passageButton("First mention", first) { dialog.dismiss() })
-                        }
-                        summary.latest?.takeIf { it != summary.first }?.let { latest ->
-                            layout.addView(
-                                passageButton(
-                                    if (wholeBook) "Latest mention in book" else "Latest mention before here",
-                                    latest,
-                                ) { dialog.dismiss() },
-                            )
-                        }
-                        if (summary.chapterCounts.size > 1) {
-                            layout.addView(dialogText("Chapters", 16f, bold = true))
-                            layout.addView(
-                                dialogText(
-                                    summary.chapterCounts.joinToString("\n") { (chapter, count) ->
-                                        "$chapter — $count"
-                                    },
-                                ),
-                            )
-                        }
-                        if (summary.coOccurringTerms.isNotEmpty()) {
-                            layout.addView(dialogText("Often appears near", 16f, bold = true))
-                            summary.coOccurringTerms.forEach { (term, count) ->
-                                layout.addView(Button(readerUiContext()).apply {
-                                    text = "$term · $count passages"
-                                    isAllCaps = false
-                                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                                    setOnClickListener {
-                                        dialog.dismiss()
-                                        showContext(
-                                            term,
-                                            anchorLocator,
-                                            selectedText = null,
-                                            preservedCutoff = cutoff,
-                                            wholeBook = wholeBook,
-                                        )
-                                    }
-                                })
-                            }
-                        }
-                        if (summary.possibleShorterForms.isNotEmpty()) {
-                            layout.addView(dialogText("Possible shorter forms", 16f, bold = true))
-                            layout.addView(
-                                dialogText(
-                                    summary.possibleShorterForms.joinToString("\n") { (form, count) ->
-                                        "$form — appears on its own $count " +
-                                            "time${if (count == 1) "" else "s"} in this scope"
-                                    } + "\nNot merged automatically.",
-                                    13f,
-                                ),
-                            )
-                        }
-                        if (summary.displayPassages.isNotEmpty()) {
-                            layout.addView(dialogText("More passages", 16f, bold = true))
-                            summary.displayPassages.forEach { occurrence ->
-                                layout.addView(
-                                    passageButton("Passage", occurrence) { dialog.dismiss() },
-                                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) },
-                                )
-                            }
-                        }
-                    }
-                    narrowerButton()
-                    wholeBookButton()
+                if (!wholeBook) lexiconAction(layout, "Reveal whole-book mentions…") {
+                    readerDialog().setTitle("Reveal future spoilers?")
+                        .setMessage("This lookup will include unread text.")
+                        .setNegativeButton("Keep shield on", null)
+                        .setPositiveButton("Reveal") { _, _ ->
+                            dialog.dismiss()
+                            showContext(query, anchorLocator, selectedText = null, preservedCutoff = cutoff, wholeBook = true)
+                        }.show()
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -3663,6 +3527,7 @@ class ReaderActivity : FragmentActivity() {
         const val MENU_NOTE = 7107
         const val MENU_HIGHLIGHT = 7108
         const val MENU_UNHIGHLIGHT = 7109
+        const val MENU_CODEX_ATTACH = 7110
         const val HIGHLIGHT_GROUP = "reader-highlights"
     }
 }
