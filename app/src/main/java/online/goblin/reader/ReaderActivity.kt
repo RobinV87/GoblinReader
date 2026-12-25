@@ -759,6 +759,7 @@ class ReaderActivity : FragmentActivity() {
                 mentions = emptyList(),
                 facts = emptyList(),
                 edges = emptyList(),
+                journalOnly = true,
             )
             brainData = snapshot
             textIndexProgress.report(CodexProgress(CodexStage.SAVE, 1, 1, "index", "Text index ready"))
@@ -794,6 +795,7 @@ class ReaderActivity : FragmentActivity() {
                 descriptors = snapshot.descriptors,
                 premiseSources = snapshot.premiseSources,
                 onProgress = { workContext.ensureActive(); fullIndexProgress.report(it) },
+                journalOnly = true,
             ).also { graph ->
                 fullIndexProgress.report(CodexProgress(CodexStage.RESULTS, detail = "Saving whole-book graph locally"))
                 withContext(Dispatchers.IO) { brainStore.saveBrain(graph) }
@@ -1454,7 +1456,7 @@ class ReaderActivity : FragmentActivity() {
         layout.addView(statusText)
         val progressPanel = CodexProgressPanel(layout)
         layout.addView(searchInput)
-        val personalNotesButton = Button(readerUiContext()).apply { text = "Personal Codex · my notes" }
+        val personalNotesButton = Button(readerUiContext()).apply { text = "My journal · notes and profiles" }
         layout.addView(personalNotesButton)
         layout.addView(android.widget.HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
@@ -1506,10 +1508,10 @@ class ReaderActivity : FragmentActivity() {
                     }
                     if (!dialog.isShowing) return@launch
                     statusText.text = "Spoiler-safe up to ${cutoff?.label ?: "current page"} · " +
-                        "${entries.size} known entit${if (entries.size == 1) "y" else "ies"}"
+                        "${entries.size} suggested entit${if (entries.size == 1) "y" else "ies"}"
                     results.removeAllViews()
                     if (entries.isEmpty()) {
-                        results.addView(dialogText("Nothing known here yet at this point in the book."))
+                        results.addView(dialogText("No matching entity suggestions in this reading scope."))
                     }
                     entries.take(100).forEach { entry ->
                         results.addView(Button(readerUiContext()).apply {
@@ -1744,6 +1746,7 @@ class ReaderActivity : FragmentActivity() {
 
     private fun showCodexNoteEditor(entityId: String, entityName: String, anchor: Locator?,
                                     cutoff: ReadingCutoff?, wholeBook: Boolean, existing: CodexNote? = null,
+                                    initialKind: String = PersonalCodexRules.NOTE, attachImmediately: Boolean = false,
                                     saved: () -> Unit) {
         val elements = indexedElements.orEmpty()
         val boundary = PersonalCodexRules.boundary(elements, cutoff)
@@ -1754,20 +1757,29 @@ class ReaderActivity : FragmentActivity() {
         val layout = lexiconLayout()
         layout.addView(dialogText(entityName, 18f, bold = true))
         layout.addView(codexText(if (wholeBook) "Whole-book note · hidden when the spoiler shield is active."
-            else "Personal writing · never treated as a book fact. Saved at this reading boundary.", 13f, muted = true))
-        var kind = existing?.kind ?: PersonalCodexRules.NOTE
+            else "Your own journal entry. Saved at this reading boundary.", 13f, muted = true))
+        var kind = existing?.kind ?: initialKind
         var source = existing?.sourceLocator.orEmpty()
         var excerpt = existing?.excerpt.orEmpty()
         val type = Button(readerUiContext()).apply { text = PersonalCodexRules.kinds.getValue(kind) }
         layout.addView(type)
+        val labelInput = EditText(readerUiContext()).apply {
+            hint = "Attribute name (e.g. Occupation)"
+            isSingleLine = true
+            setText(existing?.label.orEmpty())
+            filters = arrayOf(android.text.InputFilter.LengthFilter(PersonalCodexRules.MAX_LABEL))
+            visibility = if (kind == PersonalCodexRules.ATTRIBUTE) View.VISIBLE else View.GONE
+        }
+        layout.addView(labelInput)
         type.setOnClickListener {
             val keys = PersonalCodexRules.kinds.keys.toList()
             readerDialog().setTitle("Entry type").setItems(keys.map { PersonalCodexRules.kinds.getValue(it) }.toTypedArray()) { _, index ->
                 kind = keys[index]; type.text = PersonalCodexRules.kinds.getValue(kind)
+                labelInput.visibility = if (kind == PersonalCodexRules.ATTRIBUTE) View.VISIBLE else View.GONE
             }.setNegativeButton("Cancel", null).show()
         }
         val input = EditText(readerUiContext()).apply {
-            hint = "Your thoughts, observations or theories"
+            hint = "Your description, attribute value, note or theory"
             setText(existing?.text.orEmpty())
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             minLines = 4
@@ -1790,6 +1802,7 @@ class ReaderActivity : FragmentActivity() {
             }
             source = raw; excerpt = text; updateQuote()
         }
+        if (attachImmediately && anchor != null) attach(anchor.toJSON().toString())
         if (!anchor?.text?.highlight.isNullOrBlank()) {
             lexiconAction(layout, "Attach current selection") { anchor?.let { attach(it.toJSON().toString()) } }
         }
@@ -1823,10 +1836,13 @@ class ReaderActivity : FragmentActivity() {
             setOnClickListener {
                 val text = input.text.toString().trim()
                 if (text.isBlank() && excerpt.isBlank()) { error.text = "Write a note or attach a passage."; return@setOnClickListener }
+                val label = if (kind == PersonalCodexRules.ATTRIBUTE) labelInput.text.toString().trim() else ""
+                if (kind == PersonalCodexRules.ATTRIBUTE && (label.isBlank() || text.isBlank())) { error.text = "Enter an attribute name and value."; return@setOnClickListener }
+                if (kind == PersonalCodexRules.DESCRIPTION && text.isBlank()) { error.text = "Write a description."; return@setOnClickListener }
                 val now = System.currentTimeMillis()
                 val base = CodexNote(existing?.id ?: java.util.UUID.randomUUID().toString(), entityId,
                     existing?.entityName ?: entityName, kind, text, boundary, wholeBook || existing?.wholeBookOnly == true,
-                    source, excerpt, existing?.created ?: now, now)
+                    source, excerpt, existing?.created ?: now, now, label = label)
                 val entry = if (existing == null) base else {
                     val moved = PersonalCodexRules.moveScope(existing, entityId, boundary, wholeBook, elements)
                     base.copy(boundary = moved.boundary, wholeBookOnly = moved.wholeBookOnly)
@@ -1853,7 +1869,7 @@ class ReaderActivity : FragmentActivity() {
                               anchor: Locator?, cutoff: ReadingCutoff?, wholeBook: Boolean,
                               showEntity: Boolean, refresh: () -> Unit) {
         val card = lexiconLayout().apply { background = brainSurface(); setPadding(dp(12), dp(10), dp(12), dp(8)) }
-        val kind = PersonalCodexRules.kinds.getValue(row.kind)
+        val kind = if (row.kind == PersonalCodexRules.ATTRIBUTE) row.label else PersonalCodexRules.kinds.getValue(row.kind)
         card.addView(codexText((if (showEntity) row.entityName + " · " else "") + kind, 15f).apply { tag = "codex-accent" })
         card.addView(codexText(if (row.wholeBookOnly) "Whole-book note" else row.boundary?.chapter?.ifBlank { "Reading position" }.orEmpty(), 12f, muted = true))
         if (row.text.isNotBlank()) card.addView(codexText(row.text, 16f))
@@ -1867,7 +1883,7 @@ class ReaderActivity : FragmentActivity() {
             text = "Delete"
             setOnClickListener {
                 readerDialog().setTitle("Delete personal note?")
-                    .setMessage("This does not change the book, highlights or generated Codex facts.")
+                    .setMessage("This does not change the book or highlights.")
                     .setNegativeButton("Cancel", null).setPositiveButton("Delete") { _, _ ->
                         lifecycleScope.launch {
                             try { withContext(Dispatchers.IO) { personalCodex().remove(row.id) }; refresh() }
@@ -1895,7 +1911,7 @@ class ReaderActivity : FragmentActivity() {
     private fun addPersonalCodexSection(layout: LinearLayout, dialog: AlertDialog, entity: BrainEntity,
                                         anchor: Locator?, cutoff: ReadingCutoff?, wholeBook: Boolean) {
         codexSection(layout, "Personal Codex")
-        layout.addView(codexText("Your notes and theories, separate from the book's established facts.", 13f, muted = true))
+        layout.addView(codexText("Your profile, attributes, notes and theories. You decide what to record.", 13f, muted = true))
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         layout.addView(body)
         val elements = indexedElements.orEmpty()
@@ -1911,8 +1927,8 @@ class ReaderActivity : FragmentActivity() {
                     }
                     if (!dialog.isShowing) return@launch
                     body.removeAllViews()
-                    if (rows.isEmpty()) body.addView(codexText("No personal notes here yet.", 14f, muted = true))
-                    for ((kind, title) in listOf(PersonalCodexRules.NOTE to "My notes", PersonalCodexRules.OBSERVATION to "My observations", PersonalCodexRules.THEORY to "My theories")) {
+                    if (rows.isEmpty()) body.addView(codexText("Start your profile with a description, an attribute or a note.", 14f, muted = true))
+                    for ((kind, title) in listOf(PersonalCodexRules.DESCRIPTION to "My description", PersonalCodexRules.ATTRIBUTE to "My attributes", PersonalCodexRules.NOTE to "My notes", PersonalCodexRules.OBSERVATION to "My observations", PersonalCodexRules.THEORY to "My theories")) {
                         val group = rows.filter { it.kind == kind }
                         if (group.isNotEmpty()) {
                             body.addView(dialogText(title, 16f, bold = true))
@@ -1923,6 +1939,12 @@ class ReaderActivity : FragmentActivity() {
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) { if (dialog.isShowing) { body.removeAllViews(); body.addView(codexText(e.message ?: "Unable to load notes")); styleBrainContent(body) } }
             }
+        }
+        lexiconAction(layout, "+ Add description") {
+            showCodexNoteEditor(entity.id, entity.name, anchor, cutoff, wholeBook, initialKind = PersonalCodexRules.DESCRIPTION) { refresh() }
+        }
+        lexiconAction(layout, "+ Add attribute") {
+            showCodexNoteEditor(entity.id, entity.name, anchor, cutoff, wholeBook, initialKind = PersonalCodexRules.ATTRIBUTE) { refresh() }
         }
         lexiconAction(layout, "+ Add personal note") {
             showCodexNoteEditor(entity.id, entity.name, anchor, cutoff, wholeBook) { refresh() }
@@ -2005,10 +2027,9 @@ class ReaderActivity : FragmentActivity() {
         wholeBook: Boolean,
     ) {
         val entity = card.entity ?: return
-        val profile = LivingCodex.profile(card) ?: return
         layout.removeAllViews()
-        layout.addView(dialogText(profile.name, 28f, bold = true))
-        layout.addView(codexText(profile.category, 16f).apply { tag = "codex-accent" })
+        layout.addView(dialogText(entity.name, 28f, bold = true))
+        layout.addView(codexText("${entity.type.label} · suggested", 16f).apply { tag = "codex-accent" })
         val introduced = card.firstIntroduced?.chapter?.let { " · Introduced in $it" }.orEmpty()
         layout.addView(codexText("${card.mentionCount} mentions$introduced", 12f, muted = true))
         layout.addView(codexText(
@@ -2017,39 +2038,31 @@ class ReaderActivity : FragmentActivity() {
             13f,
         ).apply { if (!wholeBook) tag = "codex-accent" })
 
-        codexSection(layout, "Facts")
-        if (profile.factGroups.isEmpty()) {
-            layout.addView(codexText("No explicit facts indexed yet. Add a personal note if you wish.", 14f, muted = true))
-        }
-        fun addFactEntry(target: LinearLayout, fact: CodexDiscovery) {
-            target.addView(codexText(fact.evidence.chapter, 12f, muted = true))
-            target.addView(codexText(fact.title, 16f))
-            target.addView(evidenceButton("Read source", fact.evidence) { dialog.dismiss() },
-                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4); bottomMargin = dp(10) })
-        }
-        profile.factGroups.forEach { group ->
-            codexSection(layout, "${group.title} (${group.entries.size})")
-            group.entries.take(4).forEach { addFactEntry(layout, it) }
-            if (group.entries.size > 4) {
-                codexExpandable(layout, "More facts (${group.entries.size - 4})") { target ->
-                    group.entries.drop(4).forEach { addFactEntry(target, it) }
-                }
-            }
-        }
         addPersonalCodexSection(layout, dialog, entity, anchorLocator, cutoff, wholeBook)
-        if (profile.names.size > 1) {
-            codexSection(layout, "Known names")
-            profile.names.forEach { name ->
-                layout.addView(codexText(name, 14f).apply {
-                    background = brainSurface()
-                    setPadding(dp(12), dp(8), dp(12), dp(8))
-                }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+        if (card.aliases.isNotEmpty()) {
+            codexExpandable(layout, "Suggested names (${card.aliases.size})") { target ->
+                card.aliases.forEach { alias -> target.addView(codexText(alias)) }
             }
         }
-
-        if (card.premiseFacts.isNotEmpty()) {
-            codexExpandable(layout, "Premise context") { target ->
-                card.premiseFacts.forEach { (fact, evidence) -> addFactEntry(target, CodexDiscovery(fact.statement, evidence, fact.kind)) }
+        if (card.mentionPassages.isNotEmpty()) {
+            codexSection(layout, "Mentions in the book")
+            layout.addView(codexText("Source passages, not interpretations. Select a passage to return to the book.", 13f, muted = true))
+            codexExpandable(layout, "Browse mentions (${card.mentionPassages.size} passages)") { target ->
+                var offset = 0
+                fun appendPage() {
+                    val page = card.mentionPassages.drop(offset).take(20)
+                    page.forEach { evidence ->
+                        target.addView(evidenceButton("Open passage", evidence) { dialog.dismiss() },
+                            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+                    }
+                    offset += page.size
+                    if (offset < card.mentionPassages.size) {
+                        val more = Button(readerUiContext()).apply { text = "Show 20 more" }
+                        target.addView(more)
+                        more.setOnClickListener { target.removeView(more); appendPage(); styleBrainContent(target) }
+                    }
+                }
+                appendPage()
             }
         }
 
