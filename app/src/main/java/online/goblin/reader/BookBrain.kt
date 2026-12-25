@@ -156,6 +156,7 @@ internal data class BrainCard(
     val narrowerQuerySuggestion: String?,
     val wholeBook: Boolean,
     val discoveries: List<Pair<BrainFact, BrainEvidence>> = emptyList(),
+    val scopedFacts: List<Pair<BrainFact, BrainEvidence>> = emptyList(),
 )
 
 internal data class BrainBrowserEntry(
@@ -193,7 +194,7 @@ internal object DeterministicBookBrainSummaryProvider : BookBrainSummaryProvider
 }
 
 internal object BookBrain {
-    const val INDEX_VERSION = 5
+    const val INDEX_VERSION = 6
 
     private val STOP_WORDS = setOf(
         "the", "a", "an", "and", "or", "but", "if", "when", "then", "than", "of", "to", "in",
@@ -1446,6 +1447,12 @@ internal object BookBrain {
             narrowerQuerySuggestion = narrower,
             wholeBook = wholeBook,
             discoveries = discoveries.map { it to factEvidence(it) },
+            // The facts journal uses the complete readable set, not the old
+            // six-item summary or recent-event limit.
+            scopedFacts = facts.filterNot { it.premise }.sortedWith(
+                compareBy<BrainFact> { it.elementOrdinal }.thenBy { it.start }
+                    .thenBy { it.kind.rank }.thenByDescending { it.confidence }
+            ).map { it to factEvidence(it) },
         )
     }
 
