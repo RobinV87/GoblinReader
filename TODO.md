@@ -121,3 +121,10 @@ Remove the generated overview, generic excerpt fallback and duplicate timeline f
 - LC2C (partial): selection-menu Add to Codex attaches a verified quote to an existing suggested entity; manual entity creation remains pending.
 - [ ] CI, signed upgrade, old note migration, backtracking and backup/restore device acceptance.
 - [ ] Durable user entity UUID mapping, manual creation and category confirmation, explicit relationship records, journal dashboard, portable exports, and subsequent generic GoblinEngine extraction. No LLM, online search or new engine dependency.
+
+## Alpha.59 — LC2C permanent entities
+
+- Manual creation, custom categories, exact-ID suggestion adoption, UUID-backed profile navigation and editing, selection attachment to saved/new profiles.
+- Reuse the validated Personal Codex record store and existing GoblinSync adapter. Existing notes are not silently reassigned based on text/name similarity. No new GoblinEngine release.
+- [ ] Verify CI, physical device creation/adoption, signed update, rebuild, backtracking and backup restoration.
+- Next: explicit user-linked relationships, richer journal dashboard, saved aliases/entry management, backup hardening, reusable GoblinJournal extraction after acceptance.
