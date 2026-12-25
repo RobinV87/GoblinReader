@@ -577,6 +577,12 @@ class ReaderActivity : FragmentActivity() {
                         }
                 }
                 savedInstanceState?.getBundle("readerMarkDraft")?.let { restoreMarkDraft(it) }
+                // The public bridge only requests UI navigation. It cannot supply
+                // a reading cutoff or reveal future records; use the actual reader state.
+                if (intent.getBooleanExtra("open_codex", false)) {
+                    intent.removeExtra("open_codex")
+                    showBookBrain()
+                }
                 nav.currentLocator.collect { locator ->
                     if (currentLocator != locator) publisherLabel = null
                     currentLocator = locator
