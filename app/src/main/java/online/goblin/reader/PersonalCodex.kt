@@ -29,16 +29,20 @@ internal data class CodexNote(
     val created: Long,
     val modified: Long,
     val deleted: Boolean = false,
+    val label: String = "",
 )
 
 internal object PersonalCodexRules {
     const val NOTE = "note"
     const val OBSERVATION = "observation"
     const val THEORY = "theory"
+    const val DESCRIPTION = "description"
+    const val ATTRIBUTE = "attribute"
+    const val MAX_LABEL = 100
     const val MAX_TEXT = 12000
     const val MAX_ROWS = 1500
     const val MAX_BYTES = 2 * 1024 * 1024
-    val kinds = linkedMapOf(NOTE to "Note", OBSERVATION to "Observation", THEORY to "Theory")
+    val kinds = linkedMapOf(DESCRIPTION to "Description", ATTRIBUTE to "Attribute", NOTE to "Note", OBSERVATION to "Observation", THEORY to "Theory")
 
     fun isKey(key: String) = key.matches(Regex("codexNotes:[a-f0-9]{64}"))
     private fun hash(text: String): String = MessageDigest.getInstance("SHA-256")
@@ -164,6 +168,9 @@ internal object PersonalCodexRules {
         require(row.entityId.isNotBlank() && row.entityId.length <= 500 && row.entityName.length in 1..500)
         require(row.kind in kinds && row.text.length <= MAX_TEXT && row.excerpt.length <= MarkRules.MAX_EXCERPT)
         require(row.deleted || row.text.isNotBlank() || row.excerpt.isNotBlank())
+        require(row.label.length <= MAX_LABEL && (row.label.isBlank() || row.kind == ATTRIBUTE))
+        require(row.deleted || row.kind != ATTRIBUTE || (row.label.isNotBlank() && row.text.isNotBlank()))
+        require(row.deleted || row.kind != DESCRIPTION || row.text.isNotBlank())
         require(row.created >= 0 && row.modified >= row.created && row.modified < Long.MAX_VALUE)
         require(row.wholeBookOnly || row.boundary != null) { "Missing spoiler boundary" }
         row.boundary?.let {
@@ -190,7 +197,7 @@ internal object PersonalCodexRules {
                     .put("offset", b.offset).put("href", b.href).put("hash", b.textHash).put("chapter", b.chapter)
                     .put("selector", b.selector ?: JSONObject.NULL))
                 .put("sourceLocator", row.sourceLocator).put("excerpt", row.excerpt)
-                .put("created", row.created).put("modified", row.modified).put("deleted", row.deleted))
+                .put("created", row.created).put("modified", row.modified).put("deleted", row.deleted).put("label", row.label))
         }
         return array.toString().also { require(it.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "Codex note storage limit reached" } }
     }
@@ -207,7 +214,7 @@ internal object PersonalCodexRules {
             CodexNote(j.getString("id"), j.getString("entityId"), j.getString("entityName"),
                 j.getString("kind"), j.getString("text"), b, j.getBoolean("wholeBookOnly"),
                 j.optString("sourceLocator"), j.optString("excerpt"), j.getLong("created"), j.getLong("modified"),
-                j.optBoolean("deleted")).also { validate(it) }
+                j.optBoolean("deleted"), j.optString("label")).also { validate(it) }
         }
         require(rows.distinctBy { it.id }.size == rows.size)
         return rows
@@ -240,7 +247,7 @@ internal class PersonalCodexStore(private val prefs: SharedPreferences, bookId: 
     fun remove(noteId: String) = synchronized(lock) {
         val rows = list()
         require(rows.any { it.id == noteId && !it.deleted })
-        save(rows.map { if (it.id == noteId) it.copy(deleted = true, text = "", excerpt = "", sourceLocator = "",
+        save(rows.map { if (it.id == noteId) it.copy(deleted = true, text = "", excerpt = "", sourceLocator = "", label = "",
             modified = maxOf(System.currentTimeMillis(), it.modified + 1)) else it })
     }
 
