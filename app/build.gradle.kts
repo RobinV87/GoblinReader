@@ -2,7 +2,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id(
 android {
  namespace = "online.goblin.reader"
  compileSdk = 35
- defaultConfig { applicationId = "online.goblin.reader"; minSdk = 26; targetSdk = 35; versionCode = 58; versionName = "0.1.0-alpha.58"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+ defaultConfig { applicationId = "online.goblin.reader"; minSdk = 26; targetSdk = 35; versionCode = 59; versionName = "0.1.0-alpha.59"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
  signingConfigs {
   if (System.getenv("READER_KEYSTORE") != null) create("distribution") {
    storeFile = file(System.getenv("READER_KEYSTORE"))

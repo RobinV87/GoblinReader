@@ -1465,6 +1465,8 @@ class ReaderActivity : FragmentActivity() {
         layout.addView(searchInput)
         val personalNotesButton = Button(readerUiContext()).apply { text = "My journal · notes and profiles" }
         layout.addView(personalNotesButton)
+        val createEntry = Button(readerUiContext()).apply { text = "+ Create Codex entry" }
+        layout.addView(createEntry)
         layout.addView(android.widget.HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             addView(filterRow)
@@ -1478,6 +1480,21 @@ class ReaderActivity : FragmentActivity() {
         showBrainDialog(dialog, layout)
 
         personalNotesButton.setOnClickListener { dialog.dismiss(); showPersonalCodexJournal() }
+        createEntry.setOnClickListener {
+            lifecycleScope.launch {
+                try {
+                    val snapshot = ensureBrainIndex()
+                    val anchor = currentLocator
+                    val cutoff = currentCutoff(snapshot.elements, anchor, null)
+                    if (!dialog.isShowing) return@launch
+                    showCodexEntityEditor(anchor, cutoff, false) { saved ->
+                        dialog.dismiss()
+                        showSavedCodexEntity(saved.id, anchor, cutoff, false)
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { Toast.makeText(this@ReaderActivity, e.message ?: "Unable to create entry", Toast.LENGTH_LONG).show() }
+            }
+        }
         var selectedType: BrainEntityType? = null
         var refreshJob: Job? = null
         var progressGeneration = 0
@@ -1513,14 +1530,33 @@ class ReaderActivity : FragmentActivity() {
                             onProgress = { workContext.ensureActive(); tracker.report(it) },
                         )
                     }
+                    val savedEntities = withContext(Dispatchers.IO) {
+                        PersonalCodexRules.visibleEntities(personalCodex().list(), elements, cutoff, false)
+                    }
+                    val savedMatches = savedEntities.filter {
+                        (query.isBlank() || BookBrain.normalize(it.entityName).contains(BookBrain.normalize(query))) &&
+                            (type == null || it.label.equals(codexCategory(type), ignoreCase = true) ||
+                                (type == BrainEntityType.UNKNOWN && PersonalCodexRules.entityCategories.none { category -> category.equals(it.label, true) }))
+                    }
+                    val suggestions = entries.filter { PersonalCodexRules.adoptedEntity(savedEntities, it.entity.id) == null }
                     if (!dialog.isShowing) return@launch
                     statusText.text = "Spoiler-safe up to ${cutoff?.label ?: "current page"} · " +
-                        "${entries.size} suggested entit${if (entries.size == 1) "y" else "ies"}"
+                        "${savedMatches.size} saved · ${suggestions.size} suggestions"
                     results.removeAllViews()
-                    if (entries.isEmpty()) {
-                        results.addView(dialogText("No matching entity suggestions in this reading scope."))
+                    if (savedMatches.isNotEmpty()) {
+                        codexSection(results, "My Codex entries")
+                        savedMatches.forEach { saved ->
+                            lexiconAction(results, saved.entityName + " · " + saved.label) {
+                                dialog.dismiss()
+                                showSavedCodexEntity(saved.id, currentLocator, cutoff, false)
+                            }
+                        }
                     }
-                    entries.take(100).forEach { entry ->
+                    if (suggestions.isEmpty() && savedMatches.isEmpty()) {
+                        results.addView(dialogText("No matching entries or suggestions in this reading scope."))
+                    }
+                    if (suggestions.isNotEmpty()) codexSection(results, "Suggested entities")
+                    suggestions.take(100).forEach { entry ->
                         results.addView(Button(readerUiContext()).apply {
                             text = buildString {
                                 append(entry.entity.name)
@@ -1751,6 +1787,141 @@ class ReaderActivity : FragmentActivity() {
 
     private fun personalCodex() = PersonalCodexStore(prefs, id)
 
+    private fun codexCategory(type: BrainEntityType): String =
+        if (type == BrainEntityType.PLACE) "Location" else if (type == BrainEntityType.UNKNOWN) "Other" else type.label
+
+    private fun showCodexEntityEditor(anchor: Locator?, cutoff: ReadingCutoff?, wholeBook: Boolean,
+                                      suggestion: BrainEntity? = null, existing: CodexNote? = null,
+                                      prefill: String = "", saved: (CodexNote) -> Unit) {
+        val elements = indexedElements.orEmpty()
+        val boundary = PersonalCodexRules.boundary(elements, cutoff)
+        if (!wholeBook && PersonalCodexRules.resolve(boundary, elements) == null) {
+            Toast.makeText(this, "Open the Codex from a readable page to save an entry.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val layout = lexiconLayout()
+        layout.addView(codexText(if (wholeBook) "Whole-book entry · hidden by the spoiler shield"
+            else "Saved at this reading position · your own information", 13f, muted = true))
+        val name = EditText(readerUiContext()).apply {
+            hint = "Name"
+            isSingleLine = true
+            filters = arrayOf(android.text.InputFilter.LengthFilter(PersonalCodexRules.MAX_ENTITY_NAME))
+            setText(existing?.entityName ?: suggestion?.name ?: prefill.take(PersonalCodexRules.MAX_ENTITY_NAME))
+        }
+        layout.addView(name)
+        val category = EditText(readerUiContext()).apply {
+            hint = "Category (or type your own)"
+            isSingleLine = true
+            filters = arrayOf(android.text.InputFilter.LengthFilter(PersonalCodexRules.MAX_LABEL))
+            setText(existing?.label ?: suggestion?.let { codexCategory(it.type) }.orEmpty())
+        }
+        layout.addView(category)
+        lexiconAction(layout, "Choose category") {
+            val categories = PersonalCodexRules.entityCategories
+            readerDialog().setTitle("Category").setItems(categories.toTypedArray()) { _, i ->
+                category.setText(categories[i])
+            }.setNegativeButton("Cancel", null).show()
+        }
+        val description = EditText(readerUiContext()).apply {
+            hint = "My description (optional)"
+            minLines = 3
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            filters = arrayOf(android.text.InputFilter.LengthFilter(PersonalCodexRules.MAX_TEXT))
+        }
+        if (existing == null) layout.addView(description)
+        if (suggestion != null) layout.addView(codexText("Existing notes for this exact suggestion will move to the permanent entry. Their spoiler boundaries are preserved or advanced.", 13f, muted = true))
+        val error = codexText("", 13f, muted = true)
+        layout.addView(error)
+        val editor = readerDialog().setCustomTitle(brainDialogTitle(if (existing != null) "Edit Codex entry" else "Create Codex entry"))
+            .setView(ScrollView(this).apply { addView(layout) })
+            .setPositiveButton("Save", null).setNegativeButton("Cancel", null).create()
+        showBrainDialog(editor, layout)
+        editor.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val n = name.text.toString().trim()
+            val cat = category.text.toString().trim()
+            val desc = description.text.toString().trim()
+            if (n.isBlank() || cat.isBlank()) { error.text = "Enter a name and category."; return@setOnClickListener }
+            editor.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
+            editor.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled = false
+            editor.setCancelable(false)
+            lifecycleScope.launch {
+                try {
+                    val row = withContext(Dispatchers.IO) {
+                        if (existing == null) personalCodex().createEntity(n, cat, suggestion?.id.orEmpty(), desc, boundary, wholeBook, elements)
+                        else personalCodex().editEntity(existing.id, n, cat, boundary, wholeBook, elements)
+                    }
+                    editor.dismiss()
+                    saved(row)
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    error.text = e.message ?: "Unable to save entry"
+                    editor.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = true
+                    editor.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled = true
+                    editor.setCancelable(true)
+                }
+            }
+        }
+    }
+
+    private fun showSavedCodexEntity(entityId: String, anchor: Locator?, cutoff: ReadingCutoff?, wholeBook: Boolean) {
+        val layout = lexiconLayout()
+        val dialog = lexiconDialog("My Codex entry", layout)
+        layout.addView(codexText("Opening saved entry…"))
+        val job = lifecycleScope.launch {
+            try {
+                val snapshot = ensureBrainIndex()
+                val saved = withContext(Dispatchers.IO) {
+                    PersonalCodexRules.visibleEntities(personalCodex().list(), snapshot.elements, cutoff, wholeBook)
+                        .singleOrNull { it.id == entityId }
+                }
+                if (!dialog.isShowing) return@launch
+                layout.removeAllViews()
+                if (saved == null) {
+                    layout.addView(codexText("This entry is not available in the current reading scope."))
+                    return@launch
+                }
+                layout.addView(dialogText(saved.entityName, 28f, bold = true))
+                layout.addView(codexText(saved.label + " · My entry", 16f).apply { tag = "codex-accent" })
+                layout.addView(codexText(if (wholeBook) "Whole book · future spoilers visible"
+                    else "Spoiler shield active · ${cutoff?.label ?: "current page"}", 13f, muted = true))
+                lexiconAction(layout, "Edit name or category") {
+                    showCodexEntityEditor(anchor, cutoff, wholeBook, existing = saved) { row ->
+                        dialog.dismiss()
+                        showSavedCodexEntity(row.id, anchor, cutoff, wholeBook)
+                    }
+                }
+                val entity = BrainEntity(saved.id, saved.entityName, BrainEntityType.UNKNOWN, 1.0)
+                addPersonalCodexSection(layout, dialog, entity, anchor, cutoff, wholeBook)
+                val matches = withContext(Dispatchers.Default) {
+                    ReaderSearch.search(snapshot.elements, saved.entityName, cutoff, wholeBook, limit = 1000,
+                        options = SearchOptions(includePartial = false, includeFuzzy = false, includeAliases = false))
+                }
+                if (!dialog.isShowing) return@launch
+                codexSection(layout, "Mentions")
+                layout.addView(codexText("${matches.totalCount} matching mentions of this name · not inferred facts", 13f, muted = true))
+                if (matches.occurrences.isNotEmpty()) codexExpandable(layout, "Browse matching passages") { target ->
+                    var offset = 0
+                    fun appendPage() {
+                        val page = matches.occurrences.drop(offset).take(20)
+                        page.forEach { occurrence -> target.addView(passageButton("Open passage", occurrence) { dialog.dismiss() }) }
+                        offset += page.size
+                        if (offset < matches.occurrences.size) {
+                            val more = Button(readerUiContext()).apply { text = "Show 20 more" }
+                            target.addView(more)
+                            more.setOnClickListener { target.removeView(more); appendPage(); styleBrainContent(target) }
+                        }
+                    }
+                    appendPage()
+                    if (matches.totalCount > matches.occurrences.size)
+                        target.addView(codexText("First 1,000 matches shown.", 12f, muted = true))
+                }
+                styleBrainContent(layout)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { if (dialog.isShowing) { layout.removeAllViews(); layout.addView(codexText(e.message ?: "Unable to open entry")) } }
+        }
+        dialog.setOnDismissListener { job.cancel() }
+    }
+
     private fun showCodexAttachmentPicker(anchor: Locator) {
         lifecycleScope.launch {
             try {
@@ -1763,18 +1934,39 @@ class ReaderActivity : FragmentActivity() {
                 }
                 val overrides = withContext(Dispatchers.IO) { brainStore.overrides(id) }
                 val entries = withContext(Dispatchers.Default) { BookBrain.browser(snapshot, cutoff, overrides = overrides) }
+                val savedEntries = withContext(Dispatchers.IO) {
+                    PersonalCodexRules.visibleEntities(personalCodex().list(), snapshot.elements, cutoff, false)
+                }
                 val layout = lexiconLayout()
-                val search = EditText(readerUiContext()).apply { hint = "Search suggested entities"; isSingleLine = true }
+                val search = EditText(readerUiContext()).apply { hint = "Search saved or suggested entities"; isSingleLine = true }
                 layout.addView(search)
                 val matches = LinearLayout(this@ReaderActivity).apply { orientation = LinearLayout.VERTICAL }
                 layout.addView(matches)
                 val picker = lexiconDialog("Attach passage to Codex", layout)
+                lexiconAction(layout, "+ Create entry and attach passage") {
+                    showCodexEntityEditor(anchor, cutoff, false) { saved ->
+                        picker.dismiss()
+                        showCodexNoteEditor(saved.id, saved.entityName, anchor, cutoff, false, attachImmediately = true) {
+                            Toast.makeText(this@ReaderActivity, "Added to your Codex", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
                 fun render() {
                     matches.removeAllViews()
                     val q = BookBrain.normalize(search.text.toString())
-                    val filtered = entries.filter { q.isBlank() || BookBrain.normalize(it.entity.name).contains(q) ||
-                        it.entity.aliases.any { alias -> alias.normalized.contains(q) } }
-                    if (filtered.isEmpty()) matches.addView(codexText("No matching suggestions. Try another name.", 14f, muted = true))
+                    val savedMatches = savedEntries.filter { q.isBlank() || BookBrain.normalize(it.entityName).contains(q) }
+                    savedMatches.forEach { saved ->
+                        lexiconAction(matches, saved.entityName + " · " + saved.label + " · My entry") {
+                            picker.dismiss()
+                            showCodexNoteEditor(saved.id, saved.entityName, anchor, cutoff, false, attachImmediately = true) {
+                                Toast.makeText(this@ReaderActivity, "Added to your Codex", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                    val filtered = entries.filter { PersonalCodexRules.adoptedEntity(savedEntries, it.entity.id) == null &&
+                        (q.isBlank() || BookBrain.normalize(it.entity.name).contains(q) ||
+                            it.entity.aliases.any { alias -> alias.normalized.contains(q) }) }
+                    if (filtered.isEmpty() && savedMatches.isEmpty()) matches.addView(codexText("No matching entries. Try another name or create one.", 14f, muted = true))
                     filtered.take(100).forEach { entry ->
                         lexiconAction(matches, entry.entity.name + " · " + entry.entity.type.label) {
                             picker.dismiss()
@@ -2007,7 +2199,7 @@ class ReaderActivity : FragmentActivity() {
                 try {
                     val candidates = withContext(Dispatchers.IO) {
                         val shield = PersonalCodexRules.Shield(elements, cutoff, wholeBook)
-                        personalCodex().list().filter { it.entityId != entity.id && shield.visible(it) }.sortedByDescending { it.modified }.take(100)
+                        personalCodex().list().filter { it.kind != PersonalCodexRules.ENTITY && it.entityId != entity.id && shield.visible(it) }.sortedByDescending { it.modified }.take(100)
                     }
                     if (!dialog.isShowing) return@launch
                     if (candidates.isEmpty()) Toast.makeText(this@ReaderActivity, "No other visible notes to reassign", Toast.LENGTH_SHORT).show()
@@ -2060,7 +2252,16 @@ class ReaderActivity : FragmentActivity() {
                     if (!dialog.isShowing) return@launch
                     results.removeAllViews()
                     if (rows.isEmpty()) results.addView(codexText("No notes visible in this reading scope. Open an entity profile to add one."))
-                    rows.forEach { row -> codexNoteCard(results, dialog, row, null, cutoff, wholeBook, true) { refresh() } }
+                    val entries = rows.filter { it.kind == PersonalCodexRules.ENTITY }
+                    if (entries.isNotEmpty()) {
+                        codexSection(results, "My entries")
+                        entries.forEach { row -> lexiconAction(results, row.entityName + " · " + row.label) {
+                            dialog.dismiss(); showSavedCodexEntity(row.id, currentLocator, cutoff, wholeBook)
+                        } }
+                    }
+                    val notes = rows.filter { it.kind != PersonalCodexRules.ENTITY }
+                    if (notes.isNotEmpty()) codexSection(results, "My journal")
+                    notes.forEach { row -> codexNoteCard(results, dialog, row, null, cutoff, wholeBook, true) { refresh() } }
                     styleBrainContent(layout)
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) { if (dialog.isShowing) { results.removeAllViews(); results.addView(codexText(e.message ?: "Unable to load notes")); styleBrainContent(layout) } }
@@ -2091,6 +2292,12 @@ class ReaderActivity : FragmentActivity() {
             13f,
         ).apply { if (!wholeBook) tag = "codex-accent" })
 
+        lexiconAction(layout, "Save as permanent Codex entry") {
+            showCodexEntityEditor(anchorLocator, cutoff, wholeBook, suggestion = entity) { row ->
+                dialog.dismiss()
+                showSavedCodexEntity(row.id, anchorLocator, cutoff, wholeBook)
+            }
+        }
         addPersonalCodexSection(layout, dialog, entity, anchorLocator, cutoff, wholeBook)
         if (card.aliases.isNotEmpty()) {
             codexExpandable(layout, "Suggested names (${card.aliases.size})") { target ->
@@ -2211,6 +2418,17 @@ class ReaderActivity : FragmentActivity() {
                     }
                     if (!dialog.isShowing) return@launch
                     if (brainCard.entity != null) {
+                        val suggestedId = brainCard.entity.id
+                        val saved = withContext(Dispatchers.IO) {
+                            PersonalCodexRules.adoptedEntity(PersonalCodexRules.visibleEntities(
+                                personalCodex().list(), elements, cutoff, wholeBook), suggestedId)
+                        }
+                        if (!dialog.isShowing) return@launch
+                        if (saved != null) {
+                            dialog.dismiss()
+                            showSavedCodexEntity(saved.id, anchorLocator, cutoff, wholeBook)
+                            return@launch
+                        }
                         renderBrainCard(layout, dialog, brainCard, anchorLocator, cutoff, wholeBook)
                         return@launch
                     }
@@ -2226,6 +2444,11 @@ class ReaderActivity : FragmentActivity() {
                 layout.addView(codexText(if (wholeBook) "Whole-book search · future spoilers visible"
                     else "Spoiler shield active · ${cutoff?.label ?: "current page"}", 13f, muted = true))
                 layout.addView(codexText("No matching entity suggestion. Here are matching passages, not interpretations.", 14f))
+                lexiconAction(layout, "+ Create Codex entry") {
+                    showCodexEntityEditor(anchorLocator, cutoff, wholeBook, prefill = query) { row ->
+                        dialog.dismiss(); showSavedCodexEntity(row.id, anchorLocator, cutoff, wholeBook)
+                    }
+                }
                 if (matches.occurrences.isEmpty()) layout.addView(codexText("No exact passage matches in this reading scope.", 14f))
                 else {
                     layout.addView(dialogText("${matches.totalCount} matching mentions", 16f, bold = true))

@@ -107,6 +107,76 @@ class PersonalCodexTest {
         }
     }
 
+    private val entityId = "550e8400-e29b-41d4-a716-446655440010"
+    private fun entity(cutoff: ReadingCutoff = scope(1), origin: String = "") = CodexNote(
+        entityId, entityId, "Donut", PersonalCodexRules.ENTITY, "Donut",
+        PersonalCodexRules.boundary(elements, cutoff), false, created = 2, modified = 2,
+        label = "Character", originId = origin
+    )
+
+    @Test fun manualEntitySurvivesReindexAndBackupWithoutGeneratedIdentity() {
+        val saved = entity()
+        val rows = listOf(saved, note().copy(entityId = saved.id))
+        val key = "codexNotes:$bookId"
+        val backup = BackupPreferences.export(mapOf(key to PersonalCodexRules.encode(rows)))
+        val restored = BackupPreferences.plan(emptyMap<String, Any>(), backup)[key] as String
+        assertEquals(rows, PersonalCodexRules.decode(restored))
+        val shifted = elements.map { it.copy(ordinal = it.ordinal + 10) }
+        assertEquals(listOf(saved), PersonalCodexRules.visibleEntities(rows, shifted, ReadingCutoff(11, 100), false))
+        assertTrue(PersonalCodexRules.visibleEntities(rows, shifted, ReadingCutoff(10, 100), false).isEmpty())
+        assertFalse(PersonalCodexRules.belongs(saved, saved.id))
+    }
+
+    @Test fun adoptionMovesExactNotesAtomicallyAndPreservesScope() {
+        val original = note(scope(0))
+        val future = note(scope(2)).copy(id = "550e8400-e29b-41d4-a716-446655440011")
+        val unrelated = note().copy(id = "550e8400-e29b-41d4-a716-446655440012", entityId = "other")
+        val saved = entity(origin = "donut")
+        val rows = PersonalCodexRules.createEntityRows(listOf(original, future, unrelated), saved, null, elements)
+        val moved = rows.single { it.id == original.id }
+        val later = rows.single { it.id == future.id }
+        assertEquals(saved.id, moved.entityId)
+        assertEquals(saved.id, later.entityId)
+        assertEquals(unrelated, rows.single { it.id == unrelated.id })
+        assertFalse(PersonalCodexRules.visible(moved, elements, scope(0), false))
+        assertTrue(PersonalCodexRules.visible(moved, elements, scope(1), false))
+        assertFalse(PersonalCodexRules.visible(later, elements, scope(1), false))
+        assertTrue(PersonalCodexRules.visible(later, elements, scope(2), false))
+        assertNull(PersonalCodexRules.adoptedEntity(PersonalCodexRules.visibleEntities(rows, elements, scope(0), false), "donut"))
+        assertEquals(saved, PersonalCodexRules.adoptedEntity(PersonalCodexRules.visibleEntities(rows, elements, scope(1), false), "donut"))
+        assertNull(PersonalCodexRules.adoptedEntity(listOf(saved), "other"))
+        assertThrows(IllegalArgumentException::class.java) {
+            PersonalCodexRules.createEntityRows(rows, saved.copy(id = "550e8400-e29b-41d4-a716-446655440099",
+                entityId = "550e8400-e29b-41d4-a716-446655440099"), null, elements)
+        }
+    }
+
+    @Test fun renameAndCustomCategoryKeepIdButDoNotRevealNewLabelWhenBacktracking() {
+        val saved = entity()
+        val originalNote = note().copy(entityId = saved.id)
+        val updated = PersonalCodexRules.editEntityRows(listOf(saved, originalNote), saved.id,
+            "Princess Donut", "Royal companion", PersonalCodexRules.boundary(elements, scope(2)), false, elements, 4)
+        val renamed = updated.single { it.kind == PersonalCodexRules.ENTITY }
+        assertEquals(saved.id, renamed.id)
+        assertEquals(saved.id, renamed.entityId)
+        assertEquals("Royal companion", renamed.label)
+        assertEquals(originalNote, updated.single { it.id == originalNote.id })
+        assertTrue(PersonalCodexRules.visibleEntities(updated, elements, scope(1), false).isEmpty())
+        assertEquals(listOf(renamed), PersonalCodexRules.visibleEntities(updated, elements, scope(2), false))
+        assertEquals(updated, PersonalCodexRules.decode(PersonalCodexRules.encode(updated)))
+    }
+
+    @Test fun entityConflictsKeepValidSeparateIdentityWithoutDuplicatingAdoption() {
+        val saved = entity(origin = "donut")
+        val concurrent = saved.copy(entityName = "Other name", text = "Other name")
+        val merged = PersonalCodexRules.merge(listOf(saved), listOf(concurrent))
+        assertEquals(2, merged.size)
+        assertEquals(2, merged.map { it.entityId }.distinct().size)
+        assertEquals(1, merged.count { it.originId == "donut" })
+        assertEquals(merged, PersonalCodexRules.decode(PersonalCodexRules.encode(merged)))
+        assertEquals(merged, PersonalCodexRules.merge(merged, listOf(concurrent)))
+    }
+
     @Test fun invalidNotesCannotBeImported() {
         assertTrue(PersonalCodexRules.isKey("codexNotes:$bookId"))
         assertFalse(PersonalCodexRules.isKey("codexNotes:bad"))
