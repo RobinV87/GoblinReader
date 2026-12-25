@@ -31,7 +31,10 @@ internal data class CodexNote(
     val deleted: Boolean = false,
     val label: String = "",
     val originId: String = "",
+    val targetId: String = "",
 )
+
+internal data class CodexLink(val record: CodexNote, val source: CodexNote, val target: CodexNote)
 
 internal object PersonalCodexRules {
     const val NOTE = "note"
@@ -40,6 +43,8 @@ internal object PersonalCodexRules {
     const val DESCRIPTION = "description"
     const val ATTRIBUTE = "attribute"
     const val ENTITY = "entity"
+    const val RELATIONSHIP = "relationship"
+    val relationshipLabels = listOf("is related to", "is parent of", "is sibling of", "is friend of", "is ally of", "is enemy of", "belongs to", "serves", "lives in", "owns", "created", "is located in")
     const val MAX_ENTITY_NAME = 200
     val entityCategories = listOf("Character", "Location", "Organisation", "Faction", "Object", "Species", "Concept", "Other")
     const val MAX_LABEL = 100
@@ -147,11 +152,59 @@ internal object PersonalCodexRules {
     }
 
     /** Entity associations change only via explicit user action; no future aliases are inferred. */
-    fun belongs(row: CodexNote, entityId: String): Boolean = row.kind != ENTITY && row.entityId == entityId
+    fun belongs(row: CodexNote, entityId: String): Boolean = row.kind in kinds && row.entityId == entityId
 
     fun visibleEntities(rows: List<CodexNote>, elements: List<IndexedTextElement>, cutoff: ReadingCutoff?, wholeBook: Boolean): List<CodexNote> {
         val shield = Shield(elements, cutoff, wholeBook)
         return rows.filter { it.kind == ENTITY && shield.visible(it) }.sortedBy { it.entityName.lowercase(java.util.Locale.ROOT) }
+    }
+
+    /** Both endpoints must be visible. Never render a stored link or its label
+     * merely because its own boundary is readable. Dangling links stay stored
+     * for recovery after a later backup, but are never shown as connections. */
+    fun visibleLinks(rows: List<CodexNote>, elements: List<IndexedTextElement>,
+                     cutoff: ReadingCutoff?, wholeBook: Boolean, entityId: String? = null): List<CodexLink> {
+        val shield = Shield(elements, cutoff, wholeBook)
+        val entities = rows.filter { it.kind == ENTITY && shield.visible(it) }.associateBy { it.id }
+        return rows.asSequence().filter { it.kind == RELATIONSHIP && shield.visible(it) &&
+            (entityId == null || it.entityId == entityId || it.targetId == entityId) }.mapNotNull { row ->
+            val source = entities[row.entityId] ?: return@mapNotNull null
+            val target = entities[row.targetId] ?: return@mapNotNull null
+            CodexLink(row, source, target)
+        }.sortedWith(compareBy<CodexLink> { it.source.entityName.lowercase(java.util.Locale.ROOT) }
+            .thenBy { it.target.entityName.lowercase(java.util.Locale.ROOT) }
+            .thenBy { it.record.created }.thenBy { it.record.id }).toList()
+    }
+
+    /** New and edited links are always scoped to the current reading boundary.
+     * Endpoints are immutable: replacing a connection is an explicit new link. */
+    fun saveLinkRows(rows: List<CodexNote>, linkId: String, sourceId: String, targetId: String,
+                     label: String, detail: String, elements: List<IndexedTextElement>,
+                     cutoff: ReadingCutoff?, wholeBook: Boolean, now: Long): List<CodexNote> {
+        val boundary = boundary(elements, cutoff)
+        require(wholeBook || resolve(boundary, elements) != null) { "Cannot verify the reading position" }
+        val visible = visibleEntities(rows, elements, cutoff, wholeBook).associateBy { it.id }
+        val source = requireNotNull(visible[sourceId]) { "Choose two visible saved entries" }
+        require(sourceId != targetId && visible.containsKey(targetId)) { "Choose two different visible saved entries" }
+        val previous = rows.singleOrNull { it.id == linkId }
+        if (previous != null) {
+            require(previous.kind == RELATIONSHIP && !previous.deleted &&
+                previous.entityId == sourceId && previous.targetId == targetId &&
+                visibleLinks(rows, elements, cutoff, wholeBook).any { it.record.id == linkId }) { "Connection is unavailable" }
+        }
+        val scoped = previous?.let { moveScope(it, sourceId, boundary, wholeBook, elements) }
+        val link = CodexNote(linkId, sourceId, source.entityName, RELATIONSHIP, detail.trim(),
+            scoped?.boundary ?: boundary, scoped?.wholeBookOnly ?: wholeBook,
+            created = previous?.created ?: now, modified = if (previous == null) now else maxOf(now, previous.modified + 1),
+            label = label.trim(), targetId = targetId)
+        return (rows.filterNot { it.id == linkId } + link).also { encode(it) }
+    }
+
+    fun deleteLinkRows(rows: List<CodexNote>, linkId: String, elements: List<IndexedTextElement>,
+                       cutoff: ReadingCutoff?, wholeBook: Boolean, now: Long): List<CodexNote> {
+        require(visibleLinks(rows, elements, cutoff, wholeBook).any { it.record.id == linkId }) { "Connection is unavailable" }
+        return rows.map { if (it.id == linkId) it.copy(deleted = true, label = "", text = "",
+            modified = maxOf(now, it.modified + 1)) else it }.also { encode(it) }
     }
 
     // Only an explicit, exact-ID adoption may move old notes. No fuzzy
@@ -190,7 +243,8 @@ internal object PersonalCodexRules {
             val old = rows[row.id]
             if (old == null) { rows[row.id] = row; continue }
             if (old == row) continue
-            require((old.kind == ENTITY) == (row.kind == ENTITY)) { "Conflicting Codex record identity" }
+            require((old.kind == ENTITY) == (row.kind == ENTITY) && (old.kind == RELATIONSHIP) == (row.kind == RELATIONSHIP)) { "Conflicting Codex record identity" }
+            if (row.kind == RELATIONSHIP) require(old.entityId == row.entityId && old.targetId == row.targetId) { "Conflicting connection endpoints" }
             val winner = if (old.modified > row.modified || (old.modified == row.modified && (old.deleted || !row.deleted))) old else row
             val loser = if (winner == old) row else old
             rows[row.id] = winner
@@ -206,10 +260,16 @@ internal object PersonalCodexRules {
     private fun validate(row: CodexNote) {
         require(UUID.fromString(row.id).toString() == row.id)
         require(row.entityId.isNotBlank() && row.entityId.length <= 500 && row.entityName.length in 1..500)
-        require((row.kind in kinds || row.kind == ENTITY) && row.text.length <= MAX_TEXT && row.excerpt.length <= MarkRules.MAX_EXCERPT)
-        require(row.deleted || row.text.isNotBlank() || row.excerpt.isNotBlank())
-        require(row.label.length <= MAX_LABEL && (row.label.isBlank() || row.kind == ATTRIBUTE || row.kind == ENTITY))
+        require((row.kind in kinds || row.kind == ENTITY || row.kind == RELATIONSHIP) && row.text.length <= MAX_TEXT && row.excerpt.length <= MarkRules.MAX_EXCERPT)
+        require(row.deleted || row.kind == RELATIONSHIP || row.text.isNotBlank() || row.excerpt.isNotBlank())
+        require(row.label.length <= MAX_LABEL && (row.label.isBlank() || row.kind == ATTRIBUTE || row.kind == ENTITY || row.kind == RELATIONSHIP))
         require(row.originId.length <= 500 && (row.originId.isBlank() || row.kind == ENTITY))
+        require(row.targetId.isBlank() || row.kind == RELATIONSHIP)
+        if (row.kind == RELATIONSHIP) {
+            require(UUID.fromString(row.entityId).toString() == row.entityId && UUID.fromString(row.targetId).toString() == row.targetId)
+            require(row.id != row.entityId && row.id != row.targetId && row.entityId != row.targetId)
+            require(row.sourceLocator.isBlank() && row.excerpt.isBlank() && (row.deleted || row.label.isNotBlank()))
+        }
         if (row.kind == ENTITY) {
             require(row.id == row.entityId && row.sourceLocator.isBlank() && row.excerpt.isBlank())
             require(row.deleted || (row.entityName.isNotBlank() && row.entityName.length <= MAX_ENTITY_NAME &&
@@ -244,7 +304,7 @@ internal object PersonalCodexRules {
                     .put("selector", b.selector ?: JSONObject.NULL))
                 .put("sourceLocator", row.sourceLocator).put("excerpt", row.excerpt)
                 .put("created", row.created).put("modified", row.modified).put("deleted", row.deleted)
-                .apply { if (row.label.isNotBlank()) put("label", row.label); if (row.originId.isNotBlank()) put("originId", row.originId) })
+                .apply { if (row.label.isNotBlank()) put("label", row.label); if (row.originId.isNotBlank()) put("originId", row.originId); if (row.targetId.isNotBlank()) put("targetId", row.targetId) })
         }
         return array.toString().also { require(it.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "Codex note storage limit reached" } }
     }
@@ -261,7 +321,7 @@ internal object PersonalCodexRules {
             CodexNote(j.getString("id"), j.getString("entityId"), j.getString("entityName"),
                 j.getString("kind"), j.getString("text"), b, j.getBoolean("wholeBookOnly"),
                 j.optString("sourceLocator"), j.optString("excerpt"), j.getLong("created"), j.getLong("modified"),
-                j.optBoolean("deleted"), j.optString("label"), j.optString("originId")).also { validate(it) }
+                j.optBoolean("deleted"), j.optString("label"), j.optString("originId"), j.optString("targetId")).also { validate(it) }
         }
         require(rows.distinctBy { it.id }.size == rows.size)
         return rows
@@ -283,10 +343,10 @@ internal class PersonalCodexStore(private val prefs: SharedPreferences, bookId: 
     }
 
     fun put(note: CodexNote) = synchronized(lock) {
-        require(note.kind != PersonalCodexRules.ENTITY)
+        require(note.kind in PersonalCodexRules.kinds)
         val rows = list()
         val previous = rows.firstOrNull { it.id == note.id }
-        require(previous?.deleted != true && previous?.kind != PersonalCodexRules.ENTITY) { "Note cannot be changed" }
+        require(previous?.deleted != true && (previous == null || previous.kind in PersonalCodexRules.kinds)) { "Note cannot be changed" }
         val next = if (previous == null) note else note.copy(created = previous.created,
             modified = maxOf(note.modified, previous.modified + 1))
         save(rows.filterNot { it.id == note.id } + next)
@@ -294,7 +354,7 @@ internal class PersonalCodexStore(private val prefs: SharedPreferences, bookId: 
 
     fun remove(noteId: String) = synchronized(lock) {
         val rows = list()
-        require(rows.any { it.id == noteId && !it.deleted && it.kind != PersonalCodexRules.ENTITY })
+        require(rows.any { it.id == noteId && !it.deleted && it.kind in PersonalCodexRules.kinds })
         save(rows.map { if (it.id == noteId) it.copy(deleted = true, text = "", excerpt = "", sourceLocator = "", label = "",
             modified = maxOf(System.currentTimeMillis(), it.modified + 1)) else it })
     }
@@ -320,6 +380,16 @@ internal class PersonalCodexStore(private val prefs: SharedPreferences, bookId: 
         rows.single { it.id == entityId }
     }
 
+    fun saveLink(linkId: String?, sourceId: String, targetId: String, label: String, detail: String,
+                 elements: List<IndexedTextElement>, cutoff: ReadingCutoff?, wholeBook: Boolean) = synchronized(lock) {
+        save(PersonalCodexRules.saveLinkRows(list(), linkId ?: UUID.randomUUID().toString(), sourceId, targetId,
+            label, detail, elements, cutoff, wholeBook, System.currentTimeMillis()))
+    }
+
+    fun removeLink(linkId: String, elements: List<IndexedTextElement>, cutoff: ReadingCutoff?, wholeBook: Boolean) = synchronized(lock) {
+        save(PersonalCodexRules.deleteLinkRows(list(), linkId, elements, cutoff, wholeBook, System.currentTimeMillis()))
+    }
+
     /** Preserve original entity label and spoiler boundary when the user explicitly merges entities. */
     fun move(from: String, to: String, boundary: CodexBoundary?, wholeBook: Boolean, elements: List<IndexedTextElement>) = synchronized(lock) {
         require(from != to && to.isNotBlank())
@@ -334,7 +404,7 @@ internal class PersonalCodexStore(private val prefs: SharedPreferences, bookId: 
 
     fun reassign(noteId: String, to: String, boundary: CodexBoundary?, wholeBook: Boolean, elements: List<IndexedTextElement>) = synchronized(lock) {
         val rows = list()
-        require(rows.any { it.id == noteId && !it.deleted && it.kind != PersonalCodexRules.ENTITY })
+        require(rows.any { it.id == noteId && !it.deleted && it.kind in PersonalCodexRules.kinds })
         save(rows.map { if (it.id == noteId) PersonalCodexRules.moveScope(it, to, boundary, wholeBook, elements)
             .copy(modified = maxOf(System.currentTimeMillis(), it.modified + 1)) else it })
     }

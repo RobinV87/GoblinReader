@@ -177,6 +177,89 @@ class PersonalCodexTest {
         assertEquals(merged, PersonalCodexRules.merge(merged, listOf(concurrent)))
     }
 
+    private val targetId = "550e8400-e29b-41d4-a716-446655440020"
+    private val linkId = "550e8400-e29b-41d4-a716-446655440021"
+    private fun endpoints(): List<CodexNote> = listOf(
+        entity(scope(0)),
+        entity(scope(1)).copy(id = targetId, entityId = targetId, entityName = "Carl", text = "Carl")
+    )
+
+    @Test fun linkIsDirectedAndBothProfilesSeeTheSameRecord() {
+        val rows = PersonalCodexRules.saveLinkRows(endpoints(), linkId, entityId, targetId,
+            "is friend of", "", elements, scope(1), false, 10)
+        val link = PersonalCodexRules.visibleLinks(rows, elements, scope(1), false).single()
+        assertEquals(entityId, link.source.id)
+        assertEquals(targetId, link.target.id)
+        assertEquals("is friend of", link.record.label)
+        assertEquals(listOf(link), PersonalCodexRules.visibleLinks(rows, elements, scope(1), false, entityId))
+        assertEquals(listOf(link), PersonalCodexRules.visibleLinks(rows, elements, scope(1), false, targetId))
+        assertTrue(PersonalCodexRules.visibleLinks(rows, elements, scope(0), false).isEmpty())
+        assertFalse(PersonalCodexRules.belongs(link.record, entityId))
+        assertEquals(rows, PersonalCodexRules.decode(PersonalCodexRules.encode(rows)))
+    }
+
+    @Test fun hiddenMissingOrRenamedEndpointCannotRevealLink() {
+        val rows = PersonalCodexRules.saveLinkRows(endpoints(), linkId, entityId, targetId,
+            "is ally of", "My observation", elements, scope(1), false, 10)
+        val renamed = PersonalCodexRules.editEntityRows(rows, targetId, "New name", "Character",
+            PersonalCodexRules.boundary(elements, scope(2)), false, elements, 11)
+        assertTrue(PersonalCodexRules.visibleLinks(renamed, elements, scope(1), false).isEmpty())
+        assertEquals("New name", PersonalCodexRules.visibleLinks(renamed, elements, scope(2), false).single().target.entityName)
+        assertTrue(PersonalCodexRules.visibleLinks(rows.filterNot { it.id == targetId }, elements, scope(2), false).isEmpty())
+        val hidden = rows.map { if (it.id == targetId) it.copy(wholeBookOnly = true) else it }
+        assertTrue(PersonalCodexRules.visibleLinks(hidden, elements, scope(2), false).isEmpty())
+        assertEquals(1, PersonalCodexRules.visibleLinks(hidden, elements, null, true).size)
+    }
+
+    @Test fun editedLinkAdvancesBoundaryAndCannotChangeEndpoints() {
+        val rows = PersonalCodexRules.saveLinkRows(endpoints(), linkId, entityId, targetId,
+            "knows", "", elements, scope(1), false, 10)
+        val edited = PersonalCodexRules.saveLinkRows(rows, linkId, entityId, targetId,
+            "is mentor of", "A later discovery", elements, scope(2), false, 11)
+        assertTrue(PersonalCodexRules.visibleLinks(edited, elements, scope(1), false).isEmpty())
+        assertEquals("is mentor of", PersonalCodexRules.visibleLinks(edited, elements, scope(2), false).single().record.label)
+        assertThrows(IllegalArgumentException::class.java) {
+            PersonalCodexRules.saveLinkRows(rows, linkId, targetId, entityId, "knows", "", elements, scope(2), false, 12)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            PersonalCodexRules.saveLinkRows(endpoints(), linkId, entityId, targetId, "knows", "", elements, scope(0), false, 10)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            PersonalCodexRules.saveLinkRows(endpoints(), linkId, entityId, entityId, "knows", "", elements, scope(1), false, 10)
+        }
+    }
+
+    @Test fun backupRoundTripAndDeletionRetainEndpointsAndPreventOldLinkResurrection() {
+        val rows = PersonalCodexRules.saveLinkRows(endpoints(), linkId, entityId, targetId,
+            "serves", "", elements, scope(1), false, 10)
+        val key = "codexNotes:$bookId"
+        val backup = BackupPreferences.export(mapOf(key to PersonalCodexRules.encode(rows)))
+        val restored = BackupPreferences.plan(emptyMap<String, Any>(), backup)[key] as String
+        assertEquals(rows, PersonalCodexRules.decode(restored))
+        val deleted = PersonalCodexRules.deleteLinkRows(rows, linkId, elements, scope(2), false, 11)
+        val merged = PersonalCodexRules.decode(PersonalCodexRules.mergeBackup(PersonalCodexRules.encode(deleted), restored))
+        assertTrue(merged.single { it.id == linkId }.deleted)
+        assertTrue(PersonalCodexRules.visibleLinks(merged, elements, scope(2), false).isEmpty())
+        assertEquals(endpoints(), merged.filter { it.kind == PersonalCodexRules.ENTITY })
+        assertEquals(merged, PersonalCodexRules.merge(merged, rows))
+    }
+
+    @Test fun wholeBookLinksAndMalformedRecordsStayOutOfShieldedViews() {
+        val rows = PersonalCodexRules.saveLinkRows(endpoints(), linkId, entityId, targetId,
+            "is enemy of", "", elements, null, true, 10)
+        assertTrue(PersonalCodexRules.visibleLinks(rows, elements, scope(2), false).isEmpty())
+        val link = PersonalCodexRules.visibleLinks(rows, elements, null, true).single().record
+        assertThrows(IllegalArgumentException::class.java) {
+            PersonalCodexRules.encode(listOf(link.copy(targetId = entityId)))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            PersonalCodexRules.encode(listOf(link.copy(label = "")))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            PersonalCodexRules.merge(listOf(link), listOf(link.copy(targetId = "550e8400-e29b-41d4-a716-446655440099")))
+        }
+    }
+
     @Test fun invalidNotesCannotBeImported() {
         assertTrue(PersonalCodexRules.isKey("codexNotes:$bookId"))
         assertFalse(PersonalCodexRules.isKey("codexNotes:bad"))

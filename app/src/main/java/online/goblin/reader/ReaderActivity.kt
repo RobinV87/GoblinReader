@@ -1892,6 +1892,7 @@ class ReaderActivity : FragmentActivity() {
                 }
                 val entity = BrainEntity(saved.id, saved.entityName, BrainEntityType.UNKNOWN, 1.0)
                 addPersonalCodexSection(layout, dialog, entity, anchor, cutoff, wholeBook)
+                addCodexRelationships(layout, dialog, saved, anchor, cutoff, wholeBook, snapshot.elements)
                 val matches = withContext(Dispatchers.Default) {
                     ReaderSearch.search(snapshot.elements, saved.entityName, cutoff, wholeBook, limit = 1000,
                         options = SearchOptions(includePartial = false, includeFuzzy = false, includeAliases = false))
@@ -1920,6 +1921,193 @@ class ReaderActivity : FragmentActivity() {
             catch (e: Exception) { if (dialog.isShowing) { layout.removeAllViews(); layout.addView(codexText(e.message ?: "Unable to open entry")) } }
         }
         dialog.setOnDismissListener { job.cancel() }
+    }
+
+    private fun addCodexRelationships(layout: LinearLayout, dialog: AlertDialog, entity: CodexNote,
+                                      anchor: Locator?, cutoff: ReadingCutoff?, wholeBook: Boolean,
+                                      elements: List<IndexedTextElement>) {
+        codexSection(layout, "Relationships")
+        layout.addView(codexText("Your own directed connections between saved entries. Nothing is inferred.", 13f, muted = true))
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        layout.addView(body)
+        var refreshJob: Job? = null
+        fun refresh() {
+            refreshJob?.cancel()
+            refreshJob = lifecycleScope.launch {
+                try {
+                    val links = withContext(Dispatchers.IO) {
+                        PersonalCodexRules.visibleLinks(personalCodex().list(), elements, cutoff, wholeBook, entity.id)
+                    }
+                    if (!dialog.isShowing) return@launch
+                    body.removeAllViews()
+                    if (links.isEmpty()) body.addView(codexText("No connections visible at this reading position.", 14f, muted = true))
+                    links.forEach { link ->
+                        codexRelationshipCard(body, dialog, link, entity.id, anchor, cutoff, wholeBook, elements) { refresh() }
+                    }
+                    styleBrainContent(body)
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    if (dialog.isShowing) {
+                        body.removeAllViews()
+                        body.addView(codexText(e.message ?: "Unable to load relationships"))
+                    }
+                }
+            }
+        }
+        lexiconAction(layout, "+ Add relationship") {
+            lifecycleScope.launch {
+                try {
+                    val targets = withContext(Dispatchers.IO) {
+                        PersonalCodexRules.visibleEntities(personalCodex().list(), elements, cutoff, wholeBook)
+                            .filter { it.id != entity.id }
+                    }
+                    if (!dialog.isShowing) return@launch
+                    if (targets.isEmpty()) {
+                        readerDialog().setTitle("Save another Codex entry")
+                            .setMessage("Connections need two saved entries in the current reading scope.")
+                            .setNegativeButton("Cancel", null)
+                            .setPositiveButton("Create entry") { _, _ ->
+                                showCodexEntityEditor(anchor, cutoff, wholeBook) { target ->
+                                    if (dialog.isShowing) showCodexLinkEditor(entity, target, null, elements, cutoff, wholeBook) { refresh() }
+                                }
+                            }.show()
+                    } else {
+                        showCodexLinkPicker(targets) { target ->
+                            if (dialog.isShowing) showCodexLinkEditor(entity, target, null, elements, cutoff, wholeBook) { refresh() }
+                        }
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { Toast.makeText(this@ReaderActivity, e.message ?: "Unable to choose an entry", Toast.LENGTH_LONG).show() }
+            }
+        }
+        refresh()
+    }
+
+    private fun showCodexLinkPicker(entries: List<CodexNote>, selected: (CodexNote) -> Unit) {
+        val layout = lexiconLayout()
+        val search = EditText(readerUiContext()).apply { hint = "Search saved entries"; isSingleLine = true }
+        layout.addView(search)
+        val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        layout.addView(results)
+        val dialog = lexiconDialog("Connect to entry", layout)
+        fun render() {
+            results.removeAllViews()
+            val q = BookBrain.normalize(search.text.toString())
+            val matches = entries.filter { q.isBlank() || BookBrain.normalize(it.entityName).contains(q) ||
+                BookBrain.normalize(it.label).contains(q) }
+            if (matches.isEmpty()) results.addView(codexText("No matching saved entries.", 14f, muted = true))
+            matches.take(100).forEach { entry ->
+                lexiconAction(results, entry.entityName + " · " + entry.label) {
+                    dialog.dismiss(); selected(entry)
+                }
+            }
+            if (matches.size > 100) results.addView(codexText("Search to narrow down more entries.", 12f, muted = true))
+            styleBrainContent(results)
+        }
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { render() }
+            override fun afterTextChanged(s: android.text.Editable?) = Unit
+        })
+        render()
+    }
+
+    private fun showCodexLinkEditor(source: CodexNote, target: CodexNote, existing: CodexNote?,
+                                    elements: List<IndexedTextElement>, cutoff: ReadingCutoff?, wholeBook: Boolean,
+                                    saved: () -> Unit) {
+        val layout = lexiconLayout()
+        layout.addView(dialogText(source.entityName + " → " + target.entityName, 18f, bold = true))
+        layout.addView(codexText(if (wholeBook) "Whole-book connection · hidden by the spoiler shield"
+            else "Saved at this reading position. Both entries must remain visible.", 13f, muted = true))
+        val label = EditText(readerUiContext()).apply {
+            hint = "Relationship (e.g. serves, is sibling of)"
+            isSingleLine = true
+            filters = arrayOf(android.text.InputFilter.LengthFilter(PersonalCodexRules.MAX_LABEL))
+            setText(existing?.label.orEmpty())
+        }
+        layout.addView(label)
+        lexiconAction(layout, "Choose relationship type") {
+            val choices = PersonalCodexRules.relationshipLabels
+            readerDialog().setTitle("Relationship").setItems(choices.toTypedArray()) { _, index ->
+                label.setText(choices[index])
+            }.setNegativeButton("Cancel", null).show()
+        }
+        val detail = EditText(readerUiContext()).apply {
+            hint = "Your explanation or observation (optional)"
+            minLines = 3
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            filters = arrayOf(android.text.InputFilter.LengthFilter(PersonalCodexRules.MAX_TEXT))
+            setText(existing?.text.orEmpty())
+        }
+        layout.addView(detail)
+        val error = codexText("", 13f, muted = true)
+        layout.addView(error)
+        val editor = readerDialog().setCustomTitle(brainDialogTitle(if (existing == null) "New relationship" else "Edit relationship"))
+            .setView(ScrollView(this).apply { addView(layout) })
+            .setPositiveButton("Save", null).setNegativeButton("Cancel", null).create()
+        showBrainDialog(editor, layout)
+        editor.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val type = label.text.toString().trim()
+            val note = detail.text.toString().trim()
+            if (type.isBlank()) { error.text = "Enter a relationship type."; return@setOnClickListener }
+            editor.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
+            editor.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled = false
+            editor.setCancelable(false)
+            lifecycleScope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        personalCodex().saveLink(existing?.id, source.id, target.id, type, note, elements, cutoff, wholeBook)
+                    }
+                    editor.dismiss(); saved()
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    error.text = e.message ?: "Unable to save relationship"
+                    editor.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = true
+                    editor.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled = true
+                    editor.setCancelable(true)
+                }
+            }
+        }
+    }
+
+    private fun codexRelationshipCard(parent: LinearLayout, dialog: AlertDialog, link: CodexLink,
+                                      currentId: String?, anchor: Locator?, cutoff: ReadingCutoff?, wholeBook: Boolean,
+                                      elements: List<IndexedTextElement>, refresh: () -> Unit) {
+        val row = link.record
+        val card = lexiconLayout().apply { background = brainSurface(); setPadding(dp(12), dp(10), dp(12), dp(8)) }
+        card.addView(codexText(link.source.entityName + " → " + link.target.entityName, 12f, muted = true))
+        card.addView(dialogText(link.source.entityName + " " + row.label + " " + link.target.entityName, 16f, bold = true))
+        card.addView(codexText(if (row.wholeBookOnly) "Whole-book connection" else row.boundary?.chapter.orEmpty(), 12f, muted = true))
+        if (row.text.isNotBlank()) card.addView(codexText(row.text, 14f))
+        listOf(link.source, link.target).filter { it.id != currentId }.forEach { entry ->
+            lexiconAction(card, "Open " + entry.entityName) {
+                dialog.dismiss()
+                showSavedCodexEntity(entry.id, anchor, cutoff, wholeBook)
+            }
+        }
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        actions.addView(Button(readerUiContext()).apply {
+            text = "Edit"
+            setOnClickListener { showCodexLinkEditor(link.source, link.target, row, elements, cutoff, wholeBook, refresh) }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        actions.addView(Button(readerUiContext()).apply {
+            text = "Delete"
+            setOnClickListener {
+                readerDialog().setTitle("Delete relationship?")
+                    .setMessage("Only this connection will be removed. Both saved entries and their notes remain.")
+                    .setNegativeButton("Cancel", null).setPositiveButton("Delete") { _, _ ->
+                        lifecycleScope.launch {
+                            try {
+                                withContext(Dispatchers.IO) { personalCodex().removeLink(row.id, elements, cutoff, wholeBook) }
+                                refresh()
+                            } catch (e: CancellationException) { throw e }
+                            catch (e: Exception) { Toast.makeText(this@ReaderActivity, e.message ?: "Unable to delete relationship", Toast.LENGTH_LONG).show() }
+                        }
+                    }.show()
+            }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        card.addView(actions)
+        parent.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
     }
 
     private fun showCodexAttachmentPicker(anchor: Locator) {
@@ -2199,7 +2387,7 @@ class ReaderActivity : FragmentActivity() {
                 try {
                     val candidates = withContext(Dispatchers.IO) {
                         val shield = PersonalCodexRules.Shield(elements, cutoff, wholeBook)
-                        personalCodex().list().filter { it.kind != PersonalCodexRules.ENTITY && it.entityId != entity.id && shield.visible(it) }.sortedByDescending { it.modified }.take(100)
+                        personalCodex().list().filter { it.kind in PersonalCodexRules.kinds && it.entityId != entity.id && shield.visible(it) }.sortedByDescending { it.modified }.take(100)
                     }
                     if (!dialog.isShowing) return@launch
                     if (candidates.isEmpty()) Toast.makeText(this@ReaderActivity, "No other visible notes to reassign", Toast.LENGTH_SHORT).show()
@@ -2245,9 +2433,12 @@ class ReaderActivity : FragmentActivity() {
                 try {
                     val snapshot = ensureBrainIndex()
                     val cutoff = currentCutoff(snapshot.elements, currentLocator, null)
-                    val rows = withContext(Dispatchers.IO) {
+                    val (rows, links) = withContext(Dispatchers.IO) {
+                        val all = personalCodex().list()
                         val shield = PersonalCodexRules.Shield(snapshot.elements, cutoff, wholeBook)
-                        personalCodex().list().filter(shield::visible).sortedByDescending { it.modified }
+                        all.filter { it.kind != PersonalCodexRules.RELATIONSHIP && shield.visible(it) }
+                            .sortedByDescending { it.modified } to
+                            PersonalCodexRules.visibleLinks(all, snapshot.elements, cutoff, wholeBook)
                     }
                     if (!dialog.isShowing) return@launch
                     results.removeAllViews()
@@ -2259,7 +2450,11 @@ class ReaderActivity : FragmentActivity() {
                             dialog.dismiss(); showSavedCodexEntity(row.id, currentLocator, cutoff, wholeBook)
                         } }
                     }
-                    val notes = rows.filter { it.kind != PersonalCodexRules.ENTITY }
+                    if (links.isNotEmpty()) {
+                        codexSection(results, "My relationships")
+                        links.forEach { link -> codexRelationshipCard(results, dialog, link, null, currentLocator, cutoff, wholeBook, snapshot.elements) { refresh() } }
+                    }
+                    val notes = rows.filter { it.kind in PersonalCodexRules.kinds }
                     if (notes.isNotEmpty()) codexSection(results, "My journal")
                     notes.forEach { row -> codexNoteCard(results, dialog, row, null, cutoff, wholeBook, true) { refresh() } }
                     styleBrainContent(layout)
