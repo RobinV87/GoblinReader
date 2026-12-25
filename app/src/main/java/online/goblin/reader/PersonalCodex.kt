@@ -30,6 +30,7 @@ internal data class CodexNote(
     val modified: Long,
     val deleted: Boolean = false,
     val label: String = "",
+    val originId: String = "",
 )
 
 internal object PersonalCodexRules {
@@ -38,6 +39,9 @@ internal object PersonalCodexRules {
     const val THEORY = "theory"
     const val DESCRIPTION = "description"
     const val ATTRIBUTE = "attribute"
+    const val ENTITY = "entity"
+    const val MAX_ENTITY_NAME = 200
+    val entityCategories = listOf("Character", "Location", "Organisation", "Faction", "Object", "Species", "Concept", "Other")
     const val MAX_LABEL = 100
     const val MAX_TEXT = 12000
     const val MAX_ROWS = 1500
@@ -143,7 +147,42 @@ internal object PersonalCodexRules {
     }
 
     /** Entity associations change only via explicit user action; no future aliases are inferred. */
-    fun belongs(row: CodexNote, entityId: String): Boolean = row.entityId == entityId
+    fun belongs(row: CodexNote, entityId: String): Boolean = row.kind != ENTITY && row.entityId == entityId
+
+    fun visibleEntities(rows: List<CodexNote>, elements: List<IndexedTextElement>, cutoff: ReadingCutoff?, wholeBook: Boolean): List<CodexNote> {
+        val shield = Shield(elements, cutoff, wholeBook)
+        return rows.filter { it.kind == ENTITY && shield.visible(it) }.sortedBy { it.entityName.lowercase(java.util.Locale.ROOT) }
+    }
+
+    // Only an explicit, exact-ID adoption may move old notes. No fuzzy
+    // matching after reindexing, and no dependence on the generated graph.
+    fun adoptedEntity(visible: List<CodexNote>, originId: String): CodexNote? =
+        visible.filter { it.kind == ENTITY && !it.deleted && it.originId.isNotBlank() && it.originId == originId }.singleOrNull()
+
+    fun createEntityRows(rows: List<CodexNote>, entity: CodexNote, description: CodexNote?,
+                         elements: List<IndexedTextElement>): List<CodexNote> {
+        require(entity.kind == ENTITY && !entity.deleted && rows.none { it.id == entity.id })
+        require(entity.originId.isBlank() || rows.none { it.kind == ENTITY && !it.deleted && it.originId == entity.originId }) {
+            "A saved entry already uses this suggestion. Open it from your journal when available."
+        }
+        require(description == null || (description.kind == DESCRIPTION && description.entityId == entity.id))
+        val moved = if (entity.originId.isBlank()) rows else rows.map { row ->
+            if (!row.deleted && belongs(row, entity.originId))
+                moveScope(row, entity.id, entity.boundary, entity.wholeBookOnly, elements)
+                    .copy(modified = maxOf(entity.modified, row.modified + 1))
+            else row
+        }
+        return (moved + entity + listOfNotNull(description)).also { encode(it) }
+    }
+
+    fun editEntityRows(rows: List<CodexNote>, entityId: String, name: String, category: String,
+                       boundary: CodexBoundary?, wholeBook: Boolean, elements: List<IndexedTextElement>, now: Long): List<CodexNote> {
+        val previous = rows.single { it.id == entityId && it.kind == ENTITY && !it.deleted }
+        val scoped = moveScope(previous, previous.id, boundary, wholeBook, elements)
+        val edited = scoped.copy(entityName = name, text = name, label = category,
+            modified = maxOf(now, previous.modified + 1))
+        return rows.map { if (it.id == entityId) edited else it }.also { encode(it) }
+    }
 
     fun merge(local: List<CodexNote>, incoming: List<CodexNote>): List<CodexNote> {
         val rows = local.associateBy { it.id }.toMutableMap()
@@ -157,7 +196,7 @@ internal object PersonalCodexRules {
             // Retain a same-timestamp concurrent edit, but don't duplicate older backup revisions.
             if (winner.modified == loser.modified && !winner.deleted && !loser.deleted) {
                 val copyId = UUID.nameUUIDFromBytes(encode(listOf(loser)).toByteArray(Charsets.UTF_8)).toString()
-                rows.putIfAbsent(copyId, loser.copy(id = copyId))
+                rows.putIfAbsent(copyId, if (loser.kind == ENTITY) loser.copy(id = copyId, entityId = copyId, originId = "") else loser.copy(id = copyId))
             }
         }
         return rows.values.toList()
@@ -166,9 +205,15 @@ internal object PersonalCodexRules {
     private fun validate(row: CodexNote) {
         require(UUID.fromString(row.id).toString() == row.id)
         require(row.entityId.isNotBlank() && row.entityId.length <= 500 && row.entityName.length in 1..500)
-        require(row.kind in kinds && row.text.length <= MAX_TEXT && row.excerpt.length <= MarkRules.MAX_EXCERPT)
+        require((row.kind in kinds || row.kind == ENTITY) && row.text.length <= MAX_TEXT && row.excerpt.length <= MarkRules.MAX_EXCERPT)
         require(row.deleted || row.text.isNotBlank() || row.excerpt.isNotBlank())
-        require(row.label.length <= MAX_LABEL && (row.label.isBlank() || row.kind == ATTRIBUTE))
+        require(row.label.length <= MAX_LABEL && (row.label.isBlank() || row.kind == ATTRIBUTE || row.kind == ENTITY))
+        require(row.originId.length <= 500 && (row.originId.isBlank() || row.kind == ENTITY))
+        if (row.kind == ENTITY) {
+            require(row.id == row.entityId && row.sourceLocator.isBlank() && row.excerpt.isBlank())
+            require(row.deleted || (row.entityName.isNotBlank() && row.entityName.length <= MAX_ENTITY_NAME &&
+                row.text == row.entityName && row.label.isNotBlank()))
+        }
         require(row.deleted || row.kind != ATTRIBUTE || (row.label.isNotBlank() && row.text.isNotBlank()))
         require(row.deleted || row.kind != DESCRIPTION || row.text.isNotBlank())
         require(row.created >= 0 && row.modified >= row.created && row.modified < Long.MAX_VALUE)
@@ -198,7 +243,7 @@ internal object PersonalCodexRules {
                     .put("selector", b.selector ?: JSONObject.NULL))
                 .put("sourceLocator", row.sourceLocator).put("excerpt", row.excerpt)
                 .put("created", row.created).put("modified", row.modified).put("deleted", row.deleted)
-                .apply { if (row.label.isNotBlank()) put("label", row.label) })
+                .apply { if (row.label.isNotBlank()) put("label", row.label); if (row.originId.isNotBlank()) put("originId", row.originId) })
         }
         return array.toString().also { require(it.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "Codex note storage limit reached" } }
     }
@@ -215,7 +260,7 @@ internal object PersonalCodexRules {
             CodexNote(j.getString("id"), j.getString("entityId"), j.getString("entityName"),
                 j.getString("kind"), j.getString("text"), b, j.getBoolean("wholeBookOnly"),
                 j.optString("sourceLocator"), j.optString("excerpt"), j.getLong("created"), j.getLong("modified"),
-                j.optBoolean("deleted"), j.optString("label")).also { validate(it) }
+                j.optBoolean("deleted"), j.optString("label"), j.optString("originId")).also { validate(it) }
         }
         require(rows.distinctBy { it.id }.size == rows.size)
         return rows
@@ -237,9 +282,10 @@ internal class PersonalCodexStore(private val prefs: SharedPreferences, bookId: 
     }
 
     fun put(note: CodexNote) = synchronized(lock) {
+        require(note.kind != PersonalCodexRules.ENTITY)
         val rows = list()
         val previous = rows.firstOrNull { it.id == note.id }
-        require(previous?.deleted != true) { "Note has been deleted" }
+        require(previous?.deleted != true && previous?.kind != PersonalCodexRules.ENTITY) { "Note cannot be changed" }
         val next = if (previous == null) note else note.copy(created = previous.created,
             modified = maxOf(note.modified, previous.modified + 1))
         save(rows.filterNot { it.id == note.id } + next)
@@ -247,9 +293,30 @@ internal class PersonalCodexStore(private val prefs: SharedPreferences, bookId: 
 
     fun remove(noteId: String) = synchronized(lock) {
         val rows = list()
-        require(rows.any { it.id == noteId && !it.deleted })
+        require(rows.any { it.id == noteId && !it.deleted && it.kind != PersonalCodexRules.ENTITY })
         save(rows.map { if (it.id == noteId) it.copy(deleted = true, text = "", excerpt = "", sourceLocator = "", label = "",
             modified = maxOf(System.currentTimeMillis(), it.modified + 1)) else it })
+    }
+
+    fun createEntity(name: String, category: String, originId: String, description: String,
+                     boundary: CodexBoundary?, wholeBook: Boolean, elements: List<IndexedTextElement>): CodexNote = synchronized(lock) {
+        val uid = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        val entity = CodexNote(uid, uid, name, PersonalCodexRules.ENTITY, name, boundary, wholeBook,
+            created = now, modified = now, label = category, originId = originId)
+        val note = description.takeIf { it.isNotBlank() }?.let {
+            CodexNote(UUID.randomUUID().toString(), uid, name, PersonalCodexRules.DESCRIPTION, it,
+                boundary, wholeBook, created = now, modified = now)
+        }
+        save(PersonalCodexRules.createEntityRows(list(), entity, note, elements))
+        entity
+    }
+
+    fun editEntity(entityId: String, name: String, category: String, boundary: CodexBoundary?,
+                   wholeBook: Boolean, elements: List<IndexedTextElement>): CodexNote = synchronized(lock) {
+        val rows = PersonalCodexRules.editEntityRows(list(), entityId, name, category, boundary, wholeBook, elements, System.currentTimeMillis())
+        save(rows)
+        rows.single { it.id == entityId }
     }
 
     /** Preserve original entity label and spoiler boundary when the user explicitly merges entities. */
@@ -258,7 +325,7 @@ internal class PersonalCodexStore(private val prefs: SharedPreferences, bookId: 
         val rows = list()
         val now = System.currentTimeMillis()
         val updated = rows.map {
-            if (!it.deleted && it.entityId == from)
+            if (!it.deleted && PersonalCodexRules.belongs(it, from))
                 PersonalCodexRules.moveScope(it, to, boundary, wholeBook, elements).copy(modified = maxOf(now, it.modified + 1)) else it
         }
         if (updated != rows) save(updated)
@@ -266,7 +333,7 @@ internal class PersonalCodexStore(private val prefs: SharedPreferences, bookId: 
 
     fun reassign(noteId: String, to: String, boundary: CodexBoundary?, wholeBook: Boolean, elements: List<IndexedTextElement>) = synchronized(lock) {
         val rows = list()
-        require(rows.any { it.id == noteId && !it.deleted })
+        require(rows.any { it.id == noteId && !it.deleted && it.kind != PersonalCodexRules.ENTITY })
         save(rows.map { if (it.id == noteId) PersonalCodexRules.moveScope(it, to, boundary, wholeBook, elements)
             .copy(modified = maxOf(System.currentTimeMillis(), it.modified + 1)) else it })
     }
