@@ -50,6 +50,29 @@ class CodexProgressTest {
         assertEquals(BookBrain.browser(data, cutoff), BookBrain.browser(data, cutoff, onProgress = {}))
     }
 
+    @Test fun journalOnlyIndexSkipsFactAndConnectionStagesAndKeepsScopedMentions() {
+        val elements = listOf(
+            element(0, "Alan Grant works for InGen. Alan Grant met Ellie Sattler."),
+            element(1, "Ellie Sattler greeted Alan Grant."),
+            element(2, "Alan Grant was the secret heir.")
+        )
+        val events = mutableListOf<CodexProgress>()
+        val data = BookBrain.build("book", "hash", elements, emptyList(), emptyList(), onProgress = events::add, journalOnly = true)
+        assertTrue(data.facts.isEmpty())
+        assertTrue(data.edges.isEmpty())
+        assertTrue(events.none { it.stage == CodexStage.FACTS || it.stage == CodexStage.CONNECTIONS })
+        val cutoff = ReadingCutoff(1, elements[1].text.length)
+        events.clear()
+        val card = BookBrain.card(data, "Alan Grant", cutoff, onProgress = events::add)
+        assertNotNull(card.entity)
+        assertTrue(card.scopedFacts.isEmpty())
+        assertTrue(card.mentionPassages.isNotEmpty())
+        assertTrue(card.mentionPassages.none { it.text.contains("secret heir") })
+        assertTrue(card.mentionPassages.all { it.elementOrdinal != null && it.elementOrdinal!! <= 1 })
+        assertTrue(events.none { it.stage == CodexStage.FACTS || it.stage == CodexStage.CONNECTIONS })
+        assertTrue(BookBrain.card(data, "Alan Grant", null, wholeBook = true).mentionPassages.any { it.text.contains("secret heir") })
+    }
+
     @Test fun sampledWorkAlwaysIncludesCompletion() {
         val events = mutableListOf<CodexProgress>()
         for (i in 0..10001) reportCodexWork(events::add, CodexStage.FACTS, i, 10001, "passages")
