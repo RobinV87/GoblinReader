@@ -36,6 +36,44 @@ internal data class CodexNote(
 
 internal data class CodexLink(val record: CodexNote, val source: CodexNote, val target: CodexNote)
 
+/** Presentation snapshot: all counts, categories and search results derive only
+ * from the visible subset. Never search or count the raw backup records in UI. */
+internal data class CodexWikiSnapshot(
+    val entries: List<CodexNote>,
+    val links: List<CodexLink>,
+    val notes: List<CodexNote>,
+) {
+    private val byId = entries.associateBy { it.id }
+    val categories: List<Pair<String, Int>> = entries.groupBy { it.label.lowercase(java.util.Locale.ROOT) }
+        .values.map { group -> group.first().label to group.size }
+        .sortedBy { it.first.lowercase(java.util.Locale.ROOT) }
+
+    fun ownerName(note: CodexNote): String = byId[note.entityId]?.entityName ?: note.entityName
+    fun noteCount(id: String): Int = notes.count { it.entityId == id }
+    fun linkCount(id: String): Int = links.count { it.source.id == id || it.target.id == id }
+
+    private fun matches(query: String, vararg fields: String): Boolean {
+        val q = query.trim().lowercase(java.util.Locale.ROOT)
+        return q.isBlank() || fields.any { it.lowercase(java.util.Locale.ROOT).contains(q) }
+    }
+
+    fun findEntries(query: String, category: String? = null): List<CodexNote> =
+        entries.filter { (category == null || it.label.equals(category, true)) &&
+            matches(query, it.entityName, it.label) }
+
+    fun findLinks(query: String): List<CodexLink> = links.filter {
+        matches(query, it.source.entityName, it.target.entityName, it.record.label, it.record.text)
+    }
+
+    fun findNotes(query: String): List<CodexNote> = notes.filter {
+        matches(query, ownerName(it), it.entityName, it.label,
+            PersonalCodexRules.kinds[it.kind].orEmpty(), it.text, it.excerpt, it.boundary?.chapter.orEmpty())
+    }
+
+    fun recentEntries(limit: Int = 6): List<CodexNote> = entries
+        .sortedWith(compareByDescending<CodexNote> { it.modified }.thenBy { it.id }).take(limit)
+}
+
 internal object PersonalCodexRules {
     const val NOTE = "note"
     const val OBSERVATION = "observation"
@@ -205,6 +243,21 @@ internal object PersonalCodexRules {
         require(visibleLinks(rows, elements, cutoff, wholeBook).any { it.record.id == linkId }) { "Connection is unavailable" }
         return rows.map { if (it.id == linkId) it.copy(deleted = true, label = "", text = "",
             modified = maxOf(now, it.modified + 1)) else it }.also { encode(it) }
+    }
+
+    fun wikiSnapshot(rows: List<CodexNote>, elements: List<IndexedTextElement>,
+                     cutoff: ReadingCutoff?, wholeBook: Boolean): CodexWikiSnapshot {
+        val shield = Shield(elements, cutoff, wholeBook)
+        val entries = rows.filter { it.kind == ENTITY && shield.visible(it) }
+            .sortedWith(compareBy<CodexNote> { it.entityName.lowercase(java.util.Locale.ROOT) }.thenBy { it.id })
+        val permanentIds = rows.filter { it.kind == ENTITY }.map { it.id }.toSet()
+        val visibleIds = entries.map { it.id }.toSet()
+        // Legacy/orphan notes remain recoverable, but a known hidden permanent
+        // owner must not leak its profile or note contents through the dashboard.
+        val notes = rows.filter { it.kind in kinds && shield.visible(it) &&
+            (it.entityId !in permanentIds || it.entityId in visibleIds) }
+            .sortedWith(compareByDescending<CodexNote> { it.modified }.thenBy { it.id })
+        return CodexWikiSnapshot(entries, visibleLinks(rows, elements, cutoff, wholeBook), notes)
     }
 
     // Only an explicit, exact-ID adoption may move old notes. No fuzzy

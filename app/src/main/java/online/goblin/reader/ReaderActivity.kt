@@ -1444,7 +1444,9 @@ class ReaderActivity : FragmentActivity() {
         fun hide() { box.visibility = View.GONE }
     }
 
-    private fun showBookBrain() {
+    private fun showBookBrain() = showPersonalCodexJournal()
+
+    private fun showCodexSuggestions(preservedCutoff: ReadingCutoff? = null) {
         if (publication == null || navigator == null) {
             Toast.makeText(this, "Book is still opening", Toast.LENGTH_SHORT).show()
             return
@@ -1463,7 +1465,7 @@ class ReaderActivity : FragmentActivity() {
         layout.addView(statusText)
         val progressPanel = CodexProgressPanel(layout)
         layout.addView(searchInput)
-        val personalNotesButton = Button(readerUiContext()).apply { text = "My journal · notes and profiles" }
+        val personalNotesButton = Button(readerUiContext()).apply { text = "Back to my wiki" }
         layout.addView(personalNotesButton)
         val createEntry = Button(readerUiContext()).apply { text = "+ Create Codex entry" }
         layout.addView(createEntry)
@@ -1473,19 +1475,19 @@ class ReaderActivity : FragmentActivity() {
         })
         layout.addView(results)
         val dialog = readerDialog()
-            .setCustomTitle(brainDialogTitle("Living Codex"))
+            .setCustomTitle(brainDialogTitle("Discover entities"))
             .setView(ScrollView(this).apply { addView(layout) })
             .setNegativeButton("Close", null)
             .create()
         showBrainDialog(dialog, layout)
 
-        personalNotesButton.setOnClickListener { dialog.dismiss(); showPersonalCodexJournal() }
+        personalNotesButton.setOnClickListener { dialog.dismiss(); showPersonalCodexJournal(preservedCutoff = preservedCutoff) }
         createEntry.setOnClickListener {
             lifecycleScope.launch {
                 try {
                     val snapshot = ensureBrainIndex()
                     val anchor = currentLocator
-                    val cutoff = currentCutoff(snapshot.elements, anchor, null)
+                    val cutoff = preservedCutoff ?: currentCutoff(snapshot.elements, anchor, null)
                     if (!dialog.isShowing) return@launch
                     showCodexEntityEditor(anchor, cutoff, false) { saved ->
                         dialog.dismiss()
@@ -1518,7 +1520,7 @@ class ReaderActivity : FragmentActivity() {
                     val brain = ensureBrainIndex(forceRebuild)
                     tracker.report(CodexProgress(CodexStage.NAMES, detail = "Preparing spoiler-safe reading scope"))
                     val elements = indexedElements.orEmpty()
-                    val cutoff = currentCutoff(elements, currentLocator, null)
+                    val cutoff = preservedCutoff ?: currentCutoff(elements, currentLocator, null)
                     val overrides = withContext(Dispatchers.IO) { brainStore.overrides(id) }
                     val entries = withContext(Dispatchers.Default) {
                         val workContext = kotlinx.coroutines.currentCoroutineContext()
@@ -1533,27 +1535,12 @@ class ReaderActivity : FragmentActivity() {
                     val savedEntities = withContext(Dispatchers.IO) {
                         PersonalCodexRules.visibleEntities(personalCodex().list(), elements, cutoff, false)
                     }
-                    val savedMatches = savedEntities.filter {
-                        (query.isBlank() || BookBrain.normalize(it.entityName).contains(BookBrain.normalize(query))) &&
-                            (type == null || it.label.equals(codexCategory(type), ignoreCase = true) ||
-                                (type == BrainEntityType.UNKNOWN && PersonalCodexRules.entityCategories.none { category -> category.equals(it.label, true) }))
-                    }
                     val suggestions = entries.filter { PersonalCodexRules.adoptedEntity(savedEntities, it.entity.id) == null }
                     if (!dialog.isShowing) return@launch
-                    statusText.text = "Spoiler-safe up to ${cutoff?.label ?: "current page"} · " +
-                        "${savedMatches.size} saved · ${suggestions.size} suggestions"
+                    statusText.text = "Spoiler-safe up to ${cutoff?.label ?: "current page"} · ${suggestions.size} suggestions"
                     results.removeAllViews()
-                    if (savedMatches.isNotEmpty()) {
-                        codexSection(results, "My Codex entries")
-                        savedMatches.forEach { saved ->
-                            lexiconAction(results, saved.entityName + " · " + saved.label) {
-                                dialog.dismiss()
-                                showSavedCodexEntity(saved.id, currentLocator, cutoff, false)
-                            }
-                        }
-                    }
-                    if (suggestions.isEmpty() && savedMatches.isEmpty()) {
-                        results.addView(dialogText("No matching entries or suggestions in this reading scope."))
+                    if (suggestions.isEmpty()) {
+                        results.addView(dialogText("No matching suggestions in this reading scope. Your saved entries are in the wiki."))
                     }
                     if (suggestions.isNotEmpty()) codexSection(results, "Suggested entities")
                     suggestions.take(100).forEach { entry ->
@@ -1884,6 +1871,7 @@ class ReaderActivity : FragmentActivity() {
                 layout.addView(codexText(saved.label + " · My entry", 16f).apply { tag = "codex-accent" })
                 layout.addView(codexText(if (wholeBook) "Whole book · future spoilers visible"
                     else "Spoiler shield active · ${cutoff?.label ?: "current page"}", 13f, muted = true))
+                lexiconAction(layout, "Back to wiki") { dialog.dismiss(); showPersonalCodexJournal(wholeBook, cutoff, "Entries") }
                 lexiconAction(layout, "Edit name or category") {
                     showCodexEntityEditor(anchor, cutoff, wholeBook, existing = saved) { row ->
                         dialog.dismiss()
@@ -2413,53 +2401,286 @@ class ReaderActivity : FragmentActivity() {
         refresh()
     }
 
-    private fun showPersonalCodexJournal(wholeBook: Boolean = false) {
+    private fun showPersonalCodexJournal(wholeBook: Boolean = false, preservedCutoff: ReadingCutoff? = null,
+                                        initialTab: String = "Overview") {
+        if (publication == null || navigator == null) {
+            Toast.makeText(this, "Book is still opening", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val anchor = currentLocator
         val layout = lexiconLayout()
-        val dialog = lexiconDialog("Personal Codex", layout)
-        layout.addView(codexText(if (wholeBook) "Whole-book notes · future spoilers visible" else "Your notes for this book · spoiler shield active", 14f, muted = true))
+        val dialog = lexiconDialog("Living Codex", layout)
+        val header = dialogText(publication?.metadata?.title?.takeIf { it.isNotBlank() } ?: "Your book wiki", 24f, bold = true)
+        layout.addView(header)
+        val scope = codexText("Preparing reading scope…", 13f, muted = true)
+        layout.addView(scope)
+        val progressPanel = CodexProgressPanel(layout)
+        val summary = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        layout.addView(summary)
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        layout.addView(actions)
+        val create = Button(readerUiContext()).apply { text = "+ Create entry"; isEnabled = false }
+        actions.addView(create, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(4) })
+        val discover = Button(readerUiContext()).apply { text = if (wholeBook) "Discover read entities" else "Discover entities"; isEnabled = false }
+        actions.addView(discover, LinearLayout.LayoutParams(0, -2, 1f))
+        if (wholeBook) {
+            lexiconAction(layout, "Return to spoiler-safe wiki") {
+                dialog.dismiss(); showPersonalCodexJournal()
+            }
+        } else {
+            lexiconAction(layout, "Reveal whole-book wiki…") {
+                readerDialog().setTitle("Reveal future entries?")
+                    .setMessage("Your later entries, connections, notes and passages may contain spoilers.")
+                    .setNegativeButton("Keep shield on", null)
+                    .setPositiveButton("Reveal") { _, _ ->
+                        dialog.dismiss(); showPersonalCodexJournal(true, preservedCutoff, initialTab)
+                    }.show()
+            }
+        }
+
+        val tabs = listOf("Overview", "Entries", "Relationships", "Journal")
+        var tab = initialTab.takeIf { it in tabs } ?: "Overview"
+        var category: String? = null
+        var limit = 30
+        var data: CodexWikiSnapshot? = null
+        var elements: List<IndexedTextElement> = emptyList()
+        var cutoff: ReadingCutoff? = preservedCutoff
+        var scopeResolved = preservedCutoff != null
+        discover.setOnClickListener {
+            dialog.dismiss()
+            showCodexSuggestions(if (wholeBook) null else cutoff)
+        }
+        val tabRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        layout.addView(android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false; addView(tabRow)
+        })
+        val search = EditText(readerUiContext()).apply {
+            hint = "Search saved entries, connections and notes"
+            isSingleLine = true
+        }
+        layout.addView(search)
+        val categoryRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val categoryScroll = android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(categoryRow)
+        }
+        layout.addView(categoryScroll)
         val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         layout.addView(results)
-        if (!wholeBook) lexiconAction(layout, "Reveal all personal notes…") {
-            readerDialog().setTitle("Reveal future notes?")
-                .setMessage("Your later observations, theories and attached passages may contain spoilers.")
-                .setNegativeButton("Keep shield on", null).setPositiveButton("Reveal") { _, _ ->
-                    dialog.dismiss(); showPersonalCodexJournal(true)
-                }.show()
-        }
         var refreshJob: Job? = null
-        fun refresh() {
+
+        fun openEntry(row: CodexNote) {
+            dialog.dismiss()
+            showSavedCodexEntity(row.id, anchor, cutoff, wholeBook)
+        }
+        fun entryCard(row: CodexNote, wiki: CodexWikiSnapshot) {
+            val label = row.entityName + "\n" + row.label + " · ${wiki.noteCount(row.id)} notes · ${wiki.linkCount(row.id)} connections"
+            lexiconAction(results, label) { openEntry(row) }.apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            }
+        }
+
+        lateinit var render: () -> Unit
+        lateinit var refresh: () -> Unit
+        fun changeTab(next: String, selectedCategory: String? = null) {
+            tab = next
+            category = selectedCategory
+            limit = 30
+            render()
+        }
+        fun more(count: Int) {
+            if (count > limit) lexiconAction(results, "Show more (${count - limit} remaining)") {
+                limit += 30
+                render()
+            }
+        }
+        render = render@{
+            if (!dialog.isShowing) return@render
+            val wiki = data ?: return@render
+            val q = search.text.toString()
+            summary.removeAllViews()
+            val counts = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            summary.addView(counts)
+            listOf("Entries" to wiki.entries.size, "Relationships" to wiki.links.size, "Journal" to wiki.notes.size).forEach { (name, count) ->
+                counts.addView(Button(readerUiContext()).apply {
+                    text = "$count\n$name"
+                    isSelected = tab == name
+                    setOnClickListener { changeTab(name) }
+                }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(3) })
+            }
+            for (i in 0 until tabRow.childCount) {
+                val button = tabRow.getChildAt(i) as Button
+                button.isSelected = button.text.toString() == tab
+            }
+            categoryRow.removeAllViews()
+            categoryScroll.visibility = if (tab == "Entries") View.VISIBLE else View.GONE
+            if (tab == "Entries") {
+                val categories = listOf<Pair<String?, String>>(null to "All") + wiki.categories.map { it.first to "${it.first} (${it.second})" }
+                categories.forEach { (value, label) ->
+                    categoryRow.addView(Button(readerUiContext()).apply {
+                        text = label
+                        isSelected = value == category
+                        setOnClickListener { changeTab("Entries", value) }
+                    }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(4) })
+                }
+            }
+            results.removeAllViews()
+            when (tab) {
+                "Overview" -> {
+                    if (q.isBlank()) {
+                        codexSection(results, "Explore your world")
+                        if (wiki.categories.isEmpty()) {
+                            results.addView(codexText("Your wiki starts with one entry. Create a character, place, faction or anything you want to remember.", 15f))
+                            lexiconAction(results, "Create my first entry") { create.performClick() }
+                        } else {
+                            // Two columns: compact, readable on phones and tablets.
+                            wiki.categories.chunked(2).forEach { group ->
+                                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                                results.addView(row)
+                                group.forEach { (name, count) ->
+                                    row.addView(Button(readerUiContext()).apply {
+                                        text = "$name\n$count saved"
+                                        gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                                        setOnClickListener { changeTab("Entries", name) }
+                                    }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(4); topMargin = dp(4) })
+                                }
+                                if (group.size == 1) row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+                            }
+                        }
+                        if (wiki.entries.isNotEmpty()) {
+                            codexSection(results, "Recently saved or edited entries")
+                            wiki.recentEntries().forEach { entryCard(it, wiki) }
+                        }
+                        if (wiki.notes.isNotEmpty()) {
+                            codexSection(results, "Recent journal entries")
+                            wiki.notes.take(3).forEach { note ->
+                                val preview = note.text.ifBlank { note.excerpt }.take(160)
+                                lexiconAction(results, wiki.ownerName(note) + "\n" + preview) { changeTab("Journal") }
+                            }
+                        }
+                        if (wiki.links.isNotEmpty()) {
+                            codexSection(results, "Connections")
+                            lexiconAction(results, "Explore ${wiki.links.size} saved relationships") { changeTab("Relationships") }
+                        }
+                    } else {
+                        val entries = wiki.findEntries(q)
+                        val links = wiki.findLinks(q)
+                        val notes = wiki.findNotes(q)
+                        if (entries.isEmpty() && links.isEmpty() && notes.isEmpty()) results.addView(codexText("No matching saved content in this reading scope."))
+                        if (entries.isNotEmpty()) {
+                            codexSection(results, "Matching entries (${entries.size})")
+                            entries.take(5).forEach { entryCard(it, wiki) }
+                            lexiconAction(results, "View entry results") { changeTab("Entries") }
+                        }
+                        if (links.isNotEmpty()) {
+                            codexSection(results, "Matching relationships (${links.size})")
+                            links.take(3).forEach { link ->
+                                codexRelationshipCard(results, dialog, link, null, anchor, cutoff, wholeBook, elements) { refresh() }
+                            }
+                            lexiconAction(results, "View relationship results") { changeTab("Relationships") }
+                        }
+                        if (notes.isNotEmpty()) {
+                            codexSection(results, "Matching journal entries (${notes.size})")
+                            notes.take(3).forEach { note ->
+                                codexNoteCard(results, dialog, note, anchor, cutoff, wholeBook, true) { refresh() }
+                            }
+                            lexiconAction(results, "View journal results") { changeTab("Journal") }
+                        }
+                    }
+                }
+                "Entries" -> {
+                    val entries = wiki.findEntries(q, category)
+                    codexSection(results, "${category ?: "Saved entries"} (${entries.size})")
+                    if (entries.isEmpty()) results.addView(codexText("No matching saved entries. Create one or discover suggestions."))
+                    entries.take(limit).forEach { entryCard(it, wiki) }
+                    more(entries.size)
+                }
+                "Relationships" -> {
+                    val links = wiki.findLinks(q)
+                    codexSection(results, "Your connections (${links.size})")
+                    if (links.isEmpty()) results.addView(codexText("No matching relationships. Open a saved entry to connect it to another."))
+                    links.take(limit).forEach { link ->
+                        codexRelationshipCard(results, dialog, link, null, anchor, cutoff, wholeBook, elements) { refresh() }
+                    }
+                    more(links.size)
+                }
+                "Journal" -> {
+                    val notes = wiki.findNotes(q)
+                    codexSection(results, "Your journal (${notes.size})")
+                    if (notes.isEmpty()) results.addView(codexText("No matching journal entries. Add a description, attribute, observation or theory to a profile."))
+                    notes.take(limit).forEach { note ->
+                        codexNoteCard(results, dialog, note, anchor, cutoff, wholeBook, true) { refresh() }
+                        wiki.entries.firstOrNull { it.id == note.entityId }?.let { owner ->
+                            lexiconAction(results, "Open " + owner.entityName) { openEntry(owner) }
+                        }
+                    }
+                    more(notes.size)
+                }
+            }
+            styleBrainContent(layout)
+        }
+        refresh = {
             refreshJob?.cancel()
             refreshJob = lifecycleScope.launch {
+                val ticker = launch {
+                    while (dialog.isShowing && data == null) {
+                        progressPanel.show(textIndexProgress.value ?: CodexProgress(CodexStage.CHECK))
+                        kotlinx.coroutines.delay(150)
+                    }
+                }
                 try {
                     val snapshot = ensureBrainIndex()
-                    val cutoff = currentCutoff(snapshot.elements, currentLocator, null)
-                    val (rows, links) = withContext(Dispatchers.IO) {
-                        val all = personalCodex().list()
-                        val shield = PersonalCodexRules.Shield(snapshot.elements, cutoff, wholeBook)
-                        all.filter { it.kind != PersonalCodexRules.RELATIONSHIP && shield.visible(it) }
-                            .sortedByDescending { it.modified } to
-                            PersonalCodexRules.visibleLinks(all, snapshot.elements, cutoff, wholeBook)
+                    elements = snapshot.elements
+                    if (!scopeResolved) {
+                        cutoff = currentCutoff(elements, anchor, null)
+                        scopeResolved = true
+                    }
+                    val wiki = withContext(Dispatchers.IO) {
+                        PersonalCodexRules.wikiSnapshot(personalCodex().list(), elements, cutoff, wholeBook)
                     }
                     if (!dialog.isShowing) return@launch
-                    results.removeAllViews()
-                    if (rows.isEmpty()) results.addView(codexText("No notes visible in this reading scope. Open an entity profile to add one."))
-                    val entries = rows.filter { it.kind == PersonalCodexRules.ENTITY }
-                    if (entries.isNotEmpty()) {
-                        codexSection(results, "My entries")
-                        entries.forEach { row -> lexiconAction(results, row.entityName + " · " + row.label) {
-                            dialog.dismiss(); showSavedCodexEntity(row.id, currentLocator, cutoff, wholeBook)
-                        } }
-                    }
-                    if (links.isNotEmpty()) {
-                        codexSection(results, "My relationships")
-                        links.forEach { link -> codexRelationshipCard(results, dialog, link, null, currentLocator, cutoff, wholeBook, snapshot.elements) { refresh() } }
-                    }
-                    val notes = rows.filter { it.kind in PersonalCodexRules.kinds }
-                    if (notes.isNotEmpty()) codexSection(results, "My journal")
-                    notes.forEach { row -> codexNoteCard(results, dialog, row, null, cutoff, wholeBook, true) { refresh() } }
-                    styleBrainContent(layout)
+                    data = wiki
+                    if (category != null && wiki.categories.none { it.first.equals(category, true) }) category = null
+                    scope.text = if (wholeBook) "Whole book · future spoilers visible"
+                        else "Spoiler shield active · ${cutoff?.label ?: "current page"}"
+                    create.isEnabled = wholeBook || cutoff != null
+                    discover.isEnabled = wholeBook || cutoff != null
+                    render()
                 } catch (e: CancellationException) { throw e }
-                catch (e: Exception) { if (dialog.isShowing) { results.removeAllViews(); results.addView(codexText(e.message ?: "Unable to load notes")); styleBrainContent(layout) } }
+                catch (e: Exception) {
+                    data = null
+                    create.isEnabled = false
+                    discover.isEnabled = false
+                    if (dialog.isShowing) {
+                        results.removeAllViews()
+                        summary.removeAllViews()
+                        categoryRow.removeAllViews()
+                        scope.text = "Unable to load wiki"
+                        results.addView(codexText(e.message ?: "Unable to read saved entries"))
+                        lexiconAction(results, "Retry") { refresh() }
+                        styleBrainContent(layout)
+                    }
+                } finally {
+                    ticker.cancel()
+                    if (dialog.isShowing) progressPanel.hide()
+                }
+            }
+        }
+        tabs.forEach { name ->
+            tabRow.addView(Button(readerUiContext()).apply {
+                text = name
+                setOnClickListener { changeTab(name) }
+            }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(4) })
+        }
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { limit = 30; render() }
+            override fun afterTextChanged(s: android.text.Editable?) = Unit
+        })
+        create.setOnClickListener {
+            showCodexEntityEditor(anchor, cutoff, wholeBook) { saved ->
+                dialog.dismiss(); showSavedCodexEntity(saved.id, anchor, cutoff, wholeBook)
             }
         }
         dialog.setOnDismissListener { refreshJob?.cancel() }

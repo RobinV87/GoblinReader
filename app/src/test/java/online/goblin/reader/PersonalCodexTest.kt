@@ -260,6 +260,68 @@ class PersonalCodexTest {
         }
     }
 
+    @Test fun wikiSnapshotCountsCategoriesAndSearchOnlyVisibleContent() {
+        val early = entity(scope(0))
+        val late = entity(scope(2)).copy(id = targetId, entityId = targetId,
+            entityName = "Secret city", text = "Secret city", label = "Location", modified = 4)
+        val earlyNote = note(scope(0)).copy(entityId = early.id, text = "Trusted companion")
+        val laterNote = note(scope(2)).copy(id = "550e8400-e29b-41d4-a716-446655440030",
+            entityId = late.id, entityName = late.entityName, text = "Hidden discovery", modified = 5)
+        val rows = PersonalCodexRules.saveLinkRows(listOf(early, late, earlyNote, laterNote),
+            linkId, early.id, late.id, "visits", "Secret route", elements, scope(2), false, 10)
+        val safe = PersonalCodexRules.wikiSnapshot(rows, elements, scope(1), false)
+        assertEquals(listOf(early), safe.entries)
+        assertEquals(listOf("Character" to 1), safe.categories)
+        assertEquals(listOf(earlyNote), safe.notes)
+        assertTrue(safe.links.isEmpty())
+        assertEquals(1, safe.noteCount(early.id))
+        assertEquals(0, safe.linkCount(early.id))
+        assertTrue(safe.findEntries("secret").isEmpty())
+        assertTrue(safe.findLinks("secret").isEmpty())
+        assertTrue(safe.findNotes("hidden").isEmpty())
+        val full = PersonalCodexRules.wikiSnapshot(rows, elements, scope(2), false)
+        assertEquals(listOf("Character" to 1, "Location" to 1), full.categories)
+        assertEquals(listOf(late), full.findEntries("SECRET", "location"))
+        assertEquals(1, full.findLinks("route").size)
+        assertEquals(listOf(laterNote), full.findNotes("discovery"))
+        assertEquals(1, full.linkCount(early.id))
+        assertEquals(late, full.recentEntries().first())
+    }
+
+    @Test fun wikiKeepsLegacyNotesButHidesKnownFutureOwnersAndDeletedRows() {
+        val saved = entity(scope(2))
+        val ownerNote = note(scope(0)).copy(entityId = saved.id, text = "Earlier note")
+        val legacy = note(scope(0)).copy(id = "550e8400-e29b-41d4-a716-446655440031",
+            entityId = "legacy", entityName = "Unconfirmed entry", text = "Recoverable note")
+        val deleted = legacy.copy(id = "550e8400-e29b-41d4-a716-446655440032",
+            deleted = true, text = "")
+        val rows = listOf(saved, ownerNote, legacy, deleted)
+        val early = PersonalCodexRules.wikiSnapshot(rows, elements, scope(0), false)
+        assertTrue(early.entries.isEmpty())
+        assertEquals(listOf(legacy), early.notes)
+        assertTrue(early.findNotes("Earlier").isEmpty())
+        val whole = PersonalCodexRules.wikiSnapshot(rows, elements, null, true)
+        assertEquals(2, whole.notes.size)
+        assertEquals("Donut", whole.ownerName(ownerNote))
+        assertEquals("Unconfirmed entry", whole.ownerName(legacy))
+        assertTrue(PersonalCodexRules.wikiSnapshot(rows, elements, null, false).notes.isEmpty())
+    }
+
+    @Test fun wikiGroupsCustomCategoriesCaseInsensitivelyAndSearchesVisibleText() {
+        val first = entity(scope(0)).copy(label = "Royal Court")
+        val second = entity(scope(0)).copy(id = targetId, entityId = targetId,
+            entityName = "Carl", text = "Carl", label = "royal court")
+        val attribute = note(scope(0)).copy(entityId = first.id, kind = PersonalCodexRules.ATTRIBUTE,
+            label = "Occupation", text = "Archivist")
+        val snapshot = PersonalCodexRules.wikiSnapshot(listOf(first, second, attribute), elements, scope(0), false)
+        assertEquals(1, snapshot.categories.size)
+        assertEquals(2, snapshot.categories.single().second)
+        assertEquals(2, snapshot.findEntries("", "ROYAL COURT").size)
+        assertEquals(listOf(first), snapshot.findEntries("DONUT", "royal court"))
+        assertEquals(listOf(attribute), snapshot.findNotes("occupation"))
+        assertEquals(listOf(attribute), snapshot.findNotes("ARCHIVIST"))
+    }
+
     @Test fun invalidNotesCannotBeImported() {
         assertTrue(PersonalCodexRules.isKey("codexNotes:$bookId"))
         assertFalse(PersonalCodexRules.isKey("codexNotes:bad"))

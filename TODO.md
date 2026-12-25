@@ -135,3 +135,9 @@ Remove the generated overview, generic excerpt fallback and duplicate timeline f
 - Both endpoints plus the link must pass the spoiler shield; link tombstones use the existing backup merge. No automatic inference, external calls or new engine package.
 - [ ] CI, signed upgrade, two-way navigation, backtracking, deletion and backup/restore device acceptance.
 - Next: book-wide wiki dashboard (LC2F), migration/backup hardening (LC2E), generic journal model extraction (LC2G). Relationship graph and link-specific attached passages deferred.
+
+## Alpha.61 — LC2F wiki dashboard
+
+- Default Living Codex entry point: category overview, recent saved profiles, searchable entries, relationships and journal, plus separate entity discovery. Counts/search use only spoiler-visible saved records. No schema or GoblinEngine dependency changes.
+- [ ] CI, signed upgrade and physical device checks: empty state, custom categories, cross-tab search, profile navigation, edit/delete refresh, whole-book reveal and return, backtracking and restored content.
+- Next: LC2E backup/restore hardening, LC2G reusable GoblinJournal primitives, beta acceptance. Visual graph and source attachments on links remain deferred.
