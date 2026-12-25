@@ -840,15 +840,22 @@ internal object BookBrain {
                 RegexOption.IGNORE_CASE).containsMatchIn(sentence)) score += 6
         if (Regex(""",\s+(a|an|the)\s+[^,]{3,80},""").containsMatchIn(sentence)) score += 5
         if (Regex("""\b(founded|created|built|owned|operated|runs|ran|hired|works for|worked for|member of|located in|lives in|lived in|wife|husband|sister|brother|mother|father|daughter|son)\b""").containsMatchIn(lower)) score += 4
-        // Dialogue attribution is not character information. Prefer complete,
-        // entity-specific narrative descriptions to generic mentions.
-        val subject = Regex.escape(span.name.lowercase(Locale.ROOT))
+        if (Regex("""\b(said|asked|replied|whispered|shouted)\b""").containsMatchIn(lower)) score += 2
+        if (sentence.length in 40..320) score += 1
+        if (normalize(sentence) == normalize(span.name)) score -= 8
+        return score
+    }
+
+    // Evidence presentation must not change which entities the graph accepts.
+    private fun profileEvidenceScore(mention: BrainMention): Int {
+        val sentence = mention.sentence
+        val lower = sentence.lowercase(Locale.ROOT)
+        val subject = Regex.escape(mention.alias.lowercase(Locale.ROOT))
+        var score = mention.explanatoryScore
         if (Regex("""\b$subject\s+(?:said|asked|replied|whispered|shouted|told)\b""").containsMatchIn(lower)) score -= 7
         if (Regex("""\b$subject\s+(?:was|is|had|has|wore|wears|loved|liked|enjoyed|studied|worked|lived|wanted|grew up)\b""").containsMatchIn(lower)) score += 7
         if (Regex("""\b$subject['’]s\s+(?:mother|father|sister|brother|parents|hair|eyes|age)\b""").containsMatchIn(lower)) score += 6
-        if (sentence.length in 40..320) score += 2
-        if (sentence.length < 35 || !sentence.trimStart().firstOrNull().let { it != null && it.isUpperCase() }) score -= 5
-        if (normalize(sentence) == normalize(span.name)) score -= 8
+        if (sentence.length < 35 || sentence.trimStart().firstOrNull()?.isUpperCase() != true) score -= 3
         return score
     }
 
@@ -1352,7 +1359,7 @@ internal object BookBrain {
                 .thenBy { if (it.kind == BrainFactKind.EVENT) 0 else 1 })
             .distinctBy { normalize(it.statement) }
             .takeLast(48)
-        val informative = storyMentions.filter { it.explanatoryScore > 0 }
+        val informative = storyMentions.filter { profileEvidenceScore(it) > 0 }
         val knowledge = if (storyFacts.isEmpty() && premiseFacts.isEmpty() && informative.isEmpty()) {
             ContextKnowledge.UNKNOWN_YET
         } else {
@@ -1395,7 +1402,7 @@ internal object BookBrain {
             }
         }
         val rankedMentions = informative.sortedWith(
-            compareByDescending<BrainMention> { it.explanatoryScore }
+            compareByDescending<BrainMention> { profileEvidenceScore(it) }
                 .thenBy { it.elementOrdinal },
         )
         val firstMention = storyMentions.firstOrNull()
