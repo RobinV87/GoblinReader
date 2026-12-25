@@ -22,3 +22,11 @@ Notes are stored separately from the rebuildable index in the reader preferences
 - Verify phone/tablet layout and note editor behavior on device.
 
 JVM tests exercise scope, reindexing, exact attachment boundaries, identity reassignment, validation and backup merging. UI and real-book acceptance remain separate.
+
+## Living Codex 2.0A/B/C foundation (alpha.58)
+
+The active Reader graph now indexes suggested names, aliases and mentions only; generated facts and co-occurrence edges are disabled in both readable-prefix and explicitly revealed whole-book modes. The previous extraction code remains isolated for legacy regression tests. Index v7 invalidates generated cache data only. Profiles expose paginated, source-linked readable mentions, personal descriptions, custom attributes, notes, observations and theories. A selection-menu Add to Codex action attaches a verified passage to a suggested entity. Nothing is submitted online.
+
+Descriptions and attributes use the existing versioned-by-consumer Codex note JSON records, stable UUIDs, optional attribute label, verified spoiler boundary, attachment locator, timestamps and tombstones. Existing note JSON without label decodes unchanged; ordinary records retain their original encoding. The existing BackupPreferences validation/merge path includes these records in both portable backups and the GoblinSync reader adapter. Older APKs may reject the new kinds; restore using alpha.58 or newer. No shared cross-app database or new engine package is required. Generated index, app-specific EPUB anchors and entity suggestions remain Reader-owned. A future generic GoblinJournal extraction should reuse the validated record/merge model after real-device acceptance; it is not implemented here.
+
+Acceptance: test saved description and attribute, select a passage and attach it, browse mentions with pagination, backtrack and confirm newer notes and unread passages remain hidden, restart/rebuild, restore onto a disposable installation, verify previous notes and newer profile records. Manual entity creation, durable independent entity UUID mapping, explicit linked relationships, category confirmation and the new book-wide dashboard remain subsequent phases.
