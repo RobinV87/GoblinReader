@@ -2017,23 +2017,23 @@ class ReaderActivity : FragmentActivity() {
             13f,
         ).apply { if (!wholeBook) tag = "codex-accent" })
 
-        codexSection(layout, if (wholeBook) "What the book shows" else "What you know")
-        if (profile.overview.isEmpty()) {
-            // A missing structured fact is a limitation of the extractor,
-            // not proof that the story has revealed nothing about this entity.
-            layout.addView(codexText("No reliable structured description extracted yet.", 14f, muted = true))
-            val passages = profile.overviewEvidence
-            if (passages.isNotEmpty()) {
-                layout.addView(codexText("From the text you have read", 15f).apply { tag = "codex-accent" })
-                passages.forEach { evidence ->
-                    layout.addView(evidenceButton("Source excerpt", evidence) { dialog.dismiss() },
-                        LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        codexSection(layout, "Facts")
+        if (profile.factGroups.isEmpty()) {
+            layout.addView(codexText("No explicit facts indexed yet. Add a personal note if you wish.", 14f, muted = true))
+        }
+        fun addFactEntry(target: LinearLayout, fact: CodexDiscovery) {
+            target.addView(codexText(fact.evidence.chapter, 12f, muted = true))
+            target.addView(codexText(fact.title, 16f))
+            target.addView(evidenceButton("Read source", fact.evidence) { dialog.dismiss() },
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4); bottomMargin = dp(10) })
+        }
+        profile.factGroups.forEach { group ->
+            codexSection(layout, "${group.title} (${group.entries.size})")
+            group.entries.take(4).forEach { addFactEntry(layout, it) }
+            if (group.entries.size > 4) {
+                codexExpandable(layout, "More facts (${group.entries.size - 4})") { target ->
+                    group.entries.drop(4).forEach { addFactEntry(target, it) }
                 }
-                layout.addView(codexText("These are source excerpts, not inferred facts. You can add your own interpretation below.", 12f, muted = true))
-            }
-        } else {
-            profile.overview.forEach { statement ->
-                layout.addView(codexText(statement, 16f))
             }
         }
         addPersonalCodexSection(layout, dialog, entity, anchorLocator, cutoff, wholeBook)
@@ -2047,68 +2047,9 @@ class ReaderActivity : FragmentActivity() {
             }
         }
 
-        fun addDiscovery(target: LinearLayout, discovery: CodexDiscovery) {
-            target.addView(codexText(discovery.evidence.chapter + " · " + discovery.kind.label, 12f, muted = true))
-            target.addView(codexText(discovery.title, 15f))
-            target.addView(evidenceButton("Read source", discovery.evidence) { dialog.dismiss() },
-                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4); bottomMargin = dp(10) })
-        }
-        if (profile.discoveries.isNotEmpty() || card.firstIntroduced != null) {
-            codexSection(layout, "Discovery timeline")
-            card.firstIntroduced?.let { first ->
-                layout.addView(codexText(first.chapter, 12f, muted = true))
-                layout.addView(codexText("First recorded mention", 15f))
-            }
-            // Keep the latest developments visible while retaining earlier discoveries in order.
-            val earlier = profile.discoveries.dropLast(4)
-            if (earlier.isNotEmpty()) {
-                codexExpandable(layout, "Earlier discoveries (" + earlier.size + ")") { target ->
-                    earlier.forEach { addDiscovery(target, it) }
-                }
-            }
-            profile.discoveries.takeLast(4).forEach { addDiscovery(layout, it) }
-        }
-
-        fun addConnection(target: LinearLayout, relationship: BrainRelationship) {
-            target.addView(Button(readerUiContext()).apply {
-                text = "${relationship.name}\n${relationship.label}"
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                setOnClickListener {
-                    dialog.dismiss()
-                    showContext(relationship.name, anchorLocator, selectedText = null,
-                        preservedCutoff = cutoff, wholeBook = wholeBook)
-                }
-            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
-        }
-        if (profile.confirmedConnections.isNotEmpty()) {
-            codexSection(layout, "Connections stated in the book")
-            layout.addView(codexText("Historical claims retain their original wording. A connection is not necessarily still current.", 12f, muted = true))
-            profile.confirmedConnections.forEach { relationship ->
-                addConnection(layout, relationship)
-                relationship.evidence?.let { evidence ->
-                    layout.addView(evidenceButton("Read relationship source", evidence) { dialog.dismiss() })
-                }
-            }
-        }
-        if (profile.nearbyMentions.isNotEmpty()) {
-            codexExpandable(layout, "Mentioned together (${profile.nearbyMentions.size})") { target ->
-                target.addView(codexText("Shared passages, not established relationships.", 12f, muted = true))
-                profile.nearbyMentions.forEach { addConnection(target, it) }
-            }
-        }
-        if (profile.sources.isNotEmpty()) {
-            codexSection(layout, "Sources")
-            codexExpandable(layout, "Read source passages (${profile.sources.size})") { target ->
-                profile.sources.forEach { evidence ->
-                    target.addView(evidenceButton("Open passage", evidence) { dialog.dismiss() }.apply {
-                        tag = "codex-source"
-                    }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
-                }
-            }
-        }
         if (card.premiseFacts.isNotEmpty()) {
             codexExpandable(layout, "Premise context") { target ->
-                card.premiseFacts.forEach { (fact, _) -> target.addView(codexText(fact.statement)) }
+                card.premiseFacts.forEach { (fact, evidence) -> addFactEntry(target, CodexDiscovery(fact.statement, evidence, fact.kind)) }
             }
         }
 
