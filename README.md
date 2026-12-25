@@ -4,27 +4,18 @@ Offline-first Android reader for DRM-free EPUB books, CBZ and CBR comics. Design
 
 ## Current status
 
-Baseline: v0.1.0-alpha.34. The application is in active alpha development.
+Beta 1 candidate (0.1.0-beta.1). Feature freeze: stabilization and acceptance testing only.
 
-- Local library and optional network libraries, including SMB and Kavita.
+- Local EPUB and comic library, optional SMB and Kavita libraries.
 - Custom typography, reading themes, focus mode and adaptive layouts.
-- Living Codex: locally generated, spoiler-scoped character and world profiles with source passages.
-- Goblin Lexicon: optional downloadable English dictionary and on-device translation from the text-selection menu.
-- Signed releases and in-app updates.
+- Living Codex: personal wiki, permanent entities, descriptions, attributes, relationships and spoiler-scoped source passages.
+- Goblin Lexicon: optional downloadable English dictionary and on-device translation.
+- Local, SMB, HTTPS WebDAV, Google Drive and self-hosted metadata backups in the Engine-enabled build, plus manual portable metadata/full-library ZIPs.
+- Signed updates with checksum, package identity and signing certificate verification.
 
-## Roadmap to 1.0
+See [BETA_ACCEPTANCE.md](BETA_ACCEPTANCE.md) for the release gates. Beta builds are not stable releases. Keep an independent backup and use a disposable library for recovery testing.
 
-See [TODO.md](TODO.md) for the active checklist, priorities and acceptance criteria.
-
-| Phase | Scope |
-| --- | --- |
-| 7A | Reading essentials: bookmarks, notes, highlights and page-based progress |
-| 7B | Goblin Lexicon: vocabulary and additional dictionary packs |
-| 7C | Living Codex: accuracy, discoveries, spoiler safety and performance |
-| 7D | Comics and manga: feature audit and device testing |
-| 7E | Release hardening, accessibility, backups and signed upgrade verification |
-
-Phase 7A is the next development priority. [PHASE1.md](PHASE1.md) is retained as historical planning material.
+**First beta upgrade:** alpha.65's updater cannot discover GitHub prereleases reliably. Download the signed beta APK from the Releases page once published and install it over the existing signed installation; do not uninstall or clear app data. The beta includes corrected update discovery.
 
 ## Principles
 
