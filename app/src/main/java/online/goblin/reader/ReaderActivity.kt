@@ -2458,6 +2458,10 @@ class ReaderActivity : FragmentActivity() {
                 val wiki = data
                 if (wiki == null || !scopeResolved || !CodexBridgePreview.verifiedScope(cutoff) || returnLocator != null) {
                     Toast.makeText(this, "Open the saved reading page and wait for its exact visible scope before sharing", Toast.LENGTH_LONG).show()
+                    if (wiki != null && returnLocator == null) {
+                        dialog.dismiss()
+                        showPersonalCodexJournal()
+                    }
                 } else {
                     val payload = runCatching { CodexBridgePreview.encode(wiki) }
                     if (payload.isFailure) {
