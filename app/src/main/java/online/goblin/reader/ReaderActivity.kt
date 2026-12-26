@@ -2456,8 +2456,8 @@ class ReaderActivity : FragmentActivity() {
         if (!wholeBook && CodexBridgePreview.validNonce(previewNonce)) {
             lexiconAction(layout, "Return spoiler-safe preview to BookGoblin") {
                 val wiki = data
-                if (wiki == null || !scopeResolved || cutoff == null) {
-                    Toast.makeText(this, "Wait until the reading scope is verified", Toast.LENGTH_SHORT).show()
+                if (wiki == null || !scopeResolved || !CodexBridgePreview.verifiedScope(cutoff) || returnLocator != null) {
+                    Toast.makeText(this, "Open the saved reading page and wait for its exact visible scope before sharing", Toast.LENGTH_LONG).show()
                 } else {
                     val payload = runCatching { CodexBridgePreview.encode(wiki) }
                     if (payload.isFailure) {
