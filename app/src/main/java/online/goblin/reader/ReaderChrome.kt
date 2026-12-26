@@ -27,8 +27,8 @@ internal enum class ReaderTool(val label: String, val accessibilityLabel: String
     CONTENTS("Contents", "Table of contents"),
     SEARCH("Search", "Search in book"),
     CODEX("Codex", "Living Codex"),
-    NOTES("Notes", "Bookmarks and notes"),
-    SETTINGS("Settings", "Reading settings"),
+    NOTES("Margins", "Bookmarks, highlights and notes"),
+    SETTINGS("Aa", "Reading settings"),
 }
 
 /** Small density-independent outline icons, drawn locally without an asset dependency. */

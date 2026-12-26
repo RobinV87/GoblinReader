@@ -1354,7 +1354,8 @@ class ReaderActivity : FragmentActivity() {
         val theme = brainTheme()
         when (view) {
             is Button -> {
-                view.setTextColor(theme.chromeForegroundColor)
+                val primary = view.tag == "codex-primary" || (view.tag == "codex-tab" && view.isSelected)
+                view.setTextColor(if (primary) brainAccent() else theme.chromeForegroundColor)
                 view.textSize = if (view.tag == "codex-source") 13f else 14f
                 if (view.tag == "codex-source") view.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.NORMAL)
                 view.isAllCaps = false
@@ -1370,7 +1371,7 @@ class ReaderActivity : FragmentActivity() {
                     android.content.res.ColorStateList.valueOf(
                         androidx.core.graphics.ColorUtils.setAlphaComponent(brainAccent(), 40),
                     ),
-                    brainSurface(view.isSelected), null,
+                    if (view.tag == "codex-tab" && !view.isSelected) GradientDrawable().apply { setColor(Color.TRANSPARENT); cornerRadius = dp(12).toFloat() } else brainSurface(view.isSelected || primary), null,
                 )
                 view.alpha = if (view.isEnabled) 1f else 0.65f
             }
@@ -1385,6 +1386,7 @@ class ReaderActivity : FragmentActivity() {
             }
             is TextView -> view.setTextColor(when (view.tag) {
                 "codex-accent" -> brainAccent()
+                "codex-warning" -> if (midnightActive) theme.chromeForegroundColor else if (theme.darkChrome) 0xFFFFC08A.toInt() else 0xFF8A430A.toInt()
                 "codex-muted" -> androidx.core.graphics.ColorUtils.blendARGB(
                     theme.chromeForegroundColor, theme.chromeBackgroundColor, 0.32f,
                 )
@@ -1749,7 +1751,7 @@ class ReaderActivity : FragmentActivity() {
                 brainTheme().chromeBackgroundColor, brainTheme().chromeForegroundColor, 0.14f,
             ))
         }, LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(15); bottomMargin = dp(8) })
-        layout.addView(dialogText(title, 17f, bold = true))
+        layout.addView(dialogText(title, 21f).apply { setTypeface(android.graphics.Typeface.SERIF, android.graphics.Typeface.NORMAL) })
     }
 
     private fun codexExpandable(layout: LinearLayout, label: String, fill: (LinearLayout) -> Unit) {
@@ -1852,7 +1854,8 @@ class ReaderActivity : FragmentActivity() {
 
     private fun showSavedCodexEntity(entityId: String, anchor: Locator?, cutoff: ReadingCutoff?, wholeBook: Boolean) {
         val layout = lexiconLayout()
-        val dialog = lexiconDialog("My Codex entry", layout)
+        val dialog = lexiconDialog("Codex profile", layout)
+        sizeCodexJournal(dialog)
         layout.addView(codexText("Opening saved entry…"))
         val job = lifecycleScope.launch {
             try {
@@ -1867,7 +1870,7 @@ class ReaderActivity : FragmentActivity() {
                     layout.addView(codexText("This entry is not available in the current reading scope."))
                     return@launch
                 }
-                layout.addView(dialogText(saved.entityName, 28f, bold = true))
+                layout.addView(dialogText(saved.entityName, 32f).apply { setTypeface(android.graphics.Typeface.SERIF, android.graphics.Typeface.NORMAL) })
                 layout.addView(codexText(saved.label + " · My entry", 16f).apply { tag = "codex-accent" })
                 layout.addView(codexText(if (wholeBook) "Whole book · future spoilers visible"
                     else "Spoiler shield active · ${cutoff?.label ?: "current page"}", 13f, muted = true))
@@ -2401,6 +2404,16 @@ class ReaderActivity : FragmentActivity() {
         refresh()
     }
 
+    private fun sizeCodexJournal(dialog: AlertDialog) {
+        dialog.window?.apply {
+            val width = (root.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels) - dp(16)
+            val height = (root.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels) - dp(16)
+            setLayout(width.coerceAtMost(dp(820)).coerceAtLeast(dp(240)), height.coerceAtMost(dp(900)).coerceAtLeast(dp(180)))
+            setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+        }
+    }
+
     private fun showPersonalCodexJournal(wholeBook: Boolean = false, preservedCutoff: ReadingCutoff? = null,
                                         initialTab: String = "Overview") {
         if (publication == null || navigator == null) {
@@ -2409,26 +2422,63 @@ class ReaderActivity : FragmentActivity() {
         }
         val anchor = currentLocator
         val layout = lexiconLayout()
-        val dialog = lexiconDialog("Living Codex", layout)
-        val header = dialogText(publication?.metadata?.title?.takeIf { it.isNotBlank() } ?: "Your book wiki", 24f, bold = true)
-        layout.addView(header)
-        val scope = codexText("Preparing reading scope…", 13f, muted = true)
-        layout.addView(scope)
+        val shell = LinearLayout(readerUiContext()).apply {
+            orientation = LinearLayout.VERTICAL
+            isFocusableInTouchMode = true
+            setPadding(0, dp(12), 0, 0)
+        }
+        val masthead = LinearLayout(readerUiContext()).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), 0, dp(20), dp(10))
+        }
+        shell.addView(masthead)
+        masthead.addView(codexText("LIVING CODEX", 12f).apply {
+            tag = "codex-accent"; letterSpacing = 0.18f
+            setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+        })
+        val header = dialogText(publication?.metadata?.title?.takeIf { it.isNotBlank() } ?: "Your book wiki", 28f).apply {
+            setTypeface(android.graphics.Typeface.SERIF, android.graphics.Typeface.NORMAL)
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        masthead.addView(header)
+        val scope = codexText("Shield active · preparing reading scope…", 13f).apply {
+            tag = "codex-accent"
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = brainSurface(true)
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        masthead.addView(scope)
+        val scroll = ScrollView(readerUiContext()).apply { isFillViewport = true }
+        val short = resources.configuration.screenHeightDp < 480 || resources.configuration.fontScale > 1.5f
+        if (short) {
+            shell.removeView(masthead)
+            layout.addView(masthead)
+            scroll.addView(layout)
+            shell.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        } else {
+            scroll.addView(layout)
+            shell.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
+        val dialog = readerDialog().setView(shell).setNegativeButton("Return to reading", null).create()
+        showBrainDialog(dialog, shell)
+        sizeCodexJournal(dialog)
+        shell.requestFocus()
         val progressPanel = CodexProgressPanel(layout)
         val summary = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         layout.addView(summary)
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         layout.addView(actions)
-        val create = Button(readerUiContext()).apply { text = "+ Create entry"; isEnabled = false }
+        val create = Button(readerUiContext()).apply { text = "+ Create entry"; isEnabled = false; tag = "codex-primary" }
         actions.addView(create, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(4) })
-        val discover = Button(readerUiContext()).apply { text = if (wholeBook) "Discover read entities" else "Discover entities"; isEnabled = false }
+        val discover = Button(readerUiContext()).apply { text = "Discover entities"; isEnabled = false }
         actions.addView(discover, LinearLayout.LayoutParams(0, -2, 1f))
         if (wholeBook) {
             lexiconAction(layout, "Return to spoiler-safe wiki") {
                 dialog.dismiss(); showPersonalCodexJournal()
             }
         } else {
-            lexiconAction(layout, "Reveal whole-book wiki…") {
+            lexiconAction(layout, "Spoiler settings · reveal whole book…") {
                 readerDialog().setTitle("Reveal future entries?")
                     .setMessage("Your later entries, connections, notes and passages may contain spoilers.")
                     .setNegativeButton("Keep shield on", null)
@@ -2455,7 +2505,7 @@ class ReaderActivity : FragmentActivity() {
             isHorizontalScrollBarEnabled = false; addView(tabRow)
         })
         val search = EditText(readerUiContext()).apply {
-            hint = "Search saved entries, connections and notes"
+            hint = "Find someone or something…"
             isSingleLine = true
         }
         layout.addView(search)
@@ -2474,11 +2524,40 @@ class ReaderActivity : FragmentActivity() {
             showSavedCodexEntity(row.id, anchor, cutoff, wholeBook)
         }
         fun entryCard(row: CodexNote, wiki: CodexWikiSnapshot) {
-            val label = row.entityName + "\n" + row.label + " · ${wiki.noteCount(row.id)} notes · ${wiki.linkCount(row.id)} connections"
-            lexiconAction(results, label) { openEntry(row) }.apply {
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            val card = LinearLayout(readerUiContext()).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(76)
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+                background = android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(androidx.core.graphics.ColorUtils.setAlphaComponent(brainAccent(), 40)),
+                    brainSurface(), null)
+                isFocusable = true
+                isClickable = true
+                contentDescription = row.entityName + ", " + row.label + ", " + wiki.noteCount(row.id) + " notes, " + wiki.linkCount(row.id) + " connections"
+                setOnClickListener { openEntry(row) }
             }
+            val monogram = dialogText(row.entityName.trim().take(1).uppercase().ifBlank { "?" }, 22f).apply {
+                tag = "codex-accent"
+                gravity = Gravity.CENTER
+                setTypeface(android.graphics.Typeface.SERIF, android.graphics.Typeface.NORMAL)
+                background = brainSurface(true)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            card.addView(monogram, LinearLayout.LayoutParams(dp(46), dp(46)).apply { marginEnd = dp(12) })
+            val detail = LinearLayout(readerUiContext()).apply {
+                orientation = LinearLayout.VERTICAL
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            }
+            detail.addView(codexText(row.label.uppercase(), 11f).apply { tag = "codex-accent"; letterSpacing = 0.08f; setPadding(0,0,0,0) })
+            detail.addView(dialogText(row.entityName, 19f).apply {
+                setTypeface(android.graphics.Typeface.SERIF, android.graphics.Typeface.NORMAL)
+                setPadding(0, dp(2), 0, dp(2))
+            })
+            detail.addView(codexText("${wiki.noteCount(row.id)} notes · ${wiki.linkCount(row.id)} connections", 12f, muted = true).apply { setPadding(0,0,0,0) })
+            card.addView(detail, LinearLayout.LayoutParams(0, -2, 1f))
+            card.addView(codexText("›", 22f).apply { tag = "codex-accent"; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO })
+            results.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         }
 
         lateinit var render: () -> Unit
@@ -2500,15 +2579,7 @@ class ReaderActivity : FragmentActivity() {
             val wiki = data ?: return@render
             val q = search.text.toString()
             summary.removeAllViews()
-            val counts = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            summary.addView(counts)
-            listOf("Entries" to wiki.entries.size, "Relationships" to wiki.links.size, "Journal" to wiki.notes.size).forEach { (name, count) ->
-                counts.addView(Button(readerUiContext()).apply {
-                    text = "$count\n$name"
-                    isSelected = tab == name
-                    setOnClickListener { changeTab(name) }
-                }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(3) })
-            }
+            summary.addView(codexText("${wiki.entries.size} entries  ·  ${wiki.links.size} connections  ·  ${wiki.notes.size} notes", 13f, muted = true))
             for (i in 0 until tabRow.childCount) {
                 val button = tabRow.getChildAt(i) as Button
                 button.isSelected = button.text.toString() == tab
@@ -2529,10 +2600,14 @@ class ReaderActivity : FragmentActivity() {
             when (tab) {
                 "Overview" -> {
                     if (q.isBlank()) {
-                        codexSection(results, "Explore your world")
+                        codexSection(results, "World index")
                         if (wiki.categories.isEmpty()) {
-                            results.addView(codexText("Your wiki starts with one entry. Create a character, place, faction or anything you want to remember.", 15f))
+                            results.addView(dialogText("Every world begins with a name.", 22f).apply {
+                                setTypeface(android.graphics.Typeface.SERIF, android.graphics.Typeface.NORMAL)
+                            })
+                            results.addView(codexText("Save a character, place or faction. Your journal grows as you read, without revealing what comes next.", 15f))
                             lexiconAction(results, "Create my first entry") { create.performClick() }
+                            lexiconAction(results, "Discover names from the story") { discover.performClick() }
                         } else {
                             // Two columns: compact, readable on phones and tablets.
                             wiki.categories.chunked(2).forEach { group ->
@@ -2642,8 +2717,12 @@ class ReaderActivity : FragmentActivity() {
                     if (!dialog.isShowing) return@launch
                     data = wiki
                     if (category != null && wiki.categories.none { it.first.equals(category, true) }) category = null
-                    scope.text = if (wholeBook) "Whole book · future spoilers visible"
-                        else "Spoiler shield active · ${cutoff?.label ?: "current page"}"
+                    scope.text = if (wholeBook) "SHIELD OFF · future spoilers visible"
+                        else if (cutoff == null) "SHIELD ON · reading position unavailable"
+                        else "SHIELD ON · ${cutoff?.label}"
+                    scope.tag = if (wholeBook) "codex-warning" else "codex-accent"
+                    scope.background = brainSurface(!wholeBook)
+                    styleBrainContent(scope)
                     create.isEnabled = wholeBook || cutoff != null
                     discover.isEnabled = wholeBook || cutoff != null
                     render()
@@ -2656,7 +2735,7 @@ class ReaderActivity : FragmentActivity() {
                         results.removeAllViews()
                         summary.removeAllViews()
                         categoryRow.removeAllViews()
-                        scope.text = "Unable to load wiki"
+                        scope.text = "Unable to load journal · try again"
                         results.addView(codexText(e.message ?: "Unable to read saved entries"))
                         lexiconAction(results, "Retry") { refresh() }
                         styleBrainContent(layout)
@@ -2670,6 +2749,7 @@ class ReaderActivity : FragmentActivity() {
         tabs.forEach { name ->
             tabRow.addView(Button(readerUiContext()).apply {
                 text = name
+                tag = "codex-tab"
                 setOnClickListener { changeTab(name) }
             }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(4) })
         }
@@ -3137,7 +3217,7 @@ class ReaderActivity : FragmentActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(14), dp(18), dp(6))
         }
-        val heading = textLine("Reading journal", 23f, fg, true)
+        val heading = textLine("The Margins", 28f, fg).apply { setTypeface(android.graphics.Typeface.SERIF, android.graphics.Typeface.NORMAL) }
         layout.addView(heading)
         val subtitle = textLine(publication?.metadata?.title ?: "This book", 13f, muted)
         subtitle.maxLines = 1

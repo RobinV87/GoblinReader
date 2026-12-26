@@ -82,9 +82,20 @@ private fun JSONArray.rows(kind: String): List<KavitaRow> = (0 until length()).m
 
 @Composable
 fun ServerLibrary(context: Context, directory: File, imported: suspend () -> Unit, open: (Publication) -> Unit) {
-    var mode by remember { mutableStateOf("Kavita") }
-    Column(Modifier.fillMaxSize()) {
-        Row { listOf("Kavita", "SMB").forEach { label -> TextButton(onClick = { mode = label }) { Text(if (mode == label) "• " + label else label) } } }
+    var mode by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Kavita") }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Bring your own library", style = MaterialTheme.typography.titleLarge.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Serif))
+        Text("Browse your own servers. Download books to read offline.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Kavita" to "Media server", "SMB" to "Network share").forEach { (label, detail) ->
+                FilterChip(selected = mode == label, onClick = { mode = label }, modifier = Modifier.weight(1f),
+                    label = { Column(Modifier.padding(vertical = 6.dp)) {
+                        Text(label, style = MaterialTheme.typography.titleSmall)
+                        Text(detail, style = MaterialTheme.typography.labelSmall)
+                    } })
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Box(Modifier.weight(1f)) {
             if (mode == "SMB") NetworkLibrary(context, directory, imported)
             else KavitaLibrary(context, directory, imported, open)

@@ -46,7 +46,7 @@ internal fun ReadingRoomTheme(appearance: String, content: @Composable () -> Uni
 }
 
 internal fun roomTabTitle(index: Int) = when(index) {
-    0 -> "Reading room"
+    0 -> "The Den"
     1 -> "Library"
     2 -> "Settings"
     else -> "Sources"
@@ -75,13 +75,13 @@ internal fun RoomNavigation(tab: Int, enabled: Boolean, wide: Boolean, select: (
         for (index in order) NavigationRailItem(
             modifier = Modifier.testTag("reader-tab-$index"), selected = tab == index,
             enabled = enabled, onClick = { select(index) },
-            icon = { RoomIcon(index) }, label = { Text(if (index == 0) "Home" else roomTabTitle(index)) }
+            icon = { RoomIcon(index) }, label = { Text(if (index == 0) "Den" else roomTabTitle(index)) }
         )
     } else NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
         for (index in order) NavigationBarItem(
             modifier = Modifier.testTag("reader-tab-$index"), selected = tab == index,
             enabled = enabled, onClick = { select(index) },
-            icon = { RoomIcon(index) }, label = { Text(if (index == 0) "Home" else roomTabTitle(index)) }
+            icon = { RoomIcon(index) }, label = { Text(if (index == 0) "Den" else roomTabTitle(index)) }
         )
     }
 }

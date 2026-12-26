@@ -315,8 +315,6 @@ class MainActivity : ComponentActivity() {
             }
             val displayBooks = libraryItems.map { it.book.copy(title = it.title, author = it.author) }
             val last = remember(revision, displayBooks) { displayBooks.firstOrNull { it.id == prefs.getString("last", null) } }
-            val recent = libraryItems.filter { it.status == "reading" && it.book.id != last?.id }.sortedByDescending { it.recent }.take(12)
-            val additions = libraryItems.sortedByDescending { it.added }.filter { it.book.id != last?.id && recent.none { row -> row.book.id == it.book.id } }.take(12)
             var appearance by remember { mutableStateOf(prefs.getString("roomAppearance", "night") ?: "night") }
             ReadingRoomTheme(appearance) {
                 restorePrompt?.let { prompt ->
@@ -341,7 +339,7 @@ class MainActivity : ComponentActivity() {
                     if (wide) RoomNavigation(tab, !busy, true) { tab = it }
                     Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = if (wide) 28.dp else 16.dp, vertical = 12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            RoomHeading(roomTabTitle(tab), if (tab == 0) "GOBLINREADER · YOUR BOOKS, YOUR SPACE" else null, Modifier.weight(1f))
+                            RoomHeading(roomTabTitle(tab), if (tab == 0) "Your books. Your world." else null, Modifier.weight(1f))
                             if (tab == 0 || tab == 1) TextButton(enabled = !busy, onClick = { picker.launch(arrayOf("*/*")) }) { Text("+ Import") }
                         }
                         if (update != null && tab != 2) TextButton(enabled = !busy, onClick = { tab = 2 }) { Text("Update available") }
@@ -356,59 +354,10 @@ class MainActivity : ComponentActivity() {
                             label = { Text("Search library") }, placeholder = { Text("Title, author, genre or series") },
                             trailingIcon = { if (query.isNotBlank()) TextButton(onClick = { query = "" }) { Text("Clear") } })
                         when (tab) {
-                            0 -> LazyColumn(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(22.dp), contentPadding = PaddingValues(top = 18.dp, bottom = 24.dp)) {
-                                if (!libraryReady) item { Text("Opening your library…", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                                if (last != null) item {
-                                    RoomSection("Continue reading")
-                                    val lastItem = libraryItems.firstOrNull { it.book.id == last.id }
-                                    Surface(Modifier.fillMaxWidth().padding(top = 10.dp), shape = MaterialTheme.shapes.large,
-                                        color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                                        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                                            Cover(last, Modifier.width(if (wide) 136.dp else 96.dp))
-                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                                                Text(if (last.comic) "COMIC" else "EBOOK", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                                                Text(last.title, style = MaterialTheme.typography.titleLarge.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Serif), maxLines = 3, overflow = TextOverflow.Ellipsis)
-                                                if (last.author.isNotBlank()) Text(last.author, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                                lastItem?.progress?.let { RoomProgress(it); Text("${(it * 100).toInt()}% read", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                                                Button(onClick = { open(last) }, enabled = !busy) { Text("Resume") }
-                                            }
-                                        }
-                                    }
-                                }
-                                if (libraryReady && libraryItems.isEmpty()) item {
-                                    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
-                                        Column(Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                            RoomHeading("Every library starts somewhere.", "Bring your own EPUB, CBZ or CBR. Your books stay yours.")
-                                            Button(enabled = !busy, onClick = { picker.launch(arrayOf("*/*")) }) { Text("Import a book") }
-                                            OutlinedButton(enabled = !busy, onClick = { tab = 3 }) { Text("Browse sources") }
-                                        }
-                                    }
-                                }
-                                if (recent.isNotEmpty()) item {
-                                    RoomSection("In progress", "Library") { query = ""; tab = 1 }
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(top = 10.dp)) {
-                                        items(recent, key = { it.book.id }) { row ->
-                                            BookTile(row.book.copy(title = row.title, author = row.author), row.progress, Modifier.width(if (wide) 148.dp else 112.dp)) { open(row.book) }
-                                        }
-                                    }
-                                }
-                                if (additions.isNotEmpty()) item {
-                                    RoomSection("More from your shelves", "View all") { query = ""; tab = 1 }
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(top = 10.dp)) {
-                                        items(additions, key = { it.book.id }) { row ->
-                                            BookTile(row.book.copy(title = row.title, author = row.author), row.progress, Modifier.width(if (wide) 148.dp else 112.dp)) { open(row.book) }
-                                        }
-                                    }
-                                }
-                                if (libraryItems.isNotEmpty()) item {
-                                    OutlinedButton(onClick = { query = ""; tab = 1 }, modifier = Modifier.fillMaxWidth()) { Text("Explore your library · ${libraryItems.size} publications") }
-                                }
-                                item {
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                                    RoomSection("Reading tools")
-                                    TextButton(onClick = { startActivity(Intent(this@MainActivity, VocabularyActivity::class.java)) }) { Text("My vocabulary") }
-                                }
-                            }
+                            0 -> ReadingDen(libraryItems, last?.id, libraryReady, busy,
+                                cover = { book, modifier -> Cover(book, modifier) }, open = { open(it) },
+                                library = { query = ""; tab = 1 }, importBook = { picker.launch(arrayOf("*/*")) },
+                                sources = { tab = 3 }, vocabulary = { startActivity(Intent(this@MainActivity, VocabularyActivity::class.java)) })
                             1 -> LibraryBrowser(libraryItems, organisation, prefs, query, busy, ::changeOrganisation,
                                 cover = { book, modifier -> Cover(book, modifier) }, open = { open(it) }, remove = { removeBook = it },
                                 modifier = Modifier.weight(1f))
