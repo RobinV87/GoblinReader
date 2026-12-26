@@ -4050,11 +4050,25 @@ class ReaderActivity : FragmentActivity() {
                 styleBrainContent(layout)
             }
         }
+        fun section(title: String) {
+            layout.addView(codexText(title, 14f).apply {
+                tag = "codex-accent"
+                setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                setPadding(dp(4), dp(18), dp(4), dp(6))
+            })
+        }
         fun choice(label: String, key: String, names: List<String>) {
             layout.addView(Button(readerUiContext()).apply {
                 fun update() { text = "$label: ${names[prefs.getInt(key, 0).coerceIn(names.indices)]}" }
                 update()
-                setOnClickListener { prefs.edit().putInt(key, (prefs.getInt(key, 0) + 1) % names.size).apply(); update(); navigator?.submitPreferences(preferences()); applyChrome(); if (key == "theme") { refreshSettingsTheme(); refreshHighlights() } }
+                setOnClickListener {
+                    val menu = readerDialog().setTitle(label).setSingleChoiceItems(names.toTypedArray(), prefs.getInt(key, 0).coerceIn(names.indices)) { dialog, index ->
+                        prefs.edit().putInt(key, index).apply(); update(); navigator?.submitPreferences(preferences()); applyChrome()
+                        if (key == "theme") { refreshSettingsTheme(); refreshHighlights() }
+                        dialog.dismiss()
+                    }.create()
+                    menu.show()
+                }
             })
         }
         fun slider(label: String, key: String, default: Int, min: Int, max: Int) {
@@ -4073,10 +4087,7 @@ class ReaderActivity : FragmentActivity() {
                 })
             })
         }
-        layout.addView(Button(readerUiContext()).apply {
-            text = "Reading progress · percentage and pages"
-            setOnClickListener { settingsDialog?.dismiss(); showProgressSettings() }
-        })
+        section("Paper & light")
         layout.addView(Button(readerUiContext()).apply {
             text = "Midnight mode · " + (if (midnightActive) "Active" else midnightPolicy().name.lowercase().replaceFirstChar { it.uppercase() })
             setOnClickListener { settingsDialog?.dismiss(); showMidnightSettings() }
@@ -4085,6 +4096,7 @@ class ReaderActivity : FragmentActivity() {
         choice("Theme", "theme", ReaderThemes.labels)
         slider("Normal screen brightness %", "paperBrightness", 50, 1, 100)
         layout.addView(Button(readerUiContext()).apply { text = "Use system brightness"; setOnClickListener { prefs.edit().remove("paperBrightness").apply(); applyChrome() } })
+        section("Typography & layout")
         choice("Font", "font", listOf("Serif", "Sans serif", "OpenDyslexic"))
         layout.addView(Button(readerUiContext()).apply {
             fun update() { text = "Two pages in landscape: ${if (prefs.getBoolean("two_pages", false)) "On" else "Off"}" }
@@ -4093,6 +4105,12 @@ class ReaderActivity : FragmentActivity() {
         slider("Font size %", "zoom", 100, 70, 220)
         slider("Margins", "margin", 20, 8, 48)
         slider("Line spacing %", "spacing", 150, 110, 200)
+        section("Reading progress")
+        layout.addView(Button(readerUiContext()).apply {
+            text = "Percentage and pages"
+            setOnClickListener { settingsDialog?.dismiss(); showProgressSettings() }
+        })
+        section("Reading tools")
         layout.addView(Button(readerUiContext()).apply {
             text = "My vocabulary"
             setOnClickListener { settingsDialog?.dismiss(); openVocabulary() }

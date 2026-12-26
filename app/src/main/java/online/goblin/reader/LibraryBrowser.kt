@@ -49,6 +49,8 @@ internal fun LibraryBrowser(
     var assign by remember { mutableStateOf(false) }
     var menuBook by remember { mutableStateOf<LibraryItem?>(null) }
     var dialogError by remember { mutableStateOf("") }
+    var filtersOpen by rememberSaveable { mutableStateOf(false) }
+    var selecting by rememberSaveable { mutableStateOf(false) }
 
     val group = LibraryGroup.entries.firstOrNull { it.name == mode } ?: LibraryGroup.BOOKS
     val sort = LibrarySort.entries.firstOrNull { it.name == order } ?: LibrarySort.TITLE
@@ -92,7 +94,16 @@ internal fun LibraryBrowser(
     }
     LaunchedEffect(activeIds) { if (folderId != null && folderId !in activeIds) folderId = null }
     LaunchedEffect(items.map { it.book.id }) { selected = selected.intersect(items.map { it.book.id }.toSet()) }
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(group.label, style = MaterialTheme.typography.titleMedium)
+                Text(listOf(sort.label, currentStatus.label, currentFormat.label, display.label).joinToString(" · "), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            TextButton(onClick = { filtersOpen = !filtersOpen }) { Text(if (filtersOpen) "Hide filters" else "Filters") }
+            TextButton(onClick = { selecting = !selecting; if (!selecting) selected = emptySet() }) { Text(if (selecting) "Done" else "Select") }
+        }
+        if (filtersOpen) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             LibraryChoice(group.label, LibraryGroup.entries.map { it.label }) { i -> switchMode(LibraryGroup.entries[i]) }
             LibraryChoice("Sort: " + sort.label, LibrarySort.entries.map { it.label }) { i ->
@@ -109,6 +120,7 @@ internal fun LibraryBrowser(
             if (group == LibraryGroup.FOLDERS) TextButton(enabled = !busy, onClick = { dialogError = ""; newFolder = true }) { Text("+ Folder") }
             else TextButton(enabled = !busy, onClick = { switchMode(LibraryGroup.FOLDERS); dialogError = ""; newFolder = true }) { Text("+ Folder") }
         }
+        }
         if (group == LibraryGroup.FOLDERS && currentFolder != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { enter(LibraryRules.parent(state, currentFolder)) }) { Text("‹ Back") }
@@ -121,7 +133,7 @@ internal fun LibraryBrowser(
                 Text(groupName.orEmpty(), Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
-        if (selected.isNotEmpty()) {
+        if (selecting || selected.isNotEmpty()) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                 Text("${selected.size} selected")
                 TextButton(onClick = { selected = selected + shown.map { it.book.id } }) { Text("Select all shown") }
@@ -137,8 +149,8 @@ internal fun LibraryBrowser(
         Text(if (listingGroups) "${groups.size} collections" else "${shown.size} publications" +
             if (group == LibraryGroup.FOLDERS && currentFolder == null && query.isBlank()) " · unfiled" else "",
             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        LazyVerticalGrid(columns = if (display == LibraryView.GRID) GridCells.Adaptive(116.dp) else GridCells.Fixed(1),
-            modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
+        LazyVerticalGrid(columns = if (display == LibraryView.GRID) GridCells.Adaptive(128.dp) else GridCells.Fixed(1),
+            modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
             contentPadding = PaddingValues(bottom = 16.dp)) {
             if (listingGroups) {
                 items(groups.entries.toList(), key = { "group:" + LibraryRules.key(it.key) }, span = { GridItemSpan(maxLineSpan) }) { entry ->
@@ -172,25 +184,29 @@ internal fun LibraryBrowser(
             items(shown, key = { "book:" + it.book.id }) { item ->
                 val book = item.book.copy(title = item.title, author = item.author)
                 val isSelected = item.book.id in selected
-                Card(onClick = { if (selected.isNotEmpty()) toggle(book.id) else open(book) },
-                    colors = CardDefaults.cardColors(containerColor = if (isSelected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface)) {
+                Card(onClick = { if (selecting || selected.isNotEmpty()) toggle(book.id) else open(book) },
+                    colors = CardDefaults.cardColors(containerColor = if (isSelected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.background)) {
                     @Composable fun details() {
                         Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
                         if (item.author.isNotBlank()) Text(item.author, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                         if (item.series.isNotBlank()) Text(item.series + (item.number?.let { " #"+ if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() } ?: ""),
                             style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (item.status == "reading") item.progress?.let { Spacer(Modifier.height(4.dp)); RoomProgress(it) }
                         Text(if (item.status == "finished") "Finished" else if (item.status == "unread") "Unread" else item.progress?.let { "${(it * 100).toInt()}% read" } ?: "Reading",
                             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                     }
                     @Composable fun actions() {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = { toggle(book.id) }, modifier = Modifier.size(48.dp).semantics { contentDescription = if (isSelected) "Deselect " + item.title else "Select " + item.title }) { Text(if (isSelected) "☑" else "☐", style = MaterialTheme.typography.titleLarge) }
+                            if (selecting || selected.isNotEmpty()) IconButton(onClick = { toggle(book.id) }, modifier = Modifier.size(48.dp).semantics { contentDescription = if (isSelected) "Deselect " + item.title else "Select " + item.title }) { Text(if (isSelected) "☑" else "☐", style = MaterialTheme.typography.titleLarge) }
                             IconButton(enabled = !busy, onClick = { menuBook = item }, modifier = Modifier.size(48.dp).semantics { contentDescription = "Options for " + item.title }) { Text("⋮", style = MaterialTheme.typography.titleLarge) }
                         }
                     }
-                    if (display == LibraryView.GRID) Column(Modifier.padding(6.dp)) {
-                        cover(book, Modifier.fillMaxWidth())
-                        Spacer(Modifier.height(6.dp)); details(); actions()
+                    if (display == LibraryView.GRID) Column(Modifier.padding(4.dp)) {
+                        Box {
+                            cover(book, Modifier.fillMaxWidth())
+                            Surface(Modifier.align(Alignment.TopEnd), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), shape = MaterialTheme.shapes.small) { actions() }
+                        }
+                        Spacer(Modifier.height(8.dp)); details()
                     } else Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (display == LibraryView.LIST) { cover(book, Modifier.width(54.dp)); Spacer(Modifier.width(10.dp)) }
                         Column(Modifier.weight(1f)) { details() }
@@ -199,8 +215,10 @@ internal fun LibraryBrowser(
                 }
             }
             if (shown.isEmpty() && folders.isEmpty() && (!listingGroups || groups.isEmpty())) item(span = { GridItemSpan(maxLineSpan) }) {
-                Text(if (group == LibraryGroup.FOLDERS) "No matching publications here. Select books in All books and file them into folders." else "No matching publications.",
-                    Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RoomHeading("Nothing on this shelf", if (group == LibraryGroup.FOLDERS) "Select publications in All books to file them into folders." else "Try another search or reset your filters.")
+                    TextButton(onClick = { status = LibraryFilter.ALL.name; format = LibraryFormat.ALL.name; saveChoice("libraryFilter", status); saveChoice("libraryFormat", format); switchMode(LibraryGroup.BOOKS) }) { Text("Reset filters") }
+                }
             }
         }
     }
@@ -210,7 +228,7 @@ internal fun LibraryBrowser(
             Column {
                 TextButton(onClick = { menuBook = null; editing = item }) { Text("Edit library metadata") }
                 TextButton(onClick = { menuBook = null; selected = setOf(item.book.id); assign = true }) { Text("File in folders") }
-                TextButton(onClick = { menuBook = null; toggle(item.book.id) }) { Text("Select") }
+                TextButton(onClick = { menuBook = null; selecting = true; toggle(item.book.id) }) { Text("Select") }
                 TextButton(onClick = { menuBook = null; remove(item.book) }) { Text("Remove from device") }
             }
         }, confirmButton = { TextButton(onClick = { menuBook = null }) { Text("Close") } })

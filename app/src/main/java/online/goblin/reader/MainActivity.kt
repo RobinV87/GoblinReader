@@ -43,6 +43,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             var library by remember { mutableStateOf<List<Publication>>(emptyList()) }
+            var libraryReady by remember { mutableStateOf(false) }
             var addedTimes by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
             var removeBook by remember { mutableStateOf<Publication?>(null) }
             var comicId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -88,7 +89,7 @@ class MainActivity : ComponentActivity() {
                             Triple(books, added, organisationStore.load())
                         }
                 }
-                library = result.first; addedTimes = result.second; organisation = result.third
+                library = result.first; addedTimes = result.second; organisation = result.third; libraryReady = true
                 if (comicId != null && library.none { it.comic && it.id == comicId }) comicId = null
             }
             fun changeOrganisation(action: (LibraryOrganisation) -> LibraryOrganisation) {
@@ -292,7 +293,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
-                            refresh(); error = ""; open(book)
+                            refresh(); error = ""; busy = false; open(book)
                         } catch (e: Exception) { error = e.message ?: "Invalid book or comic" }
                         finally { busy = false }
                     }
@@ -314,8 +315,10 @@ class MainActivity : ComponentActivity() {
             }
             val displayBooks = libraryItems.map { it.book.copy(title = it.title, author = it.author) }
             val last = remember(revision, displayBooks) { displayBooks.firstOrNull { it.id == prefs.getString("last", null) } }
-            val filtered = LibraryRules.filter(libraryItems, query, LibraryFilter.ALL, LibraryFormat.ALL).map { it.book.copy(title = it.title, author = it.author) }
-            MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFFA8C88C), background = Color(0xFF141715), surface = Color(0xFF202620))) {
+            val recent = libraryItems.filter { it.status == "reading" && it.book.id != last?.id }.sortedByDescending { it.recent }.take(12)
+            val additions = libraryItems.sortedByDescending { it.added }.filter { it.book.id != last?.id && recent.none { row -> row.book.id == it.book.id } }.take(12)
+            var appearance by remember { mutableStateOf(prefs.getString("roomAppearance", "night") ?: "night") }
+            ReadingRoomTheme(appearance) {
                 restorePrompt?.let { prompt ->
                     AlertDialog(onDismissRequest = { prompt.approval.complete(false) }, title = { Text("Review local recovery") },
                         text = { Column(Modifier.verticalScroll(rememberScrollState())) { Text(prompt.message) } },
@@ -325,66 +328,103 @@ class MainActivity : ComponentActivity() {
                 removeBook?.let { book -> AlertDialog(onDismissRequest = { removeBook = null }, title = { Text("Remove publication?") }, text = { Text("Remove " + book.title + " from this device? Server and original files are untouched. Reading progress is retained.") }, confirmButton = { TextButton(onClick = { removeBook = null; scope.launch { try { withContext(Dispatchers.IO) { val file = File(directory, book.id + if (book.comic) ".cbz" else ".epub"); check(!file.exists() || file.delete()) { "Cannot remove publication" }; File(cacheDir, "epub-covers-v1/" + book.id + ".png").delete() }; refresh() } catch (e: Exception) { error = e.message ?: "Removal failed" } } }) { Text("Remove") } }, dismissButton = { TextButton(onClick = { removeBook = null }) { Text("Cancel") } }) }
                 val activeComic = displayBooks.firstOrNull { it.comic && it.id == comicId }
                 if (activeComic != null) key(activeComic.id) {
-                    ComicReader(File(directory, "${activeComic.id}.cbz"), activeComic, prefs.getInt("comicPage:${activeComic.id}", 0), { prefs.edit().putInt("comicPage:${activeComic.id}", it).apply() }, { comicId = null })
-                } else if (comicId != null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                else Scaffold(bottomBar = {
-                    NavigationBar {
-                        listOf("Home", "Library", "Settings", "Network").forEachIndexed { index, label ->
-                            NavigationBarItem(modifier = Modifier.testTag("reader-tab-$index"), selected = tab == index, enabled = !busy, onClick = { tab = index }, icon = { Text(listOf("⌂", "▥", "⚙", "⇄")[index]) }, label = { Text(label) })
-                        }
+                    ReadingRoomTheme("night") {
+                        ComicReader(File(directory, "${activeComic.id}.cbz"), activeComic, prefs.getInt("comicPage:${activeComic.id}", 0), { prefs.edit().putInt("comicPage:${activeComic.id}", it).apply() }, { comicId = null })
                     }
-                }) { padding ->
-                    Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
+                } else if (comicId != null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                else BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val wide = maxWidth >= 720.dp
+                    Scaffold(bottomBar = {
+                        if (!wide) RoomNavigation(tab, !busy, false) { tab = it }
+                    }) { padding ->
+                    Row(Modifier.fillMaxSize().padding(padding)) {
+                    if (wide) RoomNavigation(tab, !busy, true) { tab = it }
+                    Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = if (wide) 28.dp else 16.dp, vertical = 12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(listOf("Home", "Library", "Settings", "Network")[tab], style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
-                            TextButton(enabled = !busy, onClick = { picker.launch(arrayOf("*/*")) }) { Text("Import book / comic") }
+                            RoomHeading(roomTabTitle(tab), if (tab == 0) "GOBLINREADER · YOUR BOOKS, YOUR SPACE" else null, Modifier.weight(1f))
+                            if (tab == 0 || tab == 1) TextButton(enabled = !busy, onClick = { picker.launch(arrayOf("*/*")) }) { Text("+ Import") }
                         }
-                        if (update != null) TextButton(enabled = !busy, onClick = { tab = 2 }) { Text("GoblinReader update available") }
+                        if (update != null && tab != 2) TextButton(enabled = !busy, onClick = { tab = 2 }) { Text("Update available") }
                         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
-                        if (tab < 2) OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp), singleLine = true, placeholder = { Text("Search titles, authors, genres or series") })
+                        if (error.isNotEmpty()) Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.medium) {
+                            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(error, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                TextButton(onClick = { error = "" }) { Text("Dismiss") }
+                            }
+                        }
+                        if (tab == 1) OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp), singleLine = true,
+                            label = { Text("Search library") }, placeholder = { Text("Title, author, genre or series") },
+                            trailingIcon = { if (query.isNotBlank()) TextButton(onClick = { query = "" }) { Text("Clear") } })
                         when (tab) {
-                            0 -> LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                                if (query.isBlank() && last != null) item {
-                                    Text("Continue reading", style = MaterialTheme.typography.titleLarge)
-                                    Card(onClick = { open(last) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Cover(last, Modifier.width(80.dp))
-                                            Column(Modifier.weight(1f).padding(start = 16.dp)) {
-                                                Text(last.title, style = MaterialTheme.typography.titleMedium)
-                                                Text(last.author)
-                                                progress(last)?.let { LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)); Text("${(it * 100).toInt()}% read") }
-                                                Text("Resume reading", color = MaterialTheme.colorScheme.primary)
+                            0 -> LazyColumn(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(22.dp), contentPadding = PaddingValues(top = 18.dp, bottom = 24.dp)) {
+                                if (!libraryReady) item { Text("Opening your library…", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                                if (last != null) item {
+                                    RoomSection("Continue reading")
+                                    val lastItem = libraryItems.firstOrNull { it.book.id == last.id }
+                                    Surface(Modifier.fillMaxWidth().padding(top = 10.dp), shape = MaterialTheme.shapes.large,
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                                        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                            Cover(last, Modifier.width(if (wide) 136.dp else 96.dp))
+                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                                Text(if (last.comic) "COMIC" else "EBOOK", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                                Text(last.title, style = MaterialTheme.typography.titleLarge.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Serif), maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                                if (last.author.isNotBlank()) Text(last.author, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                                lastItem?.progress?.let { RoomProgress(it); Text("${(it * 100).toInt()}% read", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                                                Button(onClick = { open(last) }, enabled = !busy) { Text("Resume") }
                                             }
                                         }
                                     }
                                 }
-                                item {
-                                    Text("From your library", style = MaterialTheme.typography.titleLarge)
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
-                                        items(filtered, key = { it.id }) { book -> BookTile(book, progress(book), Modifier.width(116.dp)) { open(book) } }
+                                if (libraryReady && libraryItems.isEmpty()) item {
+                                    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
+                                        Column(Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            RoomHeading("Every library starts somewhere.", "Bring your own EPUB, CBZ or CBR. Your books stay yours.")
+                                            Button(enabled = !busy, onClick = { picker.launch(arrayOf("*/*")) }) { Text("Import a book") }
+                                            OutlinedButton(enabled = !busy, onClick = { tab = 3 }) { Text("Browse sources") }
+                                        }
                                     }
-                                    TextButton(onClick = { tab = 1 }) { Text("See all books") }
+                                }
+                                if (recent.isNotEmpty()) item {
+                                    RoomSection("In progress", "Library") { query = ""; tab = 1 }
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(top = 10.dp)) {
+                                        items(recent, key = { it.book.id }) { row ->
+                                            BookTile(row.book.copy(title = row.title, author = row.author), row.progress, Modifier.width(if (wide) 148.dp else 112.dp)) { open(row.book) }
+                                        }
+                                    }
+                                }
+                                if (additions.isNotEmpty()) item {
+                                    RoomSection("More from your shelves", "View all") { query = ""; tab = 1 }
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(top = 10.dp)) {
+                                        items(additions, key = { it.book.id }) { row ->
+                                            BookTile(row.book.copy(title = row.title, author = row.author), row.progress, Modifier.width(if (wide) 148.dp else 112.dp)) { open(row.book) }
+                                        }
+                                    }
+                                }
+                                if (libraryItems.isNotEmpty()) item {
+                                    OutlinedButton(onClick = { query = ""; tab = 1 }, modifier = Modifier.fillMaxWidth()) { Text("Explore your library · ${libraryItems.size} publications") }
+                                }
+                                item {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                    RoomSection("Reading tools")
                                     TextButton(onClick = { startActivity(Intent(this@MainActivity, VocabularyActivity::class.java)) }) { Text("My vocabulary") }
                                 }
-                                if (query.isBlank()) item {
-                                    Text("Recently added", style = MaterialTheme.typography.titleLarge)
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
-                                        items(displayBooks.sortedByDescending { addedTimes[it.id] ?: 0L }.take(12), key = { it.id }) { book -> BookTile(book, progress(book), Modifier.width(116.dp)) { open(book) } }
-                                    }
-                                }
-                                if (filtered.isEmpty()) item { Text("No books found. Import an EPUB to begin.") }
                             }
                             1 -> LibraryBrowser(libraryItems, organisation, prefs, query, busy, ::changeOrganisation,
                                 cover = { book, modifier -> Cover(book, modifier) }, open = { open(it) }, remove = { removeBook = it },
                                 modifier = Modifier.weight(1f))
                             3 -> ServerLibrary(this@MainActivity, directory, { refresh() }, { open(it) })
                             else -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Text("GoblinReader", style = MaterialTheme.typography.titleLarge)
-                                Text("Local library · ${library.size} books")
-                                Text("Reading preferences are available inside each book.")
+                                RoomSection("Appearance")
+                                Text("Library appearance is independent of book paper and Midnight mode.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf("night" to "Night", "paper" to "Paper", "system" to "System").forEach { (value, label) ->
+                                        FilterChip(selected = appearance == value, onClick = { appearance = value; prefs.edit().putString("roomAppearance", value).apply() }, label = { Text(label) })
+                                    }
+                                }
+                                RoomSection("Your library")
+                                Text("Local library · ${library.size} publications")
                                 HorizontalDivider()
-                                Text("GoblinSync", style = MaterialTheme.typography.titleLarge)
+                                RoomSection("GoblinSync")
                                 if (readerSyncAvailable()) {
                                     Text("Choose local folders, SMB or HTTPS WebDAV NAS, Google Drive or a self-hosted vault for metadata backups. Local, NAS and standard Drive backups need no recovery code. Book and comic files use the portable ZIP option below.")
                                     Button(modifier = Modifier.testTag("open-goblinsync"), enabled = !busy, onClick = { openReaderSync(this@MainActivity) }) {
@@ -396,7 +436,7 @@ class MainActivity : ComponentActivity() {
                                 HorizontalDivider()
                                 OutlinedButton(enabled = !busy, onClick = { startActivity(Intent(this@MainActivity, VocabularyActivity::class.java)) }) { Text("My vocabulary") }
                                 OutlinedButton(enabled = !busy, onClick = { startActivity(Intent(this@MainActivity, CustomDictionaryActivity::class.java)) }) { Text("Custom dictionaries") }
-                                Text("Portable local backup", style = MaterialTheme.typography.titleLarge)
+                                RoomSection("Portable local backup")
                                 Text("No account required. Save a verified ZIP to your own storage. Archives are not encrypted; keep a copy off-device.")
                                 Button(enabled = !busy, onClick = {
                                     fullBackup = false
@@ -407,6 +447,8 @@ class MainActivity : ComponentActivity() {
                                     backupPicker.launch("GoblinReader-library-${System.currentTimeMillis()}.zip")
                                 }) { Text("Export full library backup") }
                                 OutlinedButton(enabled = !busy, onClick = { restorePicker.launch(arrayOf("application/zip", "application/octet-stream")) }) { Text("Restore ZIP backup") }
+                                HorizontalDivider()
+                                RoomSection("About & updates")
                                 Text("Installed version: " + packageManager.getPackageInfo(packageName, 0).versionName.orEmpty())
                                 Text(updateStatus)
                                 TextButton(onClick = { scope.launch { checkUpdate() } }) { Text("Check for updates") }
@@ -437,6 +479,8 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
+                    }
+                    }
                     }
                 }
             }
@@ -483,17 +527,19 @@ class MainActivity : ComponentActivity() {
         Surface(modifier.aspectRatio(0.66f), shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceVariant) {
             val image = bitmap
             if (image != null) Image(image.asImageBitmap(), book.title, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
-            else Box(Modifier.fillMaxSize().padding(8.dp), contentAlignment = Alignment.Center) { Text(book.title, maxLines = 5, overflow = TextOverflow.Ellipsis) }
+            else Box(Modifier.fillMaxSize().padding(10.dp), contentAlignment = Alignment.Center) {
+                Text(book.title, maxLines = 5, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Serif), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            }
         }
     }
     @Composable
     private fun BookTile(book: Publication, progress: Float?, modifier: Modifier, remove: (() -> Unit)? = null, open: () -> Unit) {
-        Column(modifier.clickable(onClick = open)) {
+        Column(modifier.clickable(onClick = open), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Cover(book, Modifier.fillMaxWidth())
             Text(book.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
             if (book.author.isNotBlank()) Text(book.author, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
             if (remove != null) TextButton(onClick = remove) { Text("Remove") }
-            if (progress != null) Text("${(progress * 100).toInt()}% read", style = MaterialTheme.typography.labelSmall)
+            if (progress != null) { RoomProgress(progress); Text("${(progress * 100).toInt()}% read", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
     }
 }

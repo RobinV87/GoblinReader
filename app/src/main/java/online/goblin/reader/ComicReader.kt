@@ -287,7 +287,7 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
             }
         }
         if (controls) {
-            Surface(Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding(), color = Color(0xE6202620)) {
+            Surface(Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding(), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = { exit() }) { Text("Back") }
                     Text(book.title, Modifier.weight(1f), maxLines = 1, color = Color.White)
@@ -295,11 +295,11 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
                     TextButton(onClick = { dialog = "Settings" }) { Text("Settings") }
                 }
             }
-            Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding(), color = Color(0xE6202620)) {
+            Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding(), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)) {
                 Column(Modifier.padding(horizontal = 12.dp)) {
                     val shown = if (layout != "Scroll" && pages.size > 1) "${pages.first() + 1}–${pages.last() + 1}" else "${page + 1}"
                     val visibleEnd = if (layout == "Scroll") page else pages.last()
-                    Text("Page $shown / ${book.spine.size} · ${(visibleEnd + 1) * 100 / book.spine.size}%")
+                    Text("Page $shown / ${book.spine.size} · ${(visibleEnd + 1) * 100 / book.spine.size}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (book.spine.size > 1) Slider(value = page.toFloat(), onValueChange = { jump(it.roundToInt()) }, valueRange = 0f..book.spine.lastIndex.toFloat())
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                         TextButton(onClick = { move(-1) }, enabled = page > 0 && (layout == "Scroll" || groupIndex > 0)) { Text("Prev") }
