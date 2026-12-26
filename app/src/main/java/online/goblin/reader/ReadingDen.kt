@@ -138,7 +138,7 @@ private fun DenFeature(item: LibraryItem, compact: Boolean, tall: Boolean, busy:
     val colors = MaterialTheme.colorScheme
     val book = item.book.copy(title = item.title, author = item.author)
     val started = item.recent > 0L || (item.progress ?: 0f) > 0f
-    val action = if (item.status == "finished") "Read again" else if (started) "Continue reading" else "Start reading"
+    val action = if (item.status == "finished") "Open book" else if (started) "Continue reading" else "Start reading"
     Surface(Modifier.fillMaxWidth().testTag("den-feature"), shape = MaterialTheme.shapes.extraLarge, color = colors.surfaceContainerHigh) {
         Column(Modifier.background(Brush.verticalGradient(listOf(colors.surfaceContainerHigh, colors.surface))).padding(if (compact) 16.dp else 22.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {

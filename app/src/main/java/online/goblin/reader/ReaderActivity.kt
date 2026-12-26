@@ -2442,8 +2442,8 @@ class ReaderActivity : FragmentActivity() {
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
         masthead.addView(header)
-        val scope = codexText("Shield active · preparing reading scope…", 13f).apply {
-            tag = "codex-accent"
+        val scope = codexText(if (wholeBook) "SHIELD OFF · future spoilers visible" else "SHIELD ON · preparing reading scope…", 13f).apply {
+            tag = if (wholeBook) "codex-warning" else "codex-accent"
             setPadding(dp(12), dp(8), dp(12), dp(8))
             background = brainSurface(true)
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
