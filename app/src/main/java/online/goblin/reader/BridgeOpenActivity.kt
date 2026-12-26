@@ -6,13 +6,18 @@ import android.content.Intent
 import android.os.Bundle
 import java.io.File
 
-/** Public navigation request only. Never returns book data or grants file access. */
+/** Explicit navigation or consented, scoped preview; never grants file access. */
 class BridgeOpenActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val id = runCatching { intent.getStringExtra("com.goblinengine.bridge.FILE_ID") }.getOrNull().orEmpty()
         val version = runCatching { intent.getIntExtra("com.goblinengine.bridge.VERSION", -1) }.getOrDefault(-1)
-        val codex = intent.action == "com.goblinengine.bridge.OPEN_CODEX"
+        val preview = intent.action == CodexBridgePreview.ACTION
+        val nonce = intent.getStringExtra(CodexBridgePreview.NONCE).orEmpty()
+        val codex = preview || intent.action == "com.goblinengine.bridge.OPEN_CODEX"
+        if (preview && (callingPackage != "com.bookgoblin" || !CodexBridgePreview.validNonce(nonce))) {
+            setResult(RESULT_CANCELED); finish(); return
+        }
         if ((!codex && intent.action != "com.goblinengine.bridge.OPEN_BOOK") || version != 1 ||
             !id.matches(Regex("[a-f0-9]{64}")) || !File(filesDir, "books/$id.epub").isFile) {
             AlertDialog.Builder(this).setTitle("Cannot open linked book")
@@ -25,12 +30,17 @@ class BridgeOpenActivity : Activity() {
         val preferences = getSharedPreferences("reader", MODE_PRIVATE)
         val acceptPages = !codex && suppliedPages != null && !preferences.contains("editionPages:$id")
         AlertDialog.Builder(this)
-            .setTitle(if (codex) "Open linked Living Codex?" else "Open linked book?")
-            .setMessage((if (codex) "Another app requested to open this book’s Living Codex. Your records stay in GoblinReader and the normal spoiler shield remains active." else "Another app requested to open a book in your local library.") +
+            .setTitle(if (preview) "Preview linked Living Codex?" else if (codex) "Open linked Living Codex?" else "Open linked book?")
+            .setMessage((if (preview) "BookGoblin requests a preview of this exact EPUB. Review the spoiler-safe wiki, then explicitly choose Return preview to share visible entries and notes. No journal backup or file is shared." else if (codex) "Another app requested to open this book’s Living Codex. Your records stay in GoblinReader and the normal spoiler shield remains active." else "Another app requested to open a book in your local library.") +
                 if (acceptPages) "\n\nUse the supplied edition page count ($suppliedPages) for estimated print progress? You can change or remove it in reading settings." else "")
             .setPositiveButton(if (acceptPages) "Open & use pages" else "Open") { _, _ ->
                 if (acceptPages && suppliedPages != null) preferences.edit().putInt("editionPages:$id", suppliedPages).apply()
-                startActivity(Intent(this, ReaderActivity::class.java).putExtra("book_id", id).putExtra("open_codex", codex))
+                startActivity(Intent(this, ReaderActivity::class.java).putExtra("book_id", id).putExtra("open_codex", codex).apply {
+                    if (preview) {
+                        addFlags(Intent.FLAG_ACTIVITY_FORWARD_RESULT)
+                        putExtra("codex_preview_nonce", nonce)
+                    }
+                })
                 finish()
             }
             .setNeutralButton(if (acceptPages) "Open only" else null) { _, _ ->
