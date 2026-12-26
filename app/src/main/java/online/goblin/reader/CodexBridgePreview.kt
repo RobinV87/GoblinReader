@@ -14,10 +14,12 @@ internal object CodexBridgePreview {
     const val MAX_BYTES = 192 * 1024
     fun validNonce(value: String) = runCatching { java.util.UUID.fromString(value).toString() == value }.getOrDefault(false)
 
+    fun verifiedScope(cutoff: ReadingCutoff?): Boolean = cutoff?.diagnostic == "end of visible page/spread"
+
     fun encode(wiki: CodexWikiSnapshot): String {
         val entries = JSONArray()
         wiki.entries.forEach { row ->
-            entries.put(JSONObject().put("id", row.id).put("name", row.entityName).put("category", row.label))
+            entries.put(JSONObject().put("name", row.entityName).put("category", row.label))
         }
         val notes = JSONArray()
         wiki.notes.forEach { row ->
