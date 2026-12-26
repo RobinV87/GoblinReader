@@ -16,11 +16,11 @@ class PrefixCachePersistenceTest {
         val elements = listOf(IndexedTextElement(0, 0, "a", "Chapter", "Alice walked into the room."))
         val key = CodexCacheKey(hash, BookBrain.INDEX_VERSION, 0, true)
         val graph = BookBrain.build(id, hash, elements, emptyList(), emptyList(), journalOnly = true)
-        BookBrainStore(ctx).use { store ->
+        BookBrainStore(ctx).withOpenStore { store ->
             store.clearPrefixes(id)
             store.save(key, graph)
         }
-        BookBrainStore(ctx).use { store ->
+        BookBrainStore(ctx).withOpenStore { store ->
             try {
                 val hit = requireNotNull(store.load(id, key, elements))
                 assertEquals(graph.entities.toSet(), hit.entities.toSet())

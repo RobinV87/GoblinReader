@@ -8,6 +8,15 @@ import java.io.File
 import java.security.MessageDigest
 import com.goblinengine.codex.CodexCacheKey
 
+// SQLiteOpenHelper is not AutoCloseable on all supported Android versions.
+// Close explicitly rather than relying on the newer SDK's use() contract.
+internal inline fun <T> BookBrainStore.withOpenStore(block: (BookBrainStore) -> T): T =
+    try {
+        block(this)
+    } finally {
+        close()
+    }
+
 internal data class StoredBookIndex(
     val data: BookBrainData?,
     val elements: List<IndexedTextElement>,

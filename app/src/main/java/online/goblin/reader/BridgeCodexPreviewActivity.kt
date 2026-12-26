@@ -61,7 +61,7 @@ class BridgeCodexPreviewActivity : Activity() {
         worker.execute {
             val result = runCatching {
                 check(CodexBridgeScope.read(this, id) == approved) { "Reading scope changed" }
-                BookBrainStore(this).use { store ->
+                BookBrainStore(this).withOpenStore { store ->
                     val file = File(filesDir, "books/$id.epub")
                     val hash = store.fileHash(file)
                     check(hash == approved.hash && hash == id) { "Book edition changed" }
