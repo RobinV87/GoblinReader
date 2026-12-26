@@ -32,6 +32,13 @@ class CodexBridgePreviewTest {
             listOf(visible), elements, null, false))).getJSONArray("notes").length())
     }
 
+    @Test fun rejectsEstimatedCutoff() {
+        assertFalse(CodexBridgePreview.verifiedScope(null))
+        assertFalse(CodexBridgePreview.verifiedScope(cutoff.copy(diagnostic = "resource matched by book progression")))
+        assertFalse(CodexBridgePreview.verifiedScope(cutoff.copy(diagnostic = "first visible block (page-end unavailable)")))
+        assertTrue(CodexBridgePreview.verifiedScope(cutoff.copy(diagnostic = "end of visible page/spread")))
+    }
+
     @Test fun rejectsOversizedProjectionAndInvalidNonce() {
         val rows = List(25) { note(1, "x".repeat(12000)) }
         assertThrows(IllegalArgumentException::class.java) {
