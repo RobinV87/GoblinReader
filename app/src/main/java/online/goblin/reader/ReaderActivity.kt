@@ -577,6 +577,7 @@ class ReaderActivity : FragmentActivity() {
                         }
                 }
                 savedInstanceState?.getBundle("readerMarkDraft")?.let { restoreMarkDraft(it) }
+                var openCodexRequested = savedInstanceState == null && intent.getBooleanExtra("open_codex", false)
                 nav.currentLocator.collect { locator ->
                     if (currentLocator != locator) publisherLabel = null
                     currentLocator = locator
@@ -588,6 +589,10 @@ class ReaderActivity : FragmentActivity() {
                         persistReadingPosition(locator)
                         val progress = runCatching { locator.toJSON().getJSONObject("locations").getDouble("totalProgression") }.getOrNull()
                         sessions?.locator(progress)
+                        if (openCodexRequested) {
+                            openCodexRequested = false
+                            showBookBrain()
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -1003,7 +1008,7 @@ class ReaderActivity : FragmentActivity() {
         val firstVisible = runCatching { navigator?.firstVisibleElementLocator() }.getOrNull()
         val visibleEnd = runCatching { visiblePageEnd() }.getOrNull()
         val href = (firstVisible?.href ?: anchor.href).toString()
-        return ReaderSearch.resolveCutoff(
+        val cutoff = ReaderSearch.resolveCutoff(
             elements = elements,
             href = href,
             progression = anchor.locations.progression,
@@ -1014,6 +1019,17 @@ class ReaderActivity : FragmentActivity() {
             visibleEndText = visibleEnd?.second,
             resourceIndexHint = ReaderSearch.resourceIndexForHref(resourceDescriptors, href),
         )
+        // Only a live, ordinary reading page may authorize an offline bridge scope.
+        // Never use a temporary passage preview or a selected-text lookup.
+        val hash = brainData?.fileHash
+        val raw = anchor.toJSON().toString()
+        if (selectedText == null && cutoff != null && hash != null &&
+            returnLocator == null && anchor == currentLocator && anchor == durableLocator &&
+            prefs.getString("locator:$id", null) == raw) {
+            val boundary = PersonalCodexRules.boundary(elements, cutoff)
+            if (boundary != null) CodexBridgeScope.remember(this, id, hash, raw, cutoff)
+        }
+        return cutoff
     }
 
     /**
