@@ -2452,6 +2452,35 @@ class ReaderActivity : FragmentActivity() {
         var elements: List<IndexedTextElement> = emptyList()
         var cutoff: ReadingCutoff? = preservedCutoff
         var scopeResolved = preservedCutoff != null
+        val previewNonce = intent.getStringExtra("codex_preview_nonce").orEmpty()
+        if (!wholeBook && CodexBridgePreview.validNonce(previewNonce)) {
+            lexiconAction(layout, "Return spoiler-safe preview to BookGoblin") {
+                val wiki = data
+                if (wiki == null || !scopeResolved || cutoff == null) {
+                    Toast.makeText(this, "Wait until the reading scope is verified", Toast.LENGTH_SHORT).show()
+                } else {
+                    val payload = runCatching { CodexBridgePreview.encode(wiki) }
+                    if (payload.isFailure) {
+                        Toast.makeText(this, payload.exceptionOrNull()?.message ?: "Unable to prepare preview", Toast.LENGTH_LONG).show()
+                    } else {
+                        readerDialog().setTitle("Share visible wiki?")
+                            .setMessage("Return only the entries, notes and relationships currently visible under your spoiler shield. BookGoblin receives a temporary read-only preview.")
+                            .setNegativeButton("Cancel", null)
+                            .setPositiveButton("Return preview") { _, _ ->
+                                setResult(android.app.Activity.RESULT_OK, Intent().apply {
+                                    putExtra(CodexBridgePreview.VERSION, 1)
+                                    putExtra(CodexBridgePreview.FILE_ID, id)
+                                    putExtra(CodexBridgePreview.NONCE, previewNonce)
+                                    putExtra(CodexBridgePreview.PAYLOAD, payload.getOrThrow())
+                                })
+                                intent.removeExtra("codex_preview_nonce")
+                                dialog.dismiss()
+                                finish()
+                            }.show()
+                    }
+                }
+            }
+        }
         discover.setOnClickListener {
             dialog.dismiss()
             showCodexSuggestions(if (wholeBook) null else cutoff)
