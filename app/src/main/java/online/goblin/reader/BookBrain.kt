@@ -122,6 +122,7 @@ internal data class BookBrainData(
     val edges: List<BrainEdge>,
     // Legacy analysis is retained only for internal regression coverage.
     val journalOnly: Boolean = false,
+    val prefixCache: PrefixGraphCache? = null,
 )
 
 internal data class BrainEvidence(
@@ -1273,8 +1274,7 @@ internal object BookBrain {
             while (low < high) {
                 val mid = (low + high) ushr 1
                 val ordinal = data.elements[mid].ordinal
-                if (ordinal < cutoff.elementOrdinal ||
-                    (ordinal == cutoff.elementOrdinal && cutoff.charLimit >= data.elements[mid].text.length)) low = mid + 1
+                if (com.goblinengine.codex.CodexCacheKey.completeElement(ordinal, data.elements[mid].text.length, cutoff.elementOrdinal, cutoff.charLimit)) low = mid + 1
                 else high = mid
             }
             low - 1
@@ -1287,7 +1287,21 @@ internal object BookBrain {
             }
         }
         val elements = data.elements.subList(0, boundaryIndex + 1)
-        val graph = build(data.bookKey, data.fileHash, elements, emptyList(), emptyList(), onProgress = onProgress, journalOnly = data.journalOnly)
+        // A persistent cache hit is permitted only for this exact fully-read prefix.
+        // Never derive a safe graph from the whole-book graph.
+        val key = lastOrdinal?.takeIf { data.prefixCache != null && data.fileHash.matches(Regex("[a-f0-9]{64}")) && it >= 0 }?.let {
+            com.goblinengine.codex.CodexCacheKey(data.fileHash, data.indexVersion, it, data.journalOnly)
+        }
+        val cache = data.prefixCache
+        val cached = if (key != null && cache != null) cache.load(data.bookKey, key, elements) else null
+        val graph = cached?.also {
+            onProgress(CodexProgress(CodexStage.RESULTS, detail = "Loaded saved spoiler-safe analysis"))
+        } ?: build(data.bookKey, data.fileHash, elements, emptyList(), emptyList(), onProgress = onProgress, journalOnly = data.journalOnly).also {
+            if (key != null && cache != null) {
+                onProgress(CodexProgress(CodexStage.SAVE, detail = "Keeping analysis for next time"))
+                cache.save(key, it)
+            }
+        }
         prefixSource = data
         prefixLastOrdinal = lastOrdinal
         prefixGraph = graph

@@ -12,11 +12,21 @@ class BridgeOpenActivity : Activity() {
         super.onCreate(savedInstanceState)
         val id = runCatching { intent.getStringExtra("com.goblinengine.bridge.FILE_ID") }.getOrNull().orEmpty()
         val version = runCatching { intent.getIntExtra("com.goblinengine.bridge.VERSION", -1) }.getOrDefault(-1)
-        if (intent.action != "com.goblinengine.bridge.OPEN_BOOK" || version != 1 ||
+        val codex = intent.action == com.goblinengine.codex.CodexBridge.ACTION_OPEN
+        if ((!codex && intent.action != "com.goblinengine.bridge.OPEN_BOOK") || version != 1 ||
             !id.matches(Regex("[a-f0-9]{64}")) || !File(filesDir, "books/$id.epub").isFile) {
             AlertDialog.Builder(this).setTitle("Cannot open linked book")
                 .setMessage("The request is invalid or the exact EPUB is not in your GoblinReader library. Import it first or change the link.")
                 .setPositiveButton("OK") { _, _ -> finish() }.setOnCancelListener { finish() }.show()
+            return
+        }
+        if (codex) {
+            AlertDialog.Builder(this).setTitle("Open linked Living Codex?")
+                .setMessage("Open this local book's spoiler-safe journal at your reading position.")
+                .setPositiveButton("Open Codex") { _, _ ->
+                    startActivity(Intent(this, ReaderActivity::class.java).putExtra("book_id", id).putExtra("open_codex", true))
+                    finish()
+                }.setNegativeButton("Cancel") { _, _ -> finish() }.setOnCancelListener { finish() }.show()
             return
         }
         val suppliedPages = runCatching { intent.getIntExtra("com.goblinengine.bridge.EDITION_PAGES", 0) }.getOrDefault(0)

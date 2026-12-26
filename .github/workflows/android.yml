@@ -124,6 +124,19 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
+      - name: Pin official BookGoblin signing certificate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/bookgoblin-reference"
+          gh release download android-build-19 --repo RobinV87/BookGoblin --pattern BookGoblin-Android.apk --dir "$RUNNER_TEMP/bookgoblin-reference"
+          signer="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner"
+          "$signer" verify --print-certs "$RUNNER_TEMP/bookgoblin-reference/BookGoblin-Android.apk" > "$RUNNER_TEMP/bookgoblin-cert.txt"
+          test "$(grep -c 'certificate SHA-256 digest:' "$RUNNER_TEMP/bookgoblin-cert.txt")" -eq 1
+          pin=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/bookgoblin-cert.txt")
+          [[ "$pin" =~ ^[a-f0-9]{64}$ ]]
+          echo "BOOKGOBLIN_PEER_PIN=$pin" >> "$GITHUB_ENV"
       - name: Build signed APK
         env:
           KEYSTORE_BASE64: ${{ secrets.READER_KEYSTORE_BASE64 }}
