@@ -3,11 +3,25 @@ package online.goblin.reader
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import java.security.MessageDigest
 import android.os.Bundle
 import java.io.File
 
 /** Explicit navigation or consented, scoped preview; never grants file access. */
 class BridgeOpenActivity : Activity() {
+    @Suppress("DEPRECATION")
+    private fun trustedPreviewCaller(): Boolean = runCatching {
+        val expected = BuildConfig.BOOKGOBLIN_BRIDGE_PIN
+        if (callingPackage != "com.bookgoblin" || !expected.matches(Regex("[a-f0-9]{64}"))) return@runCatching false
+        val signatures = if (Build.VERSION.SDK_INT >= 28) {
+            packageManager.getPackageInfo("com.bookgoblin", PackageManager.GET_SIGNING_CERTIFICATES).signingInfo?.apkContentsSigners
+        } else packageManager.getPackageInfo("com.bookgoblin", PackageManager.GET_SIGNATURES).signatures
+        signatures != null && signatures.size == 1 && MessageDigest.getInstance("SHA-256")
+            .digest(signatures[0].toByteArray()).joinToString("") { "%02x".format(it.toInt() and 255) } == expected
+    }.getOrDefault(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val id = runCatching { intent.getStringExtra("com.goblinengine.bridge.FILE_ID") }.getOrNull().orEmpty()
@@ -15,7 +29,7 @@ class BridgeOpenActivity : Activity() {
         val preview = intent.action == CodexBridgePreview.ACTION
         val nonce = intent.getStringExtra(CodexBridgePreview.NONCE).orEmpty()
         val codex = preview || intent.action == "com.goblinengine.bridge.OPEN_CODEX"
-        if (preview && (callingPackage != "com.bookgoblin" || !CodexBridgePreview.validNonce(nonce))) {
+        if (preview && (!trustedPreviewCaller() || !CodexBridgePreview.validNonce(nonce))) {
             setResult(RESULT_CANCELED); finish(); return
         }
         if ((!codex && intent.action != "com.goblinengine.bridge.OPEN_BOOK") || version != 1 ||
