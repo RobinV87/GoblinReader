@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import java.io.File
 import java.security.MessageDigest
+import com.goblinengine.codex.CodexCacheKey
 
 internal data class StoredBookIndex(
     val data: BookBrainData?,
@@ -30,7 +31,7 @@ internal object BookBrainInvalidation {
 }
 
 internal class BookBrainStore(context: Context) :
-    SQLiteOpenHelper(context, "book_brain.db", null, 1) {
+    SQLiteOpenHelper(context, "book_brain.db", null, 1), PrefixGraphCache {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -166,7 +167,7 @@ internal class BookBrainStore(context: Context) :
         progress: Int,
         error: String = "",
     ) {
-        writableDatabase.insertWithOnConflict(
+        check(writableDatabase.insertWithOnConflict(
             "books",
             null,
             ContentValues().apply {
@@ -179,7 +180,7 @@ internal class BookBrainStore(context: Context) :
                 put("updated_at", System.currentTimeMillis())
             },
             SQLiteDatabase.CONFLICT_REPLACE,
-        )
+        ) != -1L) { "Unable to write index state" }
     }
 
     fun load(bookKey: String, currentHash: String, includeGraph: Boolean = true): StoredBookIndex? {
@@ -443,7 +444,7 @@ internal class BookBrainStore(context: Context) :
                 db.delete(table, "book_key=?", arrayOf(data.bookKey))
             }
             data.entities.forEach { entity ->
-                db.insert("entities", null, ContentValues().apply {
+                db.insertOrThrow("entities", null, ContentValues().apply {
                     put("book_key", data.bookKey)
                     put("entity_id", entity.id)
                     put("name", entity.name)
@@ -454,7 +455,7 @@ internal class BookBrainStore(context: Context) :
                     put("hidden", if (entity.hidden) 1 else 0)
                 })
                 entity.aliases.forEach { alias ->
-                    db.insert("aliases", null, ContentValues().apply {
+                    db.insertOrThrow("aliases", null, ContentValues().apply {
                         put("book_key", data.bookKey)
                         put("entity_id", entity.id)
                         put("name", alias.name)
@@ -467,7 +468,7 @@ internal class BookBrainStore(context: Context) :
                 }
             }
             data.mentions.forEach { mention ->
-                db.insert("mentions", null, ContentValues().apply {
+                db.insertOrThrow("mentions", null, ContentValues().apply {
                     put("book_key", data.bookKey)
                     put("entity_id", mention.entityId)
                     put("alias", mention.alias)
@@ -482,7 +483,7 @@ internal class BookBrainStore(context: Context) :
                 })
             }
             data.facts.forEach { fact ->
-                db.insert("facts", null, ContentValues().apply {
+                db.insertOrThrow("facts", null, ContentValues().apply {
                     put("book_key", data.bookKey)
                     put("subject_id", fact.subjectId)
                     put("kind", fact.kind.name)
@@ -500,7 +501,7 @@ internal class BookBrainStore(context: Context) :
                 })
             }
             data.edges.forEach { edge ->
-                db.insert("edges", null, ContentValues().apply {
+                db.insertOrThrow("edges", null, ContentValues().apply {
                     put("book_key", data.bookKey)
                     put("first_id", edge.firstId)
                     put("second_id", edge.secondId)
@@ -510,11 +511,81 @@ internal class BookBrainStore(context: Context) :
                     put("heuristic", if (edge.heuristic) 1 else 0)
                 })
             }
+            setStatus(data.bookKey, data.fileHash, "ready", 100)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
-        setStatus(data.bookKey, data.fileHash, "ready", 100)
+    }
+
+    private fun prefixNamespace(bookKey: String): String {
+        require(bookKey.matches(Regex("[a-f0-9]{64}")))
+        return "prefix:$bookKey:"
+    }
+
+    private fun prefixStorageKey(bookKey: String, key: CodexCacheKey): String =
+        prefixNamespace(bookKey) + key.fingerprint
+
+    // Read graph rows and their ready marker atomically. The extracted text is
+    // supplied by the already validated canonical index, not duplicated on disk.
+    override fun load(bookKey: String, key: CodexCacheKey, elements: List<IndexedTextElement>): BookBrainData? {
+        if (elements.lastOrNull()?.ordinal != key.lastCompleteOrdinal) return null
+        return runCatching {
+            val storageKey = prefixStorageKey(bookKey, key)
+            val db = writableDatabase
+            db.beginTransactionNonExclusive()
+            try {
+                val marker = status(storageKey)
+                if (marker?.first != "ready" || marker.third != key.fingerprint) return@runCatching null
+                val result = loadBrain(storageKey, key.fileHash, elements, emptyList(), emptyList())
+                    .copy(bookKey = bookKey, journalOnly = key.journalOnly)
+                db.execSQL("UPDATE books SET updated_at=? WHERE book_key=?", arrayOf(System.currentTimeMillis(), storageKey))
+                db.setTransactionSuccessful()
+                result
+            } finally { db.endTransaction() }
+        }.getOrNull()
+    }
+
+    override fun save(key: CodexCacheKey, graph: BookBrainData) {
+        if (graph.elements.lastOrNull()?.ordinal != key.lastCompleteOrdinal ||
+            graph.fileHash != key.fileHash || graph.indexVersion != key.indexVersion ||
+            graph.journalOnly != key.journalOnly) return
+        // Cache storage failure must not stop reading or mutate the personal journal.
+        runCatching {
+            val storageKey = prefixStorageKey(graph.bookKey, key)
+            val db = writableDatabase
+            db.beginTransaction()
+            try {
+                saveBrain(graph.copy(bookKey = storageKey, fileHash = key.fingerprint))
+                val old = mutableListOf<String>()
+                db.query("books", arrayOf("book_key"), "book_key LIKE ?", arrayOf(prefixNamespace(graph.bookKey) + "%"),
+                    null, null, "updated_at DESC, book_key DESC").use { cursor ->
+                    while (cursor.moveToNext()) old += cursor.getString(0)
+                }
+                old.drop(CodexCacheKey.RETAIN_PER_BOOK).forEach { deletePrefixRows(db, it) }
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+        }
+    }
+
+    private fun deletePrefixRows(db: SQLiteDatabase, key: String) {
+        listOf("entities", "aliases", "mentions", "facts", "edges", "books").forEach { table ->
+            db.delete(table, "book_key=?", arrayOf(key))
+        }
+    }
+
+    fun clearPrefixes(bookKey: String) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val keys = mutableListOf<String>()
+            db.query("books", arrayOf("book_key"), "book_key LIKE ?", arrayOf(prefixNamespace(bookKey) + "%"),
+                null, null, null).use { cursor ->
+                while (cursor.moveToNext()) keys += cursor.getString(0)
+            }
+            keys.forEach { deletePrefixRows(db, it) }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
     }
 
     fun overrides(bookKey: String): List<BrainOverride> {

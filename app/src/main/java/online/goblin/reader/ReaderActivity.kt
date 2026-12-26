@@ -720,6 +720,7 @@ class ReaderActivity : FragmentActivity() {
             textIndexProgress.report(CodexProgress(CodexStage.CHECK, detail = "Checking book fingerprint and stored text"))
             val bookFile = File(filesDir, "books/$id.epub")
             val fileHash = withContext(Dispatchers.IO) { brainStore.fileHash(bookFile) }
+            if (forceRebuild) withContext(Dispatchers.IO) { brainStore.clearPrefixes(id) }
             val stored = if (forceRebuild) null else withContext(Dispatchers.IO) {
                 brainStore.load(id, fileHash, includeGraph = false)
             }
@@ -767,6 +768,7 @@ class ReaderActivity : FragmentActivity() {
                 facts = emptyList(),
                 edges = emptyList(),
                 journalOnly = true,
+                prefixCache = brainStore,
             )
             brainData = snapshot
             textIndexProgress.report(CodexProgress(CodexStage.SAVE, 1, 1, "index", "Text index ready"))
@@ -1510,7 +1512,7 @@ class ReaderActivity : FragmentActivity() {
             refreshJob = lifecycleScope.launch {
                 if (debounce) kotlinx.coroutines.delay(180)
                 val tracker = CodexProgressTracker()
-                statusText.text = if (forceRebuild) "Rebuilding locally…" else "Indexing what you have read…"
+                statusText.text = if (forceRebuild) "Rebuilding locally…" else "Checking saved Codex analysis…"
                 results.removeAllViews()
                 val ticker = launch {
                     while (dialog.isShowing && generation == progressGeneration) {
