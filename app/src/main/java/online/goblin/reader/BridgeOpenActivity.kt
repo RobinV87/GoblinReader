@@ -27,7 +27,7 @@ class BridgeOpenActivity : Activity() {
         val id = runCatching { intent.getStringExtra("com.goblinengine.bridge.FILE_ID") }.getOrNull().orEmpty()
         val version = runCatching { intent.getIntExtra("com.goblinengine.bridge.VERSION", -1) }.getOrDefault(-1)
         val preview = intent.action == CodexBridgePreview.ACTION
-        val nonce = intent.getStringExtra(CodexBridgePreview.NONCE).orEmpty()
+        val nonce = runCatching { intent.getStringExtra(CodexBridgePreview.NONCE) }.getOrNull().orEmpty()
         val codex = preview || intent.action == "com.goblinengine.bridge.OPEN_CODEX"
         if (preview && (!trustedPreviewCaller() || !CodexBridgePreview.validNonce(nonce))) {
             setResult(RESULT_CANCELED); finish(); return
