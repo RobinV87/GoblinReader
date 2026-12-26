@@ -1,8 +1,10 @@
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id("org.jetbrains.kotlin.plugin.compose") }
+val bookGoblinBridgePin = providers.gradleProperty("bookGoblinBridgePin").orElse("").get()
+require(bookGoblinBridgePin.isEmpty() || bookGoblinBridgePin.matches(Regex("[a-f0-9]{64}")))
 android {
  namespace = "online.goblin.reader"
  compileSdk = 35
- defaultConfig { applicationId = "online.goblin.reader"; minSdk = 26; targetSdk = 35; versionCode = 66; versionName = "0.1.0-beta.1"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+ defaultConfig { applicationId = "online.goblin.reader"; minSdk = 26; targetSdk = 35; versionCode = 66; versionName = "0.1.0-beta.1"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"; buildConfigField("String", "BOOKGOBLIN_BRIDGE_PIN", "\"$bookGoblinBridgePin\"") }
  signingConfigs {
   if (System.getenv("READER_KEYSTORE") != null) create("distribution") {
    storeFile = file(System.getenv("READER_KEYSTORE"))
@@ -12,7 +14,7 @@ android {
   }
  }
  buildTypes { release { signingConfigs.findByName("distribution")?.let { signingConfig = it } } }
- buildFeatures { compose = true }
+ buildFeatures { compose = true; buildConfig = true }
  compileOptions { isCoreLibraryDesugaringEnabled = true; sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
  kotlinOptions { jvmTarget = "17" }
 }
