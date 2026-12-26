@@ -128,14 +128,34 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -eu
-          mkdir -p "$RUNNER_TEMP/bookgoblin-reference"
-          gh release download android-build-19 --repo RobinV87/BookGoblin --pattern BookGoblin-Android.apk --dir "$RUNNER_TEMP/bookgoblin-reference"
-          signer="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner"
-          "$signer" verify --print-certs "$RUNNER_TEMP/bookgoblin-reference/BookGoblin-Android.apk" > "$RUNNER_TEMP/bookgoblin-cert.txt"
-          test "$(grep -c 'certificate SHA-256 digest:' "$RUNNER_TEMP/bookgoblin-cert.txt")" -eq 1
-          pin=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/bookgoblin-cert.txt")
-          [[ "$pin" =~ ^[a-f0-9]{64}$ ]]
+          set -euo pipefail
+          ref="$RUNNER_TEMP/bookgoblin-reference"
+          mkdir -p "$ref"
+          gh release download android-build-19 --repo RobinV87/BookGoblin --pattern BookGoblin-Android.apk --dir "$ref" || {
+            echo "::error::Could not download the trusted BookGoblin reference APK"; exit 1;
+          }
+          apk="$ref/BookGoblin-Android.apk"
+          test -s "$apk" || { echo "::error::BookGoblin reference APK is missing or empty"; exit 1; }
+          signer="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
+          test -x "$signer" || { echo "::error::Android apksigner is unavailable"; exit 1; }
+          report="$RUNNER_TEMP/bookgoblin-cert.txt"
+          "$signer" verify --verbose --print-certs "$apk" > "$report" 2>&1 || {
+            cat "$report"; echo "::error::BookGoblin reference APK signature verification failed"; exit 1;
+          }
+          cat "$report"
+          pin=$(python3 - "$report" <<'PY'
+          import pathlib, re, sys
+          report = pathlib.Path(sys.argv[1]).read_text()
+          # Count actual APK signers only, not source stamps or certificate chains.
+          matches = re.findall(r"^\s*Signer\s+#(\d+)\s+certificate SHA-256 digest:\s*([0-9a-fA-F:]+)\s*$", report, re.MULTILINE)
+          if len(matches) != 1 or matches[0][0] != "1":
+              sys.exit("Expected exactly one verified APK signer certificate")
+          pin = matches[0][1].replace(":", "").lower()
+          if not re.fullmatch(r"[a-f0-9]{64}", pin):
+              sys.exit("Invalid APK signing certificate SHA-256 fingerprint")
+          print(pin)
+          PY
+          ) || { echo "::error::Unable to extract the verified BookGoblin signer fingerprint"; exit 1; }
           echo "BOOKGOBLIN_PEER_PIN=$pin" >> "$GITHUB_ENV"
       - name: Build signed APK
         env:
