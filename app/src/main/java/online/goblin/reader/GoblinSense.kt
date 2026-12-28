@@ -119,6 +119,72 @@ internal class GoblinSense(context: Context) {
         val array = JSONArray(store.getString(key, "[]"))
         (0 until array.length()).mapNotNull { array.optJSONObject(it) }
     }.getOrDefault(emptyList())
+    val environmentEnabled: Boolean get() = enabled && store.getBoolean("environmentEnabled", false)
+    fun setEnvironmentEnabled(value: Boolean) {
+        if (!enabled) return
+        val edit = store.edit().putBoolean("environmentEnabled", value)
+        if (!value) {
+            edit.remove("environmentRows")
+            store.all.keys.filter { it.startsWith("environmentApproval:") }.forEach { edit.remove(it) }
+        }
+        edit.apply()
+    }
+    private fun environmentRows(): List<EnvironmentSample> = if (!environmentEnabled) emptyList() else
+        EnvironmentRules.valid(read("environmentRows").mapNotNull { row ->
+            runCatching { EnvironmentSample(EnvironmentSetting.valueOf(row.getString("setting")),
+                LightBand.valueOf(row.getString("band")), SensePeriod.valueOf(row.getString("period")),
+                row.getLong("day"), row.getInt("value")) }.getOrNull()
+        }, day())
+    private fun envApprovalKey(setting: EnvironmentSetting, band: LightBand, period: SensePeriod) =
+        "environmentApproval:${setting.name}:${band.name}:${period.name}"
+    fun environmentApproved(setting: EnvironmentSetting, band: LightBand, period: SensePeriod): Int? =
+        store.getInt(envApprovalKey(setting, band, period), -1)
+            .takeIf { environmentEnabled && setting.automatic && it in setting.min..setting.max }
+    fun environmentSuggestions(band: LightBand, period: SensePeriod = period()): List<EnvironmentSuggestion> =
+        if (environmentEnabled) EnvironmentRules.suggestions(environmentRows(), band, period, day()) else emptyList()
+    fun approveEnvironment(proposal: EnvironmentSuggestion) {
+        if (environmentEnabled && proposal.setting.automatic &&
+            environmentSuggestions(proposal.band, proposal.period).any { it.setting == proposal.setting && it.value == proposal.value })
+            store.edit().putInt(envApprovalKey(proposal.setting, proposal.band, proposal.period), proposal.value).apply()
+    }
+    fun revokeEnvironment(setting: EnvironmentSetting, band: LightBand, period: SensePeriod) {
+        store.edit().remove(envApprovalKey(setting, band, period)).apply()
+    }
+    private fun saveEnvironmentRows(rows: List<EnvironmentSample>, edit: android.content.SharedPreferences.Editor) {
+        val array = JSONArray()
+        EnvironmentRules.valid(rows, day()).forEach {
+            array.put(JSONObject().put("setting", it.setting.name).put("band", it.band.name)
+                .put("period", it.period.name).put("day", it.day).put("value", it.value))
+        }
+        edit.putString("environmentRows", array.toString())
+    }
+    fun observeEnvironment(key: String, value: Int, band: LightBand?) {
+        if (!environmentEnabled || band == null) return
+        val setting = EnvironmentSetting.entries.firstOrNull { it.key == key } ?: return
+        if (value !in setting.min..setting.max) return
+        val period = period()
+        val edit = store.edit()
+        if (environmentApproved(setting, band, period)?.let { it != value } == true)
+            edit.remove(envApprovalKey(setting, band, period))
+        saveEnvironmentRows(environmentRows() + EnvironmentSample(setting, band, period, day(), value), edit)
+        edit.apply()
+    }
+    fun forgetEnvironmentBrightness() {
+        if (!environmentEnabled) return
+        val edit = store.edit()
+        saveEnvironmentRows(environmentRows().filter { it.setting != EnvironmentSetting.BRIGHTNESS }, edit)
+        LightBand.entries.forEach { band -> SensePeriod.entries.forEach { period ->
+            edit.remove(envApprovalKey(EnvironmentSetting.BRIGHTNESS, band, period))
+        } }
+        edit.apply()
+    }
+    fun environmentTarget(band: LightBand, midnight: Boolean, manual: Boolean): Int? {
+        val period = period()
+        val setting = if (midnight) EnvironmentSetting.MIDNIGHT_BRIGHTNESS else EnvironmentSetting.BRIGHTNESS
+        return EnvironmentRules.target(mode, paused, manual, midnight, environmentSuggestions(band, period),
+            environmentApproved(setting, band, period))
+    }
+
     // Pace requires separate consent: unlike appearance habits, it stores local book IDs.
     val paceEnabled: Boolean get() = enabled && store.getBoolean("paceEnabled", false)
     val paceFooter: Boolean get() = paceEnabled && store.getBoolean("paceFooter", true)
