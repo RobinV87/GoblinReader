@@ -10,8 +10,8 @@ Learning is off by default. Existing enabled profiles default to Suggest. Reset 
 ## Modes
 - Observe: learn only.
 - Suggest: inspect suggestions, apply once to manual defaults, or approve an exact setting/value for its current daypart.
-- Adapt: automatically apply only still-confident, exactly approved values when opening the reader. Each opening takes a snapshot; recreation restores that snapshot rather than recomputing it. Automatic values are reader-instance overrides, not writes to manual defaults. Existing Midnight schedule remains authoritative; Midnight values affect only the Midnight palette. No periodic typography adjustment.
-- Manual lock: immediately restore manual defaults and pause adaptation across future openings, while continuing to learn. Unlocking takes effect at next opening.
+- Adapt: automatically apply only still-confident, exactly approved values when opening the reader. Optional Environment can additionally adjust approved brightness during reading. Each opening takes a snapshot; recreation restores that snapshot rather than recomputing it. Automatic values are reader-instance overrides, not writes to manual defaults. Existing Midnight schedule remains authoritative; Midnight values affect only the Midnight palette. No periodic typography adjustment.
+- Manual lock: immediately restore manual defaults and pause adaptation across future openings, while continuing to learn. Unlocking takes effect at next opening for appearance profiles; approved environmental brightness can resume during the current opening.
 - Deliberate manual corrections remove the active override and revoke mismatched approval; a newly learned value requires new approval. Apply once is explicit and does not itself count as a learning observation.
 
 ## Acceptance checks
@@ -46,5 +46,25 @@ A rate needs at least five eligible samples, 400 words and 90 seconds; prefer cu
 - Toggle focus and footer, rotate and return from dialogs; verify reading position and layout remain correct.
 - Test API 26 and 35 and both existing build variants; use manual device checks for touch gesture and Readium locator behavior.
 
+## Environment (Phase 4)
+Open GoblinSense → GoblinSense Environment → Enable environmental learning. This is a separate opt-in and works with the existing Observe, Suggest and Adapt modes. It stores only the coarse light band, local daypart, day and deliberate appearance value, not raw lux history, proximity history, book text or identifiers. Disabling Environment removes its observations and approvals without deleting Pace or the core profile. Resetting GoblinSense deletes all of them.
+
+### Light and preferences
+- Dark (<5 lux), dim (5–49 lux), indoor (50–499 lux), bright (500+ lux) are initial bands. Hysteresis prevents threshold oscillation. Actual sensors and device placement vary.
+- A band must remain a candidate for six seconds, or twelve seconds for darkness. Proximity near (where available) invalidates the candidate and freezes automatic changes; after uncovering, a fresh sensor reading must stabilize. This is an obstruction heuristic, not guaranteed pocket detection.
+- The ambient light listener uses a 500 ms requested sampling interval and a one-second lightweight tick while the EPUB activity is resumed and opted in. It unregisters on pause/destroy. No automatic changes while dialogs/system windows are focused or previewing a passage. Sensor absence or registration failure leaves the existing reader controls available.
+- Learn only from deliberate normal brightness, paper palette, Midnight brightness and Midnight ink-color settings; no passive raw light history or training on automated changes. Normal appearance observations are ignored while the Midnight palette is active. Midnight preferences can be deliberately chosen in the staged settings preview. One observation per setting/band/daypart/day, bounded to 30 days. Require three distinct agreeing days, 75% day-count agreement and 75% recency-weighted agreement.
+- Automatic brightness needs Adapt mode, no global/per-opening manual lock, and explicit exact-value approval for a light band, daypart and normal/Midnight brightness setting. New values need fresh approval. Unapproved contexts fall back to the existing manual or approved time-of-day brightness. Gradual adjustment is at most four percentage points per one-second tick. When the base is system brightness, the platform brightness setting is an approximate transition starting point; releasing the override returns control to Android and may not precisely match physical luminance.
+- The existing Midnight schedule decides whether Midnight is active. Environment does not alter the schedule or automatically change fonts or palettes. It recommends learned paper/ink colors for explicit Apply once only.
+- Changing brightness manually pauses ambient adjustment for the current book opening and revokes a conflicting active/contextual approval; the manual value wins. Use system brightness also clears normal environmental brightness learning. An explicit Resume action or a fresh book opening clears the per-opening lock. Rotation preserves the lock. Global GoblinSense lock and disabling Environment restore the underlying reader brightness.
+
+### Environment acceptance
+- Verify disabled by default, no new permissions/network access, and sensor absence leaves the previous reader behavior intact.
+- Enable Environment on a sensor-equipped phone/tablet; test dim, indoor, bright and dark rooms, short sensor obstructions and sustained proximity. Confirm no unapproved changes.
+- Collect deliberate brightness adjustments across three days for the same context. Approve a suggestion, select Adapt, then move between approved and unapproved contexts. Check smooth reader-only adjustments and fallback, without a locator or pagination change.
+- Check normal and Midnight profiles independently; schedule remains authoritative. Palette recommendations are manual, never abrupt automatic color changes.
+- Move the manual slider, lock/unlock, rotate, open dialogs, background/resume, disable and reset. Confirm settings priority, sensor lifecycle, and data deletion.
+- Run unit tests, Android CI and physical-device tests. Sensor fidelity, actual luminance, battery impact and proximity behavior must be measured on hardware; no guarantee of Kindle-like power consumption.
+
 ## Deferred
-Ambient-light sensors, richer chapter boundaries for multiple chapters per EPUB resource, non-touch pace sampling, cross-device learning and optional export. No new release or version bump in this branch.
+Automatic palette switching, richer chapter boundaries for multiple chapters per EPUB resource, non-touch pace sampling, contextual memory, cross-device learning and optional export. No new release or version bump in this branch.
