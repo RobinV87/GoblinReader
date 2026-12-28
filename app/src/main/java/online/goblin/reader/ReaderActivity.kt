@@ -75,6 +75,80 @@ class ReaderActivity : FragmentActivity() {
     private lateinit var id: String
     private var sessions: ReadingSessions? = null
     private val sense by lazy { GoblinSense(this) }
+    private var paceIndex: PaceIndex? = null
+    private var paceRate: PaceRate? = null
+    private val paceTracker = PaceTracker()
+    private var paceBuildJob: Job? = null
+    private var paceGestureAt = 0L
+    private var paceDown = false
+    private lateinit var paceFooterView: TextView
+
+    private fun resetPaceTracking() {
+        paceTracker.reset()
+        paceGestureAt = 0L
+        paceDown = false
+    }
+
+    private fun pacePosition(locator: Locator?): PacePosition? =
+        if (locator == null || !sense.paceEnabled) null
+        else paceIndex?.position(locator.href.toString(), locator.locations.progression)
+
+    private fun preparePaceIndex(snapshot: BookBrainData) {
+        val token = sense.paceToken() ?: return
+        paceBuildJob?.cancel()
+        paceBuildJob = lifecycleScope.launch {
+            val result = withContext(Dispatchers.Default) { PaceIndex.build(snapshot.elements, snapshot.descriptors) }
+            if (token != sense.paceToken()) return@launch
+            paceIndex = result
+            paceRate = sense.paceRate(id)
+            resetPaceTracking()
+            updatePaceFooter(currentLocator)
+        }
+    }
+
+    private fun refreshPaceConsent() {
+        paceBuildJob?.cancel()
+        paceIndex = null
+        paceRate = if (sense.paceEnabled) sense.paceRate(id) else null
+        resetPaceTracking()
+        if (sense.paceEnabled) brainData?.let { preparePaceIndex(it) }
+        updatePaceFooter(currentLocator)
+    }
+
+    private fun observePace(locator: Locator) {
+        val token = sense.paceToken()
+        if (token == null || returnLocator != null || !hasWindowFocus() ||
+            !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+            resetPaceTracking()
+            return
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        val gesture = paceGestureAt > 0L && now - paceGestureAt in 0L..2500L
+        paceGestureAt = 0L
+        paceTracker.advance(pacePosition(locator), now, gesture)?.let {
+            sense.recordPace(token, id, it)
+            paceRate = sense.paceRate(id)
+        }
+    }
+
+    private fun updatePaceFooter(locator: Locator?) {
+        if (!::paceFooterView.isInitialized) return
+        paceFooterView.visibility = if (sense.paceFooter && returnLocator == null) View.VISIBLE else View.GONE
+        if (!sense.paceFooter) return
+        val position = pacePosition(locator)
+        val rate = paceRate
+        paceFooterView.text = when {
+            paceIndex == null -> "Pace · preparing text index"
+            position == null -> "Pace · estimate unavailable here"
+            rate == null -> "Pace · learning your reading speed"
+            else -> {
+                val section = PaceRules.label(PaceRules.minutes(position.sectionEnd - position.words, rate))
+                val book = PaceRules.label(PaceRules.minutes(position.bookEnd - position.words, rate))
+                "~$section left in ${chapterPageLabel(locator).lowercase()} · ~$book in book"
+            }
+        }
+    }
+
     // Snapshot once at reader entry. No automatic reflow mid-book, no writes to manual defaults.
     private val senseOverrides = mutableMapOf<String, Int>()
     private var senseOpeningPeriod: SensePeriod? = null
@@ -233,6 +307,7 @@ class ReaderActivity : FragmentActivity() {
     private var downTime = 0L
 
     private fun setFocused(value: Boolean) {
+        resetPaceTracking()
         focused = value
         controls.visibility = if (value) View.GONE else View.VISIBLE
         header.visibility = if (value) View.GONE else View.VISIBLE
@@ -260,6 +335,8 @@ class ReaderActivity : FragmentActivity() {
                 val y = event.rawY - location[1]
                 centerTap = x >= container.width * 0.30f && x <= container.width * 0.70f &&
                     y >= container.height * 0.25f && y <= container.height * 0.75f
+                paceDown = x >= 0 && x <= container.width && y >= 0 && y <= container.height
+                paceGestureAt = 0L
                 downX = event.rawX
                 downY = event.rawY
                 downTime = event.eventTime
@@ -268,9 +345,24 @@ class ReaderActivity : FragmentActivity() {
                 val slop = ViewConfiguration.get(this).scaledTouchSlop
                 if (kotlin.math.abs(event.rawX - downX) > slop || kotlin.math.abs(event.rawY - downY) > slop) centerTap = false
             }
-            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> centerTap = false
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> {
+                centerTap = false
+                paceDown = false
+                paceGestureAt = 0L
+            }
             MotionEvent.ACTION_UP -> {
                 val toggle = centerTap && event.eventTime - downTime < ViewConfiguration.getLongPressTimeout()
+                val horizontal = kotlin.math.abs(event.rawX - downX) > dp(24) &&
+                    kotlin.math.abs(event.rawX - downX) > kotlin.math.abs(event.rawY - downY)
+                val location = IntArray(2)
+                container.getLocationOnScreen(location)
+                val x = event.rawX - location[0]
+                val edgeTap = !toggle && event.eventTime - downTime < ViewConfiguration.getLongPressTimeout() &&
+                    kotlin.math.abs(event.rawX - downX) < dp(16) && kotlin.math.abs(event.rawY - downY) < dp(16) &&
+                    (x <= container.width * 0.30f || x >= container.width * 0.70f)
+                if (paceDown && !toggle && (horizontal || edgeTap) && sense.paceEnabled)
+                    paceGestureAt = android.os.SystemClock.elapsedRealtime()
+                paceDown = false
                 centerTap = false
                 if (toggle) {
                     // Allow Readium to receive the tap first (including highlight activation).
@@ -321,6 +413,7 @@ class ReaderActivity : FragmentActivity() {
         status.setTextColor(fg)
         progressLabel.setTextColor(muted)
         pageDetails.setTextColor(muted)
+        paceFooterView.setTextColor(muted)
         readingProgress.progressTintList = android.content.res.ColorStateList.valueOf(brainAccent())
         readingProgress.progressBackgroundTintList = android.content.res.ColorStateList.valueOf(androidx.core.graphics.ColorUtils.blendARGB(bg, fg, 0.12f))
         toolbarRule.setBackgroundColor(androidx.core.graphics.ColorUtils.blendARGB(bg, fg, 0.13f))
@@ -379,6 +472,7 @@ class ReaderActivity : FragmentActivity() {
             pages?.let { ReaderPageProgress.compactCount(chapterPageLabel(locator), it, remaining) } else null
         pageDetails.text = listOfNotNull(chapterLine, bookLine).joinToString(" · ")
         pageDetails.visibility = if (!focused && pageDetails.text.isNotBlank()) View.VISIBLE else View.GONE
+        updatePaceFooter(locator)
     }
 
     private fun chapterPageLabel(locator: Locator?): String {
@@ -436,6 +530,15 @@ class ReaderActivity : FragmentActivity() {
             isFocusable = true
         }
 
+        paceFooterView = TextView(readerUiContext()).apply {
+            textSize = 11f
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(3), dp(12), dp(3))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            visibility = if (sense.paceFooter) View.VISIBLE else View.GONE
+            text = "Pace · preparing text index"
+        }
         pageFrame = FrameLayout(this)
         container = FrameLayout(this).apply { id = View.generateViewId() }
         pageFrame.addView(container, FrameLayout.LayoutParams(-1, -1))
@@ -507,6 +610,7 @@ class ReaderActivity : FragmentActivity() {
             if (midnightActive) { exitMidnight(); Toast.makeText(this, "Midnight off", Toast.LENGTH_SHORT).show(); true } else false
         }
         root.addView(pageDetails, LinearLayout.LayoutParams(-1, -2))
+        root.addView(paceFooterView, LinearLayout.LayoutParams(-1, -2))
         root.addView(controls, LinearLayout.LayoutParams(-1, -2))
         setContentView(root)
         root.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
@@ -597,9 +701,9 @@ class ReaderActivity : FragmentActivity() {
                 status.text = book.metadata.title ?: "Reading"
                 brainJob = lifecycleScope.launch {
                     runCatching { ensureBrainIndex() }
-                        .onSuccess {
+                        .onSuccess { snapshot ->
                             brainStatusText = "Book Brain text ready"
-
+                            if (sense.paceEnabled) preparePaceIndex(snapshot)
                         }
                         .onFailure { error ->
                             if (error !is CancellationException) {
@@ -610,7 +714,10 @@ class ReaderActivity : FragmentActivity() {
                 savedInstanceState?.getBundle("readerMarkDraft")?.let { restoreMarkDraft(it) }
                 var openCodexRequested = savedInstanceState == null && intent.getBooleanExtra("open_codex", false)
                 nav.currentLocator.collect { locator ->
-                    if (currentLocator != locator) publisherLabel = null
+                    if (currentLocator != locator) {
+                        publisherLabel = null
+                        observePace(locator)
+                    }
                     currentLocator = locator
                     updateReaderProgress(locator)
                     resolvePublisherPage(locator)
@@ -4193,6 +4300,31 @@ class ReaderActivity : FragmentActivity() {
             val rows = sense.sessions()
             val average = if (rows.isEmpty()) 0L else rows.sumOf { it.seconds } / rows.size / 60
             val common = rows.groupingBy { it.period }.eachCount().maxByOrNull { it.value }?.key?.label
+            layout.addView(codexText("GoblinSense Pace", 16f))
+            layout.addView(codexText("Optional: stores estimated word counts, elapsed time and local book IDs for 30 days. No book text is stored in this profile.", 12f, muted = true))
+            action(if (sense.paceEnabled) "Turn off Pace and delete its data" else "Enable reading pace learning") {
+                sense.setPaceEnabled(!sense.paceEnabled)
+                refreshPaceConsent()
+                reopen()
+            }
+            if (sense.paceEnabled) {
+                val rate = paceRate
+                val position = pacePosition(currentLocator)
+                layout.addView(codexText(if (rate == null) "Learning · needs at least 5 eligible turns, 400 words and 90 seconds." else
+                    "~${rate.wpm} words/min · ${rate.confidence} · ${rate.samples} turns · " + if (rate.bookSpecific) "This book" else "Across books", 14f))
+                if (rate != null && position != null) {
+                    val left = PaceRules.minutes(position.sectionEnd - position.words, rate)
+                    layout.addView(codexText("~${PaceRules.label(left)} remaining in current ${chapterPageLabel(currentLocator).lowercase()} · ~${PaceRules.label(PaceRules.minutes(position.bookEnd - position.words, rate))} in book", 14f))
+                    if (rows.size >= 5 && average > 0 && left > 0)
+                        layout.addView(codexText(if (left <= average) "This section may fit a typical reading interval (~$average min)." else "This section is longer than your typical reading interval (~$average min).", 13f, muted = true))
+                }
+                action(if (sense.paceFooter) "Hide reading-time footer" else "Show reading-time footer") {
+                    sense.setPaceFooter(!sense.paceFooter)
+                    resetPaceTracking()
+                    updatePaceFooter(currentLocator)
+                    reopen()
+                }
+            }
             layout.addView(codexText("Last 30 days · ${rows.size} observed reading intervals", 14f))
             layout.addView(codexText(if (rows.isEmpty()) "Read for at least a minute to start learning." else "Average active interval: $average min\nMost frequent time: $common", 14f))
             action("Mode: ${sense.mode.name.lowercase().replaceFirstChar { it.uppercase() }}") {
@@ -4257,12 +4389,12 @@ class ReaderActivity : FragmentActivity() {
             layout.addView(codexText("Learning is off. Enable to start a new private profile on this device. Existing reading history is not imported.", 13f, muted = true))
         }
         action(if (enabled) "Turn off and delete learned data" else "Enable learning") {
-            sense.setEnabled(!enabled); clearSenseOverrides(); reopen()
+            sense.setEnabled(!enabled); refreshPaceConsent(); clearSenseOverrides(); reopen()
         }
         if (enabled) action("Reset learned data") {
             readerDialog().setMessage("Delete this device's learned GoblinSense profile and approvals? Your books, manual settings and regular reading history are unchanged.")
                 .setNegativeButton("Cancel", null).setPositiveButton("Reset") { _, _ ->
-                    sense.reset(); clearSenseOverrides(); reopen()
+                    sense.reset(); refreshPaceConsent(); clearSenseOverrides(); reopen()
                 }.show()
         }
         showBrainDialog(dialog, layout)
@@ -4393,6 +4525,7 @@ class ReaderActivity : FragmentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        resetPaceTracking()
         if (hasFocus && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) { sessions?.resume(); refreshMidnight() }
         else if (!hasFocus) sessions?.pause()
     }
@@ -4409,6 +4542,7 @@ class ReaderActivity : FragmentActivity() {
         }
     }
     override fun onPause() {
+        resetPaceTracking()
         midnightForeground = false
         midnightHandler.removeCallbacks(midnightCheck)
         (returnLocator ?: durableLocator)?.let { persistReadingPosition(it, sync = true) }
@@ -4422,6 +4556,7 @@ class ReaderActivity : FragmentActivity() {
         publisherJob?.cancel()
         highlightJob?.cancel()
         brainJob?.cancel()
+        paceBuildJob?.cancel()
         brainDeferred?.cancel()
         fullBrainDeferred?.cancel()
         navigator?.let { supportFragmentManager.commitNow(allowStateLoss = true) { remove(it) } }
