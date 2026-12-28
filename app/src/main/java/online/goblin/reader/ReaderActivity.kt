@@ -105,7 +105,10 @@ class ReaderActivity : FragmentActivity() {
                     // Request a fresh on-change light reading after removing an obstruction.
                     if (uncovered) envLight?.let {
                         envManager.unregisterListener(this, it)
-                        envManager.registerListener(this, it, 500000)
+                        if (!envManager.registerListener(this, it, 500000)) {
+                            stopEnvironment()
+                            clearEnvironmentBrightness()
+                        }
                     }
                 }
             }
@@ -148,10 +151,10 @@ class ReaderActivity : FragmentActivity() {
         }
         if (sense.mode != SenseMode.ADAPT || sense.paused || envManual) clearEnvironmentBrightness()
         if (envRunning) { invalidateEnvironment(); return }
-        val sensor = envLight ?: return
+        val sensor = envLight ?: run { clearEnvironmentBrightness(); return }
         envStability.reset()
         envRunning = envManager.registerListener(envListener, sensor, 500000)
-        if (!envRunning) return
+        if (!envRunning) { clearEnvironmentBrightness(); return }
         envProximity?.let { envManager.registerListener(envListener, it, android.hardware.SensorManager.SENSOR_DELAY_NORMAL) }
         envHandler.removeCallbacks(envTick)
         envHandler.postDelayed(envTick, 1000L)
@@ -4455,7 +4458,7 @@ class ReaderActivity : FragmentActivity() {
             actual == null -> "Waiting for stable ambient light."
             else -> "Detected: ${actual.label}"
         }, 14f))
-        if (available) action(if (sense.environmentEnabled) "Turn off Environment and delete its data" else "Enable environmental learning") {
+        if (available || sense.environmentEnabled) action(if (sense.environmentEnabled) "Turn off Environment and delete its data" else "Enable environmental learning") {
             sense.setEnvironmentEnabled(!sense.environmentEnabled)
             envManual = false
             syncEnvironment()
