@@ -77,7 +77,7 @@ internal object GoblinSenseRules {
         rows.filter { it.day in (day - WINDOW_DAYS + 1)..day && it.seconds in 60..86400 }.takeLast(120)
 }
 
-/** Device-local, opt-in. No book identifiers, text, account, network or background job. */
+/** Device-local, opt-in. Pace separately consents to local book IDs. No book text, account or network. */
 internal class GoblinSense(context: Context) {
     private val store = context.getSharedPreferences("goblin_sense_local_v1", Context.MODE_PRIVATE)
     val enabled: Boolean get() = token() != null
@@ -119,6 +119,29 @@ internal class GoblinSense(context: Context) {
         val array = JSONArray(store.getString(key, "[]"))
         (0 until array.length()).mapNotNull { array.optJSONObject(it) }
     }.getOrDefault(emptyList())
+    // Pace requires separate consent: unlike appearance habits, it stores local book IDs.
+    val paceEnabled: Boolean get() = enabled && store.getBoolean("paceEnabled", false)
+    val paceFooter: Boolean get() = paceEnabled && store.getBoolean("paceFooter", true)
+    fun setPaceEnabled(value: Boolean) {
+        if (!enabled) return
+        val edit = store.edit().putBoolean("paceEnabled", value)
+        if (!value) edit.remove("paceRows").remove("paceFooter").remove("paceToken")
+        else if (!paceEnabled) edit.putString("paceToken", UUID.randomUUID().toString())
+        edit.apply()
+    }
+    fun setPaceFooter(value: Boolean) { if (paceEnabled) store.edit().putBoolean("paceFooter", value).apply() }
+    fun paceToken(): String? = if (paceEnabled) store.getString("paceToken", null) else null
+    private fun paceRows(): List<PaceSample> = if (!paceEnabled) emptyList() else PaceRules.valid(read("paceRows").mapNotNull { row ->
+        runCatching { PaceSample(row.getString("book"), row.getLong("day"), row.getInt("words"), row.getLong("millis")) }.getOrNull()
+    }, day())
+    fun paceRate(book: String): PaceRate? = PaceRules.rate(paceRows(), book, day())
+    fun recordPace(token: String?, book: String, interval: PaceInterval) {
+        if (token == null || token != paceToken()) return
+        val rows = PaceRules.valid(paceRows() + PaceSample(book, day(), interval.words, interval.millis), day())
+        val array = JSONArray()
+        rows.forEach { array.put(JSONObject().put("book", it.book).put("day", it.day).put("words", it.words).put("millis", it.millis)) }
+        store.edit().putString("paceRows", array.toString()).apply()
+    }
     private fun samples(): List<SenseSample> = read("samples").mapNotNull { row ->
         runCatching { SenseSample(SenseSetting.valueOf(row.getString("setting")), SensePeriod.valueOf(row.getString("period")), row.getLong("day"), row.getInt("value")) }.getOrNull()
     }
