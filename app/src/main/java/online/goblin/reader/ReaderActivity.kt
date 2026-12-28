@@ -75,7 +75,7 @@ class ReaderActivity : FragmentActivity() {
     private lateinit var id: String
     private var sessions: ReadingSessions? = null
     private val sense by lazy { GoblinSense(this) }
-    private lateinit var memoryBanner: Button
+    private lateinit var memoryBanner: TextView
     private var memoryReturnDays: Long? = null
     private var memoryOpeningAnchor: Locator? = null
     private var memoryFirstLocator: Locator? = null
@@ -83,9 +83,10 @@ class ReaderActivity : FragmentActivity() {
     private fun updateMemoryBanner() {
         if (!::memoryBanner.isInitialized) return
         val days = memoryReturnDays
-        memoryBanner.visibility = if (days != null && sense.memoryPrompt && !focused && returnLocator == null)
-            View.VISIBLE else View.GONE
-        if (days != null) memoryBanner.text = "Welcome back · $days days away · Refresh story"
+        val visible = days != null && sense.memoryPrompt && !focused && returnLocator == null
+        memoryBanner.visibility = if (visible) View.VISIBLE else View.GONE
+        status.visibility = if (visible) View.GONE else View.VISIBLE
+        if (days != null) memoryBanner.text = "Welcome back · $days days · Refresh story"
     }
 
     private fun clearMemoryBanner() {
@@ -107,7 +108,7 @@ class ReaderActivity : FragmentActivity() {
             Toast.makeText(this, "Enable Memory and return to your normal reading position first.", Toast.LENGTH_SHORT).show()
             return
         }
-        val anchor = durableLocator?.takeIf { it == currentLocator && validBookLocator(it) }
+        val anchor = durableLocator?.takeIf { it == currentLocator && validBookLocator(it) && prefs.getString("locator:$id", null) == it.toJSON().toString() }
         if (anchor == null) {
             Toast.makeText(this, "Your reading position is not ready yet.", Toast.LENGTH_SHORT).show()
             return
@@ -676,7 +677,7 @@ class ReaderActivity : FragmentActivity() {
         pageDetails.setTextColor(muted)
         paceFooterView.setTextColor(muted)
         memoryBanner.setTextColor(brainAccent())
-        memoryBanner.background = brainSurface(true)
+        memoryBanner.background = null
         readingProgress.progressTintList = android.content.res.ColorStateList.valueOf(brainAccent())
         readingProgress.progressBackgroundTintList = android.content.res.ColorStateList.valueOf(androidx.core.graphics.ColorUtils.blendARGB(bg, fg, 0.12f))
         toolbarRule.setBackgroundColor(androidx.core.graphics.ColorUtils.blendARGB(bg, fg, 0.13f))
@@ -779,9 +780,12 @@ class ReaderActivity : FragmentActivity() {
         header.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
         header.addView(progressLabel, LinearLayout.LayoutParams(-2, -2))
         root.addView(header, LinearLayout.LayoutParams(-1, -2))
-        memoryBanner = Button(readerUiContext()).apply {
-            isAllCaps = false
-            textSize = 12f
+        memoryBanner = TextView(readerUiContext()).apply {
+            textSize = 14f
+            setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            isFocusable = true
             visibility = View.GONE
             setOnClickListener {
                 val days = memoryReturnDays
@@ -792,7 +796,7 @@ class ReaderActivity : FragmentActivity() {
             }
             setOnLongClickListener { clearMemoryBanner(); true }
         }
-        root.addView(memoryBanner, LinearLayout.LayoutParams(-1, -2))
+        header.addView(memoryBanner, 0, LinearLayout.LayoutParams(0, -2, 1f))
         readingProgress = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             visibility = View.GONE
@@ -1006,7 +1010,8 @@ class ReaderActivity : FragmentActivity() {
                         if (first == null) {
                             memoryFirstLocator = locator
                             if (locator.href != memoryOpeningAnchor?.href) clearMemoryBanner()
-                        } else if (first != locator) clearMemoryBanner()
+                        } else if (first.href != locator.href || first.locations.progression != locator.locations.progression ||
+                            first.locations.cssSelector != locator.locations.cssSelector) clearMemoryBanner()
                     }
                     if (currentLocator != locator) {
                         publisherLabel = null
