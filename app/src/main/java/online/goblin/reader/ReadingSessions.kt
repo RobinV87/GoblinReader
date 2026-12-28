@@ -6,7 +6,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
-internal class ReadingSessions(context: Context, private val id: String, private val sense: GoblinSense? = null) {
+internal class ReadingSessions(context: Context, private val id: String, private val sense: GoblinSense? = null,
+                               private val memoryCheckpoint: ((String?) -> Unit)? = null) {
     private val prefs = context.getSharedPreferences("reading_sessions", Context.MODE_PRIVATE)
     private var start = 0L
     private val clock = ReadingClock()
@@ -17,11 +18,13 @@ internal class ReadingSessions(context: Context, private val id: String, private
     private var ready = false
     private var event = ""
     private var senseToken: String? = null
+    private var memoryToken: String? = null
     fun resume() { resumed = true; if (ready) begin() }
     private fun begin() {
         if (start != 0L) return
         start = System.currentTimeMillis()
         senseToken = sense?.token()
+        memoryToken = sense?.memoryToken()
         clock.begin(SystemClock.elapsedRealtime())
         event = UUID.randomUUID().toString()
         active = 0
@@ -56,6 +59,8 @@ internal class ReadingSessions(context: Context, private val id: String, private
             }
         }
         sense?.completed(senseToken, start, active / 1000)
+        if (active >= 60000L && memoryToken != null) memoryCheckpoint?.invoke(memoryToken)
+        memoryToken = null
         senseToken = null
         start = 0L
     }
