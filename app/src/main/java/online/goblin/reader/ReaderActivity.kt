@@ -75,6 +75,35 @@ class ReaderActivity : FragmentActivity() {
     private lateinit var id: String
     private var sessions: ReadingSessions? = null
     private val sense by lazy { GoblinSense(this) }
+    // Snapshot once at reader entry. No automatic reflow mid-book, no writes to manual defaults.
+    private val senseOverrides = mutableMapOf<String, Int>()
+    private var senseOpeningPeriod: SensePeriod? = null
+    private fun senseInt(key: String, default: Int): Int = senseOverrides[key] ?: prefs.getInt(key, default)
+    private fun prepareSense(saved: Bundle?) {
+        senseOpeningPeriod = saved?.getString("sensePeriod")?.let { name -> SensePeriod.entries.firstOrNull { it.name == name } }
+            ?: sense.period()
+        if (!sense.enabled || sense.mode != SenseMode.ADAPT || sense.paused) return
+        if (saved == null) {
+            senseOverrides.putAll(sense.adaptiveValues(senseOpeningPeriod!!))
+        } else if (saved.getString("senseToken") == sense.token()) {
+            val values = saved.getBundle("senseValues")
+            SenseSetting.entries.forEach { setting ->
+                if (values?.containsKey(setting.key) == true) {
+                    val value = values.getInt(setting.key)
+                    if (value in setting.min..setting.max) senseOverrides[setting.key] = value
+                }
+            }
+        }
+    }
+    private fun manualSenseValue(key: String, value: Int) {
+        val automatic = senseOverrides.remove(key)
+        if (automatic != null && automatic != value) senseOpeningPeriod?.let { sense.revoke(key, it) }
+    }
+    private fun clearSenseOverrides() {
+        if (senseOverrides.isEmpty()) return
+        senseOverrides.clear()
+        refreshMidnight(force = true)
+    }
     private var publication: ReadiumPublication? = null
     private var navigator: EpubNavigatorFragment? = null
     private lateinit var container: FrameLayout
@@ -163,8 +192,8 @@ class ReaderActivity : FragmentActivity() {
     }
 
     private fun readerBrightness(): Float = if (midnightActive) {
-        MidnightMode.brightness(prefs.getInt("midnightBrightness", MidnightMode.DEFAULT_BRIGHTNESS))
-    } else prefs.getInt("paperBrightness", -1).let { if (it < 0) -1f else it.coerceIn(1, 100) / 100f }
+        MidnightMode.brightness(senseInt("midnightBrightness", MidnightMode.DEFAULT_BRIGHTNESS))
+    } else senseInt("paperBrightness", -1).let { if (it < 0) -1f else it.coerceIn(1, 100) / 100f }
 
     private val midnightUiContext by lazy { android.view.ContextThemeWrapper(this, R.style.MidnightAlertDialog) }
     private fun readerUiContext(): android.content.Context = if (midnightActive) midnightUiContext else this
@@ -368,6 +397,7 @@ class ReaderActivity : FragmentActivity() {
         id = intent.getStringExtra("book_id").orEmpty()
         if (!id.matches(Regex("[a-f0-9]{64}"))) { finish(); return }
         sessions = ReadingSessions(this, id, sense)
+        prepareSense(savedInstanceState)
         midnightActive = shouldUseMidnight()
         if (midnightActive) window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.BLACK))
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -1349,8 +1379,8 @@ class ReaderActivity : FragmentActivity() {
     }
 
     private fun brainTheme() = if (midnightActive) MidnightMode.theme(
-        prefs.getInt("midnightInkColor", 0), prefs.getInt("midnightInk", MidnightMode.DEFAULT_INK),
-        prefs.getInt("midnightDim", MidnightMode.DEFAULT_DIM)) else ReaderThemes[prefs.getInt("theme", 0)]
+        senseInt("midnightInkColor", 0), senseInt("midnightInk", MidnightMode.DEFAULT_INK),
+        senseInt("midnightDim", MidnightMode.DEFAULT_DIM)) else ReaderThemes[prefs.getInt("theme", 0)]
 
     private fun brainAccent(): Int = if (midnightActive) brainTheme().chromeForegroundColor else if (brainTheme().darkChrome) 0xFFA8D6A0.toInt() else 0xFF38653D.toInt()
 
@@ -3012,10 +3042,10 @@ class ReaderActivity : FragmentActivity() {
             publisherStyles = false,
             columnCount = if (twoPages) ColumnCount.TWO else ColumnCount.ONE,
             spread = if (twoPages) Spread.ALWAYS else Spread.NEVER,
-            fontFamily = families[prefs.getInt("font", 0).coerceIn(families.indices)],
-            fontSize = prefs.getInt("zoom", 100) / 100.0,
-            lineHeight = prefs.getInt("spacing", 150) / 100.0,
-            pageMargins = prefs.getInt("margin", 20) / 20.0,
+            fontFamily = families[senseInt("font", 0).coerceIn(families.indices)],
+            fontSize = senseInt("zoom", 100) / 100.0,
+            lineHeight = senseInt("spacing", 150) / 100.0,
+            pageMargins = senseInt("margin", 20) / 20.0,
             backgroundColor = theme.pageColor?.let(::ReadiumColor),
             textColor = theme.textColor?.let(::ReadiumColor),
             theme = when (theme.kind) {
@@ -3035,6 +3065,9 @@ class ReaderActivity : FragmentActivity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        senseOpeningPeriod?.let { outState.putString("sensePeriod", it.name) }
+        outState.putString("senseToken", sense.token())
+        outState.putBundle("senseValues", Bundle().apply { senseOverrides.forEach { (key, value) -> putInt(key, value) } })
         markDraft?.let { outState.putBundle("readerMarkDraft", it) }
         returnLocator?.let { anchor ->
             outState.putString("readerReturnLocator", anchor.toJSON().toString())
@@ -4032,10 +4065,12 @@ class ReaderActivity : FragmentActivity() {
         var policy = midnightPolicy()
         var start = prefs.getInt("midnightStart", MidnightMode.DEFAULT_START).coerceIn(0, 1439)
         var end = prefs.getInt("midnightEnd", MidnightMode.DEFAULT_END).coerceIn(0, 1439)
-        var brightness = prefs.getInt("midnightBrightness", MidnightMode.DEFAULT_BRIGHTNESS).coerceIn(MidnightMode.MIN_BRIGHTNESS, 100)
-        var inkColor = prefs.getInt("midnightInkColor", 0).coerceIn(MidnightMode.inks.indices)
-        var ink = prefs.getInt("midnightInk", MidnightMode.DEFAULT_INK).coerceIn(45, 100)
-        var dim = prefs.getInt("midnightDim", MidnightMode.DEFAULT_DIM).coerceIn(0, MidnightMode.MAX_DIM)
+        var brightness = senseInt("midnightBrightness", MidnightMode.DEFAULT_BRIGHTNESS).coerceIn(MidnightMode.MIN_BRIGHTNESS, 100)
+        var inkColor = senseInt("midnightInkColor", 0).coerceIn(MidnightMode.inks.indices)
+        var ink = senseInt("midnightInk", MidnightMode.DEFAULT_INK).coerceIn(45, 100)
+        var dim = senseInt("midnightDim", MidnightMode.DEFAULT_DIM).coerceIn(0, MidnightMode.MAX_DIM)
+        val initialSenseValues = mapOf("midnightBrightness" to brightness, "midnightInkColor" to inkColor,
+            "midnightInk" to ink, "midnightDim" to dim)
         layout.addView(codexText("Pure black for OLED, warm ink and reader-only brightness. Automatic mode checks the device's local time while reading.", 14f))
         val preview = TextView(readerUiContext()).apply {
             text = "The night is quiet. One more chapter."
@@ -4126,9 +4161,17 @@ class ReaderActivity : FragmentActivity() {
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setTextColor(brainAccent())
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(brainAccent())
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            prefs.edit().putString("midnightPolicy", policy.name).putInt("midnightStart", start)
-                .putInt("midnightEnd", end).putInt("midnightBrightness", brightness)
-                .putInt("midnightInkColor", inkColor).putInt("midnightInk", ink).putInt("midnightDim", dim).apply()
+            val edit = prefs.edit().putString("midnightPolicy", policy.name).putInt("midnightStart", start)
+                .putInt("midnightEnd", end)
+            mapOf("midnightBrightness" to brightness, "midnightInkColor" to inkColor,
+                "midnightInk" to ink, "midnightDim" to dim).forEach { (key, value) ->
+                if (initialSenseValues[key] != value) {
+                    manualSenseValue(key, value)
+                    edit.putInt(key, value)
+                    sense.observe(key, value)
+                }
+            }
+            edit.apply()
             dialog.dismiss()
             refreshMidnight(force = true)
         }
@@ -4136,54 +4179,86 @@ class ReaderActivity : FragmentActivity() {
 
     private fun showGoblinSense() {
         val layout = lexiconLayout()
-        layout.addView(codexText("GoblinSense learns from your reading sessions and deliberate appearance changes. It never reads book text, sends data away or changes settings without your approval.", 14f))
+        layout.addView(codexText("Private, offline learning. Automatic adjustments require your approval and apply only when opening a book. Your manual defaults are kept separately.", 14f))
         val enabled = sense.enabled
+        val period = sense.period()
+        val dialog = readerDialog().setCustomTitle(brainDialogTitle("GoblinSense"))
+            .setView(ScrollView(readerUiContext()).apply { addView(layout) })
+            .setPositiveButton("Done", null).create()
+        fun reopen() { dialog.dismiss(); showGoblinSense() }
+        fun action(label: String, run: () -> Unit) {
+            layout.addView(Button(readerUiContext()).apply { text = label; setOnClickListener { run() } })
+        }
         if (enabled) {
             val rows = sense.sessions()
             val average = if (rows.isEmpty()) 0L else rows.sumOf { it.seconds } / rows.size / 60
             val common = rows.groupingBy { it.period }.eachCount().maxByOrNull { it.value }?.key?.label
             layout.addView(codexText("Last 30 days · ${rows.size} observed reading intervals", 14f))
             layout.addView(codexText(if (rows.isEmpty()) "Read for at least a minute to start learning." else "Average active interval: $average min\nMost frequent time: $common", 14f))
-            layout.addView(codexText("Suggestions for ${sense.period().label}", 15f))
-            val proposals = sense.suggestions().filter { prefs.getInt(it.setting.key, -1) != it.value }
-            if (proposals.isEmpty()) layout.addView(codexText("No new suggestions. GoblinSense needs consistent manual choices on at least three different days.", 13f, muted = true))
-            proposals.forEach { proposal ->
-                val key = proposal.setting.key
-                layout.addView(Button(readerUiContext()).apply {
-                    text = "Apply ${proposal.setting.label}: ${proposal.setting.display(proposal.value)}"
-                    setOnClickListener {
+            action("Mode: ${sense.mode.name.lowercase().replaceFirstChar { it.uppercase() }}") {
+                val choices = arrayOf("Observe · learn only", "Suggest · manual approval", "Adapt · approved values on opening")
+                readerDialog().setTitle("Learning mode").setSingleChoiceItems(choices, sense.mode.ordinal) { pick, index ->
+                    sense.setMode(SenseMode.entries[index])
+                    if (sense.mode != SenseMode.ADAPT) clearSenseOverrides()
+                    pick.dismiss(); reopen()
+                }.setNegativeButton("Cancel", null).show()
+            }
+            action(if (sense.paused) "Resume automatic adaptation" else "Manual lock · pause adaptation") {
+                sense.setPaused(!sense.paused)
+                if (sense.paused) clearSenseOverrides()
+                reopen()
+            }
+            layout.addView(codexText("Mode changes and unlocking affect the next book opening. Locking restores manual defaults now. Learning continues while locked.", 12f, muted = true))
+            if (senseOverrides.isNotEmpty()) {
+                layout.addView(codexText("Applied at opening · ${senseOpeningPeriod?.label}", 15f))
+                SenseSetting.entries.filter { senseOverrides.containsKey(it.key) }.forEach { setting ->
+                    layout.addView(codexText("${setting.label}: ${setting.display(senseOverrides.getValue(setting.key))}", 13f))
+                }
+            }
+            if (sense.mode != SenseMode.OBSERVE) {
+                layout.addView(codexText("Suggestions for ${period.label}", 15f))
+                val proposals = sense.suggestions()
+                if (proposals.isEmpty()) layout.addView(codexText("No confident suggestions yet. At least three distinct days and 75% agreement are required.", 13f, muted = true))
+                proposals.forEach { proposal ->
+                    val setting = proposal.setting
+                    val key = setting.key
+                    val approved = sense.approved(setting, period) == proposal.value
+                    layout.addView(codexText("${setting.label}: ${setting.display(proposal.value)} · ${proposal.confidence}% weighted agreement", 14f))
+                    layout.addView(codexText("${proposal.agreeingDays} of ${proposal.observedDays} observed days agree. Recent choices count more. Midnight values only affect Midnight mode.", 12f, muted = true))
+                    action("Apply once") {
+                        senseOverrides.remove(key)
                         prefs.edit().putInt(key, proposal.value).apply()
-                        navigator?.submitPreferences(preferences())
-                        applyChrome()
-                        isEnabled = false
-                        text = "Applied · ${proposal.setting.label}"
+                        dialog.dismiss()
+                        refreshMidnight(force = true)
                     }
-                })
-                layout.addView(codexText("Similar choices on ${proposal.agreeingDays} of ${proposal.observedDays} observed days. Applies to normal reader settings, not the Midnight palette.", 12f, muted = true))
+                    if (!approved) action("Approve this value for future openings") { sense.approve(proposal, period); reopen() }
+                    else action("Revoke automatic approval") {
+                        sense.revoke(key, period)
+                        if (senseOpeningPeriod == period && senseOverrides.remove(key) != null) {
+                            refreshMidnight(force = true)
+                        }
+                        reopen()
+                    }
+                }
+                val stale = SenseSetting.entries.filter { setting ->
+                    sense.approved(setting, period) != null && proposals.none { it.setting == setting && it.value == sense.approved(setting, period) }
+                }
+                stale.forEach { setting ->
+                    action("Remove inactive approval · ${setting.label}") { sense.revoke(setting.key, period); reopen() }
+                }
             }
         } else {
             layout.addView(codexText("Learning is off. Enable to start a new private profile on this device. Existing reading history is not imported.", 13f, muted = true))
         }
-        val dialog = readerDialog().setCustomTitle(brainDialogTitle("GoblinSense"))
-            .setView(ScrollView(readerUiContext()).apply { addView(layout) })
-            .setPositiveButton("Done", null).create()
-        layout.addView(Button(readerUiContext()).apply {
-            text = if (enabled) "Turn off and delete learned data" else "Enable learning"
-            setOnClickListener {
-                sense.setEnabled(!enabled)
-                dialog.dismiss()
-                showGoblinSense()
-            }
-        })
-        if (enabled) layout.addView(Button(readerUiContext()).apply {
-            text = "Reset learned data"
-            setOnClickListener {
-                readerDialog().setMessage("Delete this device's learned GoblinSense profile? Your books and regular reading history are unchanged.")
-                    .setNegativeButton("Cancel", null).setPositiveButton("Reset") { _, _ ->
-                        sense.reset(); dialog.dismiss(); showGoblinSense()
-                    }.show()
-            }
-        })
+        action(if (enabled) "Turn off and delete learned data" else "Enable learning") {
+            sense.setEnabled(!enabled); clearSenseOverrides(); reopen()
+        }
+        if (enabled) action("Reset learned data") {
+            readerDialog().setMessage("Delete this device's learned GoblinSense profile and approvals? Your books, manual settings and regular reading history are unchanged.")
+                .setNegativeButton("Cancel", null).setPositiveButton("Reset") { _, _ ->
+                    sense.reset(); clearSenseOverrides(); reopen()
+                }.show()
+        }
         showBrainDialog(dialog, layout)
     }
 
@@ -4211,13 +4286,17 @@ class ReaderActivity : FragmentActivity() {
         }
         fun choice(label: String, key: String, names: List<String>) {
             layout.addView(Button(readerUiContext()).apply {
-                fun update() { text = "$label: ${names[prefs.getInt(key, 0).coerceIn(names.indices)]}" }
+                fun update() { text = "$label: ${names[senseInt(key, 0).coerceIn(names.indices)]}" }
                 update()
                 setOnClickListener {
-                    val menu = readerDialog().setTitle(label).setSingleChoiceItems(names.toTypedArray(), prefs.getInt(key, 0).coerceIn(names.indices)) { dialog, index ->
-                        val previous = prefs.getInt(key, 0)
-                        prefs.edit().putInt(key, index).apply(); update(); navigator?.submitPreferences(preferences()); applyChrome()
-                        if (previous != index) sense.observe(key, index)
+                    val menu = readerDialog().setTitle(label).setSingleChoiceItems(names.toTypedArray(), senseInt(key, 0).coerceIn(names.indices)) { dialog, index ->
+                        val previous = senseInt(key, 0)
+                        if (previous != index) {
+                            manualSenseValue(key, index)
+                            prefs.edit().putInt(key, index).apply()
+                            sense.observe(key, index)
+                        }
+                        update(); navigator?.submitPreferences(preferences()); applyChrome()
                         if (key == "theme") { refreshSettingsTheme(); refreshHighlights() }
                         dialog.dismiss()
                     }.create()
@@ -4230,13 +4309,14 @@ class ReaderActivity : FragmentActivity() {
             layout.addView(caption)
             layout.addView(SeekBar(readerUiContext()).apply {
                 this.max = max - min
-                progress = prefs.getInt(key, default).coerceIn(min, max) - min
+                progress = senseInt(key, default).coerceIn(min, max) - min
                 caption.text = "$label: ${progress + min}"
                 var dragging = false
                 var changed = false
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
                         if (fromUser) {
+                            manualSenseValue(key, value + min)
                             prefs.edit().putInt(key, value + min).apply(); caption.text = "$label: ${value + min}"
                             navigator?.submitPreferences(preferences()); applyChrome()
                             if (dragging) changed = true else sense.observe(key, value + min)
@@ -4259,7 +4339,7 @@ class ReaderActivity : FragmentActivity() {
         if (midnightActive) layout.addView(codexText("Normal theme and brightness below apply after leaving Midnight.", 12f, muted = true))
         choice("Theme", "theme", ReaderThemes.labels)
         slider("Normal screen brightness %", "paperBrightness", 50, 1, 100)
-        layout.addView(Button(readerUiContext()).apply { text = "Use system brightness"; setOnClickListener { prefs.edit().remove("paperBrightness").apply(); sense.forgetBrightness(); applyChrome() } })
+        layout.addView(Button(readerUiContext()).apply { text = "Use system brightness"; setOnClickListener { senseOverrides.remove("paperBrightness"); prefs.edit().remove("paperBrightness").apply(); sense.forgetBrightness(); applyChrome() } })
         section("Typography & layout")
         choice("Font", "font", listOf("Serif", "Sans serif", "OpenDyslexic"))
         layout.addView(Button(readerUiContext()).apply {
@@ -4276,7 +4356,7 @@ class ReaderActivity : FragmentActivity() {
         })
         section("Adaptive reading")
         layout.addView(Button(readerUiContext()).apply {
-            text = "GoblinSense · " + if (sense.enabled) "Learning" else "Off"
+            text = "GoblinSense · " + if (!sense.enabled) "Off" else if (sense.paused) "Locked" else sense.mode.name.lowercase().replaceFirstChar { it.uppercase() }
             setOnClickListener { settingsDialog?.dismiss(); showGoblinSense() }
         })
         section("Reading tools")
