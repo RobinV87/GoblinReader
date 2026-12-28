@@ -52,4 +52,48 @@ class GoblinSenseRulesTest {
         assertEquals(120, GoblinSenseRules.sessions(good + invalid, now).size)
         assertTrue(GoblinSenseRules.sessions(invalid, now).isEmpty())
     }
+
+    @Test fun recentChoicesHaveMoreInfluenceWithinConsistentRange() {
+        val rows = listOf(sample(80, 8), sample(81, 8), sample(82, 8), sample(99, 12), sample(100, 12))
+        val result = GoblinSenseRules.suggestions(rows, night, now).single()
+        assertEquals(12, result.value)
+        assertEquals(100, result.confidence)
+    }
+    @Test fun recentContradictionPreventsStaleConfidence() {
+        val rows = listOf(sample(80, 8), sample(81, 8), sample(82, 8), sample(100, 80))
+        assertTrue(GoblinSenseRules.suggestions(rows, night, now).isEmpty())
+    }
+    @Test fun adaptRequiresModeExactApprovalAndUnlockedState() {
+        val proposal = SenseSuggestion(SenseSetting.BRIGHTNESS, 8, 3, 3, 100)
+        val proposals = listOf(proposal)
+        val approved = mapOf(SenseSetting.BRIGHTNESS to 8)
+        assertEquals(mapOf("paperBrightness" to 8), GoblinSenseRules.adaptiveValues(SenseMode.ADAPT, false, proposals, approved))
+        assertTrue(GoblinSenseRules.adaptiveValues(SenseMode.SUGGEST, false, proposals, approved).isEmpty())
+        assertTrue(GoblinSenseRules.adaptiveValues(SenseMode.OBSERVE, false, proposals, approved).isEmpty())
+        assertTrue(GoblinSenseRules.adaptiveValues(SenseMode.ADAPT, true, proposals, approved).isEmpty())
+        assertTrue(GoblinSenseRules.adaptiveValues(SenseMode.ADAPT, false, proposals, emptyMap()).isEmpty())
+        assertTrue(GoblinSenseRules.adaptiveValues(SenseMode.ADAPT, false, proposals, mapOf(SenseSetting.BRIGHTNESS to 9)).isEmpty())
+        assertTrue(GoblinSenseRules.adaptiveValues(SenseMode.ADAPT, false, emptyList(), approved).isEmpty())
+    }
+    @Test fun midnightAndNormalPreferencesAreIndependent() {
+        val rows = (98L..100L).flatMap { day ->
+            listOf(sample(day, 25), sample(day, 5, SenseSetting.MIDNIGHT_BRIGHTNESS),
+                sample(day, 60, SenseSetting.MIDNIGHT_INK), sample(day, 20, SenseSetting.MIDNIGHT_DIM))
+        }
+        val proposals = GoblinSenseRules.suggestions(rows, night, now)
+        assertEquals(4, proposals.size)
+        val approved = mapOf(SenseSetting.MIDNIGHT_BRIGHTNESS to 5, SenseSetting.MIDNIGHT_INK to 60)
+        assertEquals(mapOf("midnightBrightness" to 5, "midnightInk" to 60),
+            GoblinSenseRules.adaptiveValues(SenseMode.ADAPT, false, proposals, approved))
+        assertTrue(GoblinSenseRules.suggestions(rows, SensePeriod.MORNING, now).isEmpty())
+    }
+    @Test fun invalidMidnightValuesCannotBeLearnedOrApplied() {
+        val rows = (98L..100L).flatMap { day ->
+            listOf(sample(day, 1, SenseSetting.MIDNIGHT_BRIGHTNESS), sample(day, 101, SenseSetting.MIDNIGHT_INK),
+                sample(day, 56, SenseSetting.MIDNIGHT_DIM))
+        }
+        assertTrue(GoblinSenseRules.suggestions(rows, night, now).isEmpty())
+        val proposal = SenseSuggestion(SenseSetting.MIDNIGHT_DIM, 56, 3, 3, 100)
+        assertTrue(GoblinSenseRules.adaptiveValues(SenseMode.ADAPT, false, listOf(proposal), mapOf(SenseSetting.MIDNIGHT_DIM to 56)).isEmpty())
+    }
 }
