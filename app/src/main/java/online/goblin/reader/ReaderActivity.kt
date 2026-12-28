@@ -4244,7 +4244,13 @@ class ReaderActivity : FragmentActivity() {
                     sense.approved(setting, period) != null && proposals.none { it.setting == setting && it.value == sense.approved(setting, period) }
                 }
                 stale.forEach { setting ->
-                    action("Remove inactive approval · ${setting.label}") { sense.revoke(setting.key, period); reopen() }
+                    action("Remove inactive approval · ${setting.label}") {
+                        sense.revoke(setting.key, period)
+                        if (senseOpeningPeriod == period && senseOverrides.remove(setting.key) != null) {
+                            refreshMidnight(force = true)
+                        }
+                        reopen()
+                    }
                 }
             }
         } else {
