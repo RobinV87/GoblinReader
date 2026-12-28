@@ -74,6 +74,7 @@ class ReaderActivity : FragmentActivity() {
     private val prefs by lazy { getSharedPreferences("reader", MODE_PRIVATE) }
     private lateinit var id: String
     private var sessions: ReadingSessions? = null
+    private val sense by lazy { GoblinSense(this) }
     private var publication: ReadiumPublication? = null
     private var navigator: EpubNavigatorFragment? = null
     private lateinit var container: FrameLayout
@@ -366,7 +367,7 @@ class ReaderActivity : FragmentActivity() {
         super.onCreate(null)
         id = intent.getStringExtra("book_id").orEmpty()
         if (!id.matches(Regex("[a-f0-9]{64}"))) { finish(); return }
-        sessions = ReadingSessions(this, id)
+        sessions = ReadingSessions(this, id, sense)
         midnightActive = shouldUseMidnight()
         if (midnightActive) window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.BLACK))
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -4133,6 +4134,59 @@ class ReaderActivity : FragmentActivity() {
         }
     }
 
+    private fun showGoblinSense() {
+        val layout = lexiconLayout()
+        layout.addView(codexText("GoblinSense learns from your reading sessions and deliberate appearance changes. It never reads book text, sends data away or changes settings without your approval.", 14f))
+        val enabled = sense.enabled
+        if (enabled) {
+            val rows = sense.sessions()
+            val average = if (rows.isEmpty()) 0L else rows.sumOf { it.seconds } / rows.size / 60
+            val common = rows.groupingBy { it.period }.eachCount().maxByOrNull { it.value }?.key?.label
+            layout.addView(codexText("Last 30 days · ${rows.size} observed reading intervals", 14f))
+            layout.addView(codexText(if (rows.isEmpty()) "Read for at least a minute to start learning." else "Average active interval: $average min\nMost frequent time: $common", 14f))
+            layout.addView(codexText("Suggestions for ${sense.period().label}", 15f))
+            val proposals = sense.suggestions().filter { prefs.getInt(it.setting.key, -1) != it.value }
+            if (proposals.isEmpty()) layout.addView(codexText("No new suggestions. GoblinSense needs consistent manual choices on at least three different days.", 13f, muted = true))
+            proposals.forEach { proposal ->
+                val key = proposal.setting.key
+                layout.addView(Button(readerUiContext()).apply {
+                    text = "Apply ${proposal.setting.label}: ${proposal.setting.display(proposal.value)}"
+                    setOnClickListener {
+                        prefs.edit().putInt(key, proposal.value).apply()
+                        navigator?.submitPreferences(preferences())
+                        applyChrome()
+                        isEnabled = false
+                        text = "Applied · ${proposal.setting.label}"
+                    }
+                })
+                layout.addView(codexText("Similar choices on ${proposal.agreeingDays} of ${proposal.observedDays} observed days. Applies to normal reader settings, not the Midnight palette.", 12f, muted = true))
+            }
+        } else {
+            layout.addView(codexText("Learning is off. Enable to start a new private profile on this device. Existing reading history is not imported.", 13f, muted = true))
+        }
+        val dialog = readerDialog().setCustomTitle(brainDialogTitle("GoblinSense"))
+            .setView(ScrollView(readerUiContext()).apply { addView(layout) })
+            .setPositiveButton("Done", null).create()
+        layout.addView(Button(readerUiContext()).apply {
+            text = if (enabled) "Turn off and delete learned data" else "Enable learning"
+            setOnClickListener {
+                sense.setEnabled(!enabled)
+                dialog.dismiss()
+                showGoblinSense()
+            }
+        })
+        if (enabled) layout.addView(Button(readerUiContext()).apply {
+            text = "Reset learned data"
+            setOnClickListener {
+                readerDialog().setMessage("Delete this device's learned GoblinSense profile? Your books and regular reading history are unchanged.")
+                    .setNegativeButton("Cancel", null).setPositiveButton("Reset") { _, _ ->
+                        sense.reset(); dialog.dismiss(); showGoblinSense()
+                    }.show()
+            }
+        })
+        showBrainDialog(dialog, layout)
+    }
+
     private fun showSettings() {
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), 0, dp(16), dp(12)) }
         var settingsDialog: AlertDialog? = null
@@ -4161,7 +4215,9 @@ class ReaderActivity : FragmentActivity() {
                 update()
                 setOnClickListener {
                     val menu = readerDialog().setTitle(label).setSingleChoiceItems(names.toTypedArray(), prefs.getInt(key, 0).coerceIn(names.indices)) { dialog, index ->
+                        val previous = prefs.getInt(key, 0)
                         prefs.edit().putInt(key, index).apply(); update(); navigator?.submitPreferences(preferences()); applyChrome()
+                        if (previous != index) sense.observe(key, index)
                         if (key == "theme") { refreshSettingsTheme(); refreshHighlights() }
                         dialog.dismiss()
                     }.create()
@@ -4176,12 +4232,22 @@ class ReaderActivity : FragmentActivity() {
                 this.max = max - min
                 progress = prefs.getInt(key, default).coerceIn(min, max) - min
                 caption.text = "$label: ${progress + min}"
+                var dragging = false
+                var changed = false
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
-                        if (fromUser) { prefs.edit().putInt(key, value + min).apply(); caption.text = "$label: ${value + min}"; navigator?.submitPreferences(preferences()); applyChrome() }
+                        if (fromUser) {
+                            prefs.edit().putInt(key, value + min).apply(); caption.text = "$label: ${value + min}"
+                            navigator?.submitPreferences(preferences()); applyChrome()
+                            if (dragging) changed = true else sense.observe(key, value + min)
+                        }
                     }
-                    override fun onStartTrackingTouch(bar: SeekBar) {}
-                    override fun onStopTrackingTouch(bar: SeekBar) {}
+                    override fun onStartTrackingTouch(bar: SeekBar) { dragging = true; changed = false }
+                    override fun onStopTrackingTouch(bar: SeekBar) {
+                        dragging = false
+                        if (changed) sense.observe(key, bar.progress + min)
+                        changed = false
+                    }
                 })
             })
         }
@@ -4193,7 +4259,7 @@ class ReaderActivity : FragmentActivity() {
         if (midnightActive) layout.addView(codexText("Normal theme and brightness below apply after leaving Midnight.", 12f, muted = true))
         choice("Theme", "theme", ReaderThemes.labels)
         slider("Normal screen brightness %", "paperBrightness", 50, 1, 100)
-        layout.addView(Button(readerUiContext()).apply { text = "Use system brightness"; setOnClickListener { prefs.edit().remove("paperBrightness").apply(); applyChrome() } })
+        layout.addView(Button(readerUiContext()).apply { text = "Use system brightness"; setOnClickListener { prefs.edit().remove("paperBrightness").apply(); sense.forgetBrightness(); applyChrome() } })
         section("Typography & layout")
         choice("Font", "font", listOf("Serif", "Sans serif", "OpenDyslexic"))
         layout.addView(Button(readerUiContext()).apply {
@@ -4207,6 +4273,11 @@ class ReaderActivity : FragmentActivity() {
         layout.addView(Button(readerUiContext()).apply {
             text = "Percentage and pages"
             setOnClickListener { settingsDialog?.dismiss(); showProgressSettings() }
+        })
+        section("Adaptive reading")
+        layout.addView(Button(readerUiContext()).apply {
+            text = "GoblinSense · " + if (sense.enabled) "Learning" else "Off"
+            setOnClickListener { settingsDialog?.dismiss(); showGoblinSense() }
         })
         section("Reading tools")
         layout.addView(Button(readerUiContext()).apply {
