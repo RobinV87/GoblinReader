@@ -16,17 +16,27 @@ internal enum class SensePeriod(val label: String) {
     }
 }
 
+internal enum class SenseMode { OBSERVE, SUGGEST, ADAPT }
+
 internal enum class SenseSetting(val key: String, val label: String, val min: Int, val max: Int, val tolerance: Int) {
     BRIGHTNESS("paperBrightness", "Normal brightness %", 1, 100, 5),
     ZOOM("zoom", "Font size %", 70, 220, 5),
     SPACING("spacing", "Line spacing %", 110, 200, 5),
     MARGIN("margin", "Margins", 8, 48, 3),
-    FONT("font", "Font", 0, 2, 0);
-    fun display(value: Int): String = if (this == FONT) listOf("Serif", "Sans serif", "OpenDyslexic")[value.coerceIn(0, 2)] else value.toString()
+    FONT("font", "Font", 0, 2, 0),
+    MIDNIGHT_BRIGHTNESS("midnightBrightness", "Midnight brightness %", MidnightMode.MIN_BRIGHTNESS, 100, 5),
+    MIDNIGHT_INK("midnightInk", "Midnight ink intensity %", 45, 100, 5),
+    MIDNIGHT_DIM("midnightDim", "Midnight extra dim %", 0, MidnightMode.MAX_DIM, 3),
+    MIDNIGHT_COLOR("midnightInkColor", "Midnight ink color", 0, 2, 0);
+    fun display(value: Int): String = when (this) {
+        FONT -> listOf("Serif", "Sans serif", "OpenDyslexic")[value.coerceIn(0, 2)]
+        MIDNIGHT_COLOR -> MidnightMode.inks[value.coerceIn(MidnightMode.inks.indices)]
+        else -> value.toString()
+    }
 }
 
 internal data class SenseSample(val setting: SenseSetting, val period: SensePeriod, val day: Long, val value: Int)
-internal data class SenseSuggestion(val setting: SenseSetting, val value: Int, val agreeingDays: Int, val observedDays: Int)
+internal data class SenseSuggestion(val setting: SenseSetting, val value: Int, val agreeingDays: Int, val observedDays: Int, val confidence: Int)
 internal data class SenseSession(val day: Long, val period: SensePeriod, val seconds: Long)
 
 internal object GoblinSenseRules {
@@ -37,15 +47,31 @@ internal object GoblinSenseRules {
 
     fun suggestions(rows: List<SenseSample>, period: SensePeriod, day: Long): List<SenseSuggestion> =
         SenseSetting.entries.mapNotNull { setting ->
-            val values = samples(rows, day).filter { it.setting == setting && it.period == period }.map { it.value }.sorted()
+            val values = samples(rows, day).filter { it.setting == setting && it.period == period }.sortedBy { it.value }
             if (values.size < 3) return@mapNotNull null
-            // Use an observed value, not an averaged categorical font index.
-            val candidate = if (setting.tolerance == 0) values.groupingBy { it }.eachCount().maxByOrNull { it.value }!!.key
-                else values[values.size / 2]
-            val agreeing = values.count { abs(it - candidate) <= setting.tolerance }
-            if (agreeing < 3 || agreeing * 4 < values.size * 3) null
-            else SenseSuggestion(setting, candidate, agreeing, values.size)
+            fun weight(sample: SenseSample) = when (day - sample.day) {
+                in 0L..6L -> 3
+                in 7L..13L -> 2
+                else -> 1
+            }
+            val total = values.sumOf { weight(it) }
+            val candidate = if (setting.tolerance == 0) {
+                values.groupBy { it.value }.maxByOrNull { (_, rows) -> rows.sumOf { weight(it) } }!!.key
+            } else {
+                var cumulative = 0
+                values.first { cumulative += weight(it); cumulative * 2 > total }.value
+            }
+            val agreeing = values.filter { abs(it.value - candidate) <= setting.tolerance }
+            val supported = agreeing.sumOf { weight(it) }
+            if (agreeing.size < 3 || agreeing.size * 4 < values.size * 3 || supported * 4 < total * 3) null
+            else SenseSuggestion(setting, candidate, agreeing.size, values.size, supported * 100 / total)
         }
+
+    // An approval is scoped to an exact setting, value and local daypart.
+    fun adaptiveValues(mode: SenseMode, paused: Boolean, proposals: List<SenseSuggestion>, approved: Map<SenseSetting, Int>): Map<String, Int> =
+        if (mode != SenseMode.ADAPT || paused) emptyMap()
+        else proposals.filter { approved[it.setting] == it.value && it.value in it.setting.min..it.setting.max }
+            .associate { it.setting.key to it.value }
 
     fun sessions(rows: List<SenseSession>, day: Long): List<SenseSession> =
         rows.filter { it.day in (day - WINDOW_DAYS + 1)..day && it.seconds in 60..86400 }.takeLast(120)
@@ -56,6 +82,26 @@ internal class GoblinSense(context: Context) {
     private val store = context.getSharedPreferences("goblin_sense_local_v1", Context.MODE_PRIVATE)
     val enabled: Boolean get() = token() != null
     fun token(): String? = store.getString("token", null)
+    val mode: SenseMode get() = if (!enabled) SenseMode.OBSERVE else
+        SenseMode.entries.firstOrNull { it.name == store.getString("mode", null) } ?: SenseMode.SUGGEST
+    val paused: Boolean get() = enabled && store.getBoolean("paused", false)
+    fun setMode(mode: SenseMode) { if (enabled) store.edit().putString("mode", mode.name).apply() }
+    fun setPaused(value: Boolean) { if (enabled) store.edit().putBoolean("paused", value).apply() }
+    private fun approvalKey(setting: SenseSetting, period: SensePeriod) = "approval:${period.name}:${setting.name}"
+    fun approved(setting: SenseSetting, period: SensePeriod = period()): Int? =
+        store.getInt(approvalKey(setting, period), -1).takeIf { enabled && it in setting.min..setting.max }
+    fun approve(proposal: SenseSuggestion, period: SensePeriod) {
+        if (enabled && period == period() && suggestions().any { it.setting == proposal.setting && it.value == proposal.value })
+            store.edit().putInt(approvalKey(proposal.setting, period), proposal.value).apply()
+    }
+    fun revoke(key: String, period: SensePeriod) {
+        val setting = SenseSetting.entries.firstOrNull { it.key == key } ?: return
+        store.edit().remove(approvalKey(setting, period)).apply()
+    }
+    fun adaptiveValues(period: SensePeriod): Map<String, Int> =
+        if (!enabled) emptyMap() else GoblinSenseRules.adaptiveValues(mode, paused,
+            GoblinSenseRules.suggestions(samples(), period, day()),
+            SenseSetting.entries.mapNotNull { setting -> approved(setting, period)?.let { setting to it } }.toMap())
     fun setEnabled(enabled: Boolean) {
         if (enabled == this.enabled) return
         if (enabled) store.edit().putString("token", UUID.randomUUID().toString()).apply()
@@ -80,8 +126,10 @@ internal class GoblinSense(context: Context) {
         if (!enabled) return
         val setting = SenseSetting.entries.firstOrNull { it.key == key } ?: return
         if (value !in setting.min..setting.max) return
+        val currentPeriod = period()
+        if (approved(setting, currentPeriod)?.let { it != value } == true) revoke(key, currentPeriod)
         val today = day()
-        val rows = GoblinSenseRules.samples(samples() + SenseSample(setting, period(), today, value), today)
+        val rows = GoblinSenseRules.samples(samples() + SenseSample(setting, currentPeriod, today, value), today)
         val array = JSONArray()
         rows.forEach { array.put(JSONObject().put("setting", it.setting.name).put("period", it.period.name).put("day", it.day).put("value", it.value)) }
         store.edit().putString("samples", array.toString()).apply()
@@ -90,7 +138,9 @@ internal class GoblinSense(context: Context) {
         if (!enabled) return
         val array = JSONArray()
         read("samples").filter { it.optString("setting") != SenseSetting.BRIGHTNESS.name }.forEach { array.put(it) }
-        store.edit().putString("samples", array.toString()).apply()
+        val edit = store.edit().putString("samples", array.toString())
+        SensePeriod.entries.forEach { edit.remove(approvalKey(SenseSetting.BRIGHTNESS, it)) }
+        edit.apply()
     }
     fun suggestions(): List<SenseSuggestion> = if (enabled) GoblinSenseRules.suggestions(samples(), period(), day()) else emptyList()
     fun sessions(): List<SenseSession> = if (!enabled) emptyList() else GoblinSenseRules.sessions(read("sessions").mapNotNull { row ->
