@@ -75,6 +75,123 @@ class ReaderActivity : FragmentActivity() {
     private lateinit var id: String
     private var sessions: ReadingSessions? = null
     private val sense by lazy { GoblinSense(this) }
+    private val envManager by lazy { getSystemService(android.content.Context.SENSOR_SERVICE) as android.hardware.SensorManager }
+    private val envLight by lazy { envManager.getDefaultSensor(android.hardware.Sensor.TYPE_LIGHT) }
+    private val envProximity by lazy { envManager.getDefaultSensor(android.hardware.Sensor.TYPE_PROXIMITY) }
+    private val envStability = LightStability()
+    private val envHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var envRunning = false
+    private var envForeground = false
+    private var envManual = false
+    private var envBrightness: Float? = null
+    private var envContext: Triple<LightBand, SensePeriod, Boolean>? = null
+    private var envResolvedAt = 0L
+    private var envTarget: Int? = null
+    private var envAppliedContext: Triple<LightBand, SensePeriod, Boolean>? = null
+    private val envListener = object : android.hardware.SensorEventListener {
+        override fun onAccuracyChanged(sensor: android.hardware.Sensor?, accuracy: Int) = Unit
+        override fun onSensorChanged(event: android.hardware.SensorEvent) {
+            if (!envRunning || !sense.environmentEnabled) return
+            val value = event.values.firstOrNull() ?: return
+            when (event.sensor.type) {
+                android.hardware.Sensor.TYPE_LIGHT -> envStability.accept(value, android.os.SystemClock.elapsedRealtime())
+                android.hardware.Sensor.TYPE_PROXIMITY -> envStability.proximity(value.isFinite() && value < event.sensor.maximumRange)
+            }
+        }
+    }
+    private val envTick = object : Runnable {
+        override fun run() {
+            if (!envRunning) return
+            if (hasWindowFocus() && ::root.isInitialized && navigator != null && returnLocator == null) updateEnvironment()
+            envHandler.postDelayed(this, 1000L)
+        }
+    }
+    private fun stableEnvironment(): LightBand? =
+        if (envRunning && sense.environmentEnabled) envStability.current(android.os.SystemClock.elapsedRealtime()) else null
+
+    private fun invalidateEnvironment() {
+        envContext = null
+        envResolvedAt = 0L
+        envTarget = null
+    }
+    private fun clearEnvironmentBrightness() {
+        envBrightness = null
+        envAppliedContext = null
+        invalidateEnvironment()
+        if (::root.isInitialized) window.attributes = window.attributes.apply { screenBrightness = baseReaderBrightness() }
+    }
+    private fun stopEnvironment() {
+        envHandler.removeCallbacks(envTick)
+        if (envRunning) envManager.unregisterListener(envListener)
+        envRunning = false
+        envStability.reset()
+        invalidateEnvironment()
+    }
+    private fun syncEnvironment() {
+        if (!sense.environmentEnabled || !envForeground) {
+            stopEnvironment()
+            if (!sense.environmentEnabled) clearEnvironmentBrightness()
+            return
+        }
+        if (sense.mode != SenseMode.ADAPT || sense.paused || envManual) clearEnvironmentBrightness()
+        if (envRunning) { invalidateEnvironment(); return }
+        val sensor = envLight ?: return
+        envStability.reset()
+        envRunning = envManager.registerListener(envListener, sensor, 500000)
+        if (!envRunning) return
+        envProximity?.let { envManager.registerListener(envListener, it, android.hardware.SensorManager.SENSOR_DELAY_NORMAL) }
+        envHandler.removeCallbacks(envTick)
+        envHandler.postDelayed(envTick, 1000L)
+    }
+    private fun platformBrightness(): Float? = runCatching {
+        android.provider.Settings.System.getInt(contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS)
+            .takeIf { it in 0..255 }?.div(255f)
+    }.getOrNull()
+    private fun updateEnvironment() {
+        if (!sense.environmentEnabled || sense.mode != SenseMode.ADAPT || sense.paused || envManual) {
+            if (envBrightness != null) clearEnvironmentBrightness()
+            return
+        }
+        val band = stableEnvironment() ?: return // hold during transient obstructions / unstable light
+        val now = android.os.SystemClock.elapsedRealtime()
+        val context = Triple(band, sense.period(), midnightActive)
+        if (context != envContext || now - envResolvedAt >= 30000L) {
+            envContext = context
+            envResolvedAt = now
+            envTarget = sense.environmentTarget(band, midnightActive, envManual)
+        }
+        val target = envTarget
+        val base = baseReaderBrightness()
+        if (target == null && envBrightness == null) return
+        val fallback = if (base in 0f..1f) base else platformBrightness()
+        val destination = target ?: fallback?.let { (it * 100).toInt().coerceIn(1, 100) }
+        if (destination == null) { clearEnvironmentBrightness(); return }
+        val current = envBrightness ?: fallback ?: return
+        val next = EnvironmentRules.step(current, destination)
+        if (target != null) envAppliedContext = context
+        if (target == null && kotlin.math.abs(next - destination / 100f) < 0.0001f) {
+            clearEnvironmentBrightness()
+        } else {
+            envBrightness = next
+            window.attributes = window.attributes.apply { screenBrightness = next }
+        }
+    }
+    private fun manualEnvironmentValue(key: String, value: Int) {
+        val setting = EnvironmentSetting.entries.firstOrNull { it.key == key && it.automatic } ?: return
+        if (!sense.environmentEnabled) return
+        envAppliedContext?.let { (band, period, midnight) ->
+            if ((setting == EnvironmentSetting.MIDNIGHT_BRIGHTNESS) == midnight &&
+                sense.environmentApproved(setting, band, period)?.let { it != value } == true)
+                sense.revokeEnvironment(setting, band, period)
+        }
+        envManual = true
+        clearEnvironmentBrightness()
+    }
+    private fun observeEnvironmentValue(key: String, value: Int) {
+        sense.observeEnvironment(key, value, stableEnvironment())
+        invalidateEnvironment()
+    }
+
     private var paceIndex: PaceIndex? = null
     private var paceRate: PaceRate? = null
     private val paceTracker = PaceTracker()
@@ -170,6 +287,7 @@ class ReaderActivity : FragmentActivity() {
         }
     }
     private fun manualSenseValue(key: String, value: Int) {
+        manualEnvironmentValue(key, value)
         val automatic = senseOverrides.remove(key)
         if (automatic != null && automatic != value) senseOpeningPeriod?.let { sense.revoke(key, it) }
     }
@@ -257,6 +375,11 @@ class ReaderActivity : FragmentActivity() {
     private fun refreshMidnight(force: Boolean = false) {
         val next = shouldUseMidnight()
         if (!force && next == midnightActive) return
+        if (midnightActive != next) {
+            envBrightness = null
+            envAppliedContext = null
+            invalidateEnvironment()
+        }
         midnightActive = next
         if (!::root.isInitialized || !::controls.isInitialized) return
         // Changing colours does not navigate or write a new reading locator.
@@ -265,7 +388,11 @@ class ReaderActivity : FragmentActivity() {
         refreshHighlights()
     }
 
-    private fun readerBrightness(): Float = if (midnightActive) {
+    private fun readerBrightness(): Float =
+        envBrightness?.takeIf { sense.environmentEnabled && sense.mode == SenseMode.ADAPT && !sense.paused && !envManual }
+            ?: baseReaderBrightness()
+
+    private fun baseReaderBrightness(): Float = if (midnightActive) {
         MidnightMode.brightness(senseInt("midnightBrightness", MidnightMode.DEFAULT_BRIGHTNESS))
     } else senseInt("paperBrightness", -1).let { if (it < 0) -1f else it.coerceIn(1, 100) / 100f }
 
@@ -492,6 +619,7 @@ class ReaderActivity : FragmentActivity() {
         if (!id.matches(Regex("[a-f0-9]{64}"))) { finish(); return }
         sessions = ReadingSessions(this, id, sense)
         prepareSense(savedInstanceState)
+        envManual = savedInstanceState?.getBoolean("environmentManual", false) ?: false
         midnightActive = shouldUseMidnight()
         if (midnightActive) window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.BLACK))
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -3174,6 +3302,7 @@ class ReaderActivity : FragmentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         senseOpeningPeriod?.let { outState.putString("sensePeriod", it.name) }
         outState.putString("senseToken", sense.token())
+        outState.putBoolean("environmentManual", envManual)
         outState.putBundle("senseValues", Bundle().apply { senseOverrides.forEach { (key, value) -> putInt(key, value) } })
         markDraft?.let { outState.putBundle("readerMarkDraft", it) }
         returnLocator?.let { anchor ->
@@ -4172,7 +4301,9 @@ class ReaderActivity : FragmentActivity() {
         var policy = midnightPolicy()
         var start = prefs.getInt("midnightStart", MidnightMode.DEFAULT_START).coerceIn(0, 1439)
         var end = prefs.getInt("midnightEnd", MidnightMode.DEFAULT_END).coerceIn(0, 1439)
-        var brightness = senseInt("midnightBrightness", MidnightMode.DEFAULT_BRIGHTNESS).coerceIn(MidnightMode.MIN_BRIGHTNESS, 100)
+        var brightness = (if (midnightActive) envBrightness?.let { (it * 100 + 0.5f).toInt() } else null)
+            ?.coerceIn(MidnightMode.MIN_BRIGHTNESS, 100)
+            ?: senseInt("midnightBrightness", MidnightMode.DEFAULT_BRIGHTNESS).coerceIn(MidnightMode.MIN_BRIGHTNESS, 100)
         var inkColor = senseInt("midnightInkColor", 0).coerceIn(MidnightMode.inks.indices)
         var ink = senseInt("midnightInk", MidnightMode.DEFAULT_INK).coerceIn(45, 100)
         var dim = senseInt("midnightDim", MidnightMode.DEFAULT_DIM).coerceIn(0, MidnightMode.MAX_DIM)
@@ -4276,6 +4407,7 @@ class ReaderActivity : FragmentActivity() {
                     manualSenseValue(key, value)
                     edit.putInt(key, value)
                     sense.observe(key, value)
+                    observeEnvironmentValue(key, value)
                 }
             }
             edit.apply()
@@ -4332,12 +4464,14 @@ class ReaderActivity : FragmentActivity() {
                 readerDialog().setTitle("Learning mode").setSingleChoiceItems(choices, sense.mode.ordinal) { pick, index ->
                     sense.setMode(SenseMode.entries[index])
                     if (sense.mode != SenseMode.ADAPT) clearSenseOverrides()
+                    syncEnvironment()
                     pick.dismiss(); reopen()
                 }.setNegativeButton("Cancel", null).show()
             }
             action(if (sense.paused) "Resume automatic adaptation" else "Manual lock · pause adaptation") {
                 sense.setPaused(!sense.paused)
                 if (sense.paused) clearSenseOverrides()
+                syncEnvironment()
                 reopen()
             }
             layout.addView(codexText("Mode changes and unlocking affect the next book opening. Locking restores manual defaults now. Learning continues while locked.", 12f, muted = true))
@@ -4358,6 +4492,7 @@ class ReaderActivity : FragmentActivity() {
                     layout.addView(codexText("${setting.label}: ${setting.display(proposal.value)} · ${proposal.confidence}% weighted agreement", 14f))
                     layout.addView(codexText("${proposal.agreeingDays} of ${proposal.observedDays} observed days agree. Recent choices count more. Midnight values only affect Midnight mode.", 12f, muted = true))
                     action("Apply once") {
+                        manualEnvironmentValue(key, proposal.value)
                         senseOverrides.remove(key)
                         prefs.edit().putInt(key, proposal.value).apply()
                         dialog.dismiss()
@@ -4389,12 +4524,12 @@ class ReaderActivity : FragmentActivity() {
             layout.addView(codexText("Learning is off. Enable to start a new private profile on this device. Existing reading history is not imported.", 13f, muted = true))
         }
         action(if (enabled) "Turn off and delete learned data" else "Enable learning") {
-            sense.setEnabled(!enabled); refreshPaceConsent(); clearSenseOverrides(); reopen()
+            sense.setEnabled(!enabled); refreshPaceConsent(); clearSenseOverrides(); syncEnvironment(); reopen()
         }
         if (enabled) action("Reset learned data") {
             readerDialog().setMessage("Delete this device's learned GoblinSense profile and approvals? Your books, manual settings and regular reading history are unchanged.")
                 .setNegativeButton("Cancel", null).setPositiveButton("Reset") { _, _ ->
-                    sense.reset(); refreshPaceConsent(); clearSenseOverrides(); reopen()
+                    sense.reset(); refreshPaceConsent(); clearSenseOverrides(); syncEnvironment(); reopen()
                 }.show()
         }
         showBrainDialog(dialog, layout)
@@ -4433,6 +4568,7 @@ class ReaderActivity : FragmentActivity() {
                             manualSenseValue(key, index)
                             prefs.edit().putInt(key, index).apply()
                             sense.observe(key, index)
+                            observeEnvironmentValue(key, index)
                         }
                         update(); navigator?.submitPreferences(preferences()); applyChrome()
                         if (key == "theme") { refreshSettingsTheme(); refreshHighlights() }
@@ -4447,7 +4583,10 @@ class ReaderActivity : FragmentActivity() {
             layout.addView(caption)
             layout.addView(SeekBar(readerUiContext()).apply {
                 this.max = max - min
-                progress = senseInt(key, default).coerceIn(min, max) - min
+                val effective = if (key == "paperBrightness" && !midnightActive)
+                    envBrightness?.let { (it * 100 + 0.5f).toInt() } ?: senseInt(key, default)
+                    else senseInt(key, default)
+                progress = effective.coerceIn(min, max) - min
                 caption.text = "$label: ${progress + min}"
                 var dragging = false
                 var changed = false
@@ -4457,13 +4596,19 @@ class ReaderActivity : FragmentActivity() {
                             manualSenseValue(key, value + min)
                             prefs.edit().putInt(key, value + min).apply(); caption.text = "$label: ${value + min}"
                             navigator?.submitPreferences(preferences()); applyChrome()
-                            if (dragging) changed = true else sense.observe(key, value + min)
+                            if (dragging) changed = true else {
+                                sense.observe(key, value + min)
+                                observeEnvironmentValue(key, value + min)
+                            }
                         }
                     }
                     override fun onStartTrackingTouch(bar: SeekBar) { dragging = true; changed = false }
                     override fun onStopTrackingTouch(bar: SeekBar) {
                         dragging = false
-                        if (changed) sense.observe(key, bar.progress + min)
+                        if (changed) {
+                            sense.observe(key, bar.progress + min)
+                            observeEnvironmentValue(key, bar.progress + min)
+                        }
                         changed = false
                     }
                 })
@@ -4477,7 +4622,7 @@ class ReaderActivity : FragmentActivity() {
         if (midnightActive) layout.addView(codexText("Normal theme and brightness below apply after leaving Midnight.", 12f, muted = true))
         choice("Theme", "theme", ReaderThemes.labels)
         slider("Normal screen brightness %", "paperBrightness", 50, 1, 100)
-        layout.addView(Button(readerUiContext()).apply { text = "Use system brightness"; setOnClickListener { senseOverrides.remove("paperBrightness"); prefs.edit().remove("paperBrightness").apply(); sense.forgetBrightness(); applyChrome() } })
+        layout.addView(Button(readerUiContext()).apply { text = "Use system brightness"; setOnClickListener { manualEnvironmentValue("paperBrightness", -1); senseOverrides.remove("paperBrightness"); prefs.edit().remove("paperBrightness").apply(); sense.forgetBrightness(); sense.forgetEnvironmentBrightness(); applyChrome() } })
         section("Typography & layout")
         choice("Font", "font", listOf("Serif", "Sans serif", "OpenDyslexic"))
         layout.addView(Button(readerUiContext()).apply {
@@ -4532,6 +4677,8 @@ class ReaderActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume(); sessions?.resume()
+        envForeground = true
+        syncEnvironment()
         midnightForeground = true
         refreshMidnight()
         midnightHandler.removeCallbacks(midnightCheck)
@@ -4542,6 +4689,8 @@ class ReaderActivity : FragmentActivity() {
         }
     }
     override fun onPause() {
+        envForeground = false
+        stopEnvironment()
         resetPaceTracking()
         midnightForeground = false
         midnightHandler.removeCallbacks(midnightCheck)
@@ -4550,6 +4699,8 @@ class ReaderActivity : FragmentActivity() {
     }
 
     override fun onDestroy() {
+        envForeground = false
+        stopEnvironment()
         midnightForeground = false
         midnightHandler.removeCallbacks(midnightCheck)
         if (::root.isInitialized) cancelFocusToggle()
