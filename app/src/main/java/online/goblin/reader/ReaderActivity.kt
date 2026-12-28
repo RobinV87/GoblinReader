@@ -81,6 +81,7 @@ class ReaderActivity : FragmentActivity() {
     private val envStability = LightStability()
     private val envHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var envRunning = false
+    private var envCovered = false
     private var envForeground = false
     private var envManual = false
     private var envBrightness: Float? = null
@@ -95,7 +96,18 @@ class ReaderActivity : FragmentActivity() {
             val value = event.values.firstOrNull() ?: return
             when (event.sensor.type) {
                 android.hardware.Sensor.TYPE_LIGHT -> envStability.accept(value, android.os.SystemClock.elapsedRealtime())
-                android.hardware.Sensor.TYPE_PROXIMITY -> envStability.proximity(value.isFinite() && value < event.sensor.maximumRange)
+                android.hardware.Sensor.TYPE_PROXIMITY -> {
+                    if (!value.isFinite() || value < 0f) return
+                    val near = value < event.sensor.maximumRange
+                    val uncovered = envCovered && !near
+                    envCovered = near
+                    envStability.proximity(near)
+                    // Request a fresh on-change light reading after removing an obstruction.
+                    if (uncovered) envLight?.let {
+                        envManager.unregisterListener(this, it)
+                        envManager.registerListener(this, it, 500000)
+                    }
+                }
             }
         }
     }
@@ -124,6 +136,7 @@ class ReaderActivity : FragmentActivity() {
         envHandler.removeCallbacks(envTick)
         if (envRunning) envManager.unregisterListener(envListener)
         envRunning = false
+        envCovered = false
         envStability.reset()
         invalidateEnvironment()
     }
@@ -171,7 +184,7 @@ class ReaderActivity : FragmentActivity() {
         if (target != null) envAppliedContext = context
         if (target == null && kotlin.math.abs(next - destination / 100f) < 0.0001f) {
             clearEnvironmentBrightness()
-        } else {
+        } else if (envBrightness == null || kotlin.math.abs(next - current) > 0.0001f) {
             envBrightness = next
             window.attributes = window.attributes.apply { screenBrightness = next }
         }
@@ -188,6 +201,8 @@ class ReaderActivity : FragmentActivity() {
         clearEnvironmentBrightness()
     }
     private fun observeEnvironmentValue(key: String, value: Int) {
+        // Normal controls are not previewed while Midnight is active.
+        if (midnightActive && (key == "paperBrightness" || key == "theme")) return
         sense.observeEnvironment(key, value, stableEnvironment())
         invalidateEnvironment()
     }
@@ -4416,9 +4431,98 @@ class ReaderActivity : FragmentActivity() {
         }
     }
 
+    private fun showEnvironment(selectedBand: LightBand? = null, selectedPeriod: SensePeriod? = null) {
+        val layout = lexiconLayout()
+        val actual = stableEnvironment()
+        val band = selectedBand ?: actual ?: LightBand.INDOOR
+        val period = selectedPeriod ?: sense.period()
+        val dialog = readerDialog().setCustomTitle(brainDialogTitle("GoblinSense Environment"))
+            .setView(ScrollView(readerUiContext()).apply { addView(layout) })
+            .setPositiveButton("Done", null)
+            .setNegativeButton("GoblinSense") { _, _ -> showGoblinSense() }.create()
+        fun reopen(nextBand: LightBand? = selectedBand, nextPeriod: SensePeriod? = selectedPeriod) {
+            dialog.dismiss(); showEnvironment(nextBand, nextPeriod)
+        }
+        fun action(label: String, run: () -> Unit) {
+            layout.addView(Button(readerUiContext()).apply { text = label; setOnClickListener { run() } })
+        }
+        layout.addView(codexText("Learn brightness and paper colors for different lighting conditions and times of day. Only lighting bands and deliberate settings are stored, not raw sensor history.", 14f))
+        val available = envLight != null
+        layout.addView(codexText(when {
+            !available -> "No ambient light sensor. Your existing time-of-day preferences and system brightness still work."
+            !sense.environmentEnabled -> "Environmental learning is off."
+            !envRunning -> "Light sensor unavailable. Using existing reader settings."
+            actual == null -> "Waiting for stable ambient light."
+            else -> "Detected: ${actual.label}"
+        }, 14f))
+        if (available) action(if (sense.environmentEnabled) "Turn off Environment and delete its data" else "Enable environmental learning") {
+            sense.setEnvironmentEnabled(!sense.environmentEnabled)
+            envManual = false
+            syncEnvironment()
+            reopen(null, null)
+        }
+        if (sense.environmentEnabled) {
+            if (envRunning) action("Refresh detected lighting") { reopen(null, null) }
+            val state = when {
+                sense.mode != SenseMode.ADAPT -> "Learning only until Adapt mode is selected"
+                sense.paused -> "Paused by GoblinSense manual lock"
+                envManual -> "Manual brightness for this book opening"
+                envBrightness != null -> "Environmental brightness: ${(envBrightness!! * 100 + 0.5f).toInt()}%"
+                else -> "Waiting for an approved brightness profile"
+            }
+            layout.addView(codexText(state, 14f))
+            action(if (envManual) "Resume environmental adaptation for this book" else "Pause environmental adaptation for this book") {
+                envManual = !envManual
+                syncEnvironment()
+                reopen()
+            }
+            action("Lighting profile: ${band.label}") {
+                readerDialog().setTitle("Lighting profile").setItems(LightBand.entries.map { it.label }.toTypedArray()) { _, index ->
+                    reopen(LightBand.entries[index], period)
+                }.show()
+            }
+            action("Time of day: ${period.label}") {
+                readerDialog().setTitle("Time of day").setItems(SensePeriod.entries.map { it.label }.toTypedArray()) { _, index ->
+                    reopen(band, SensePeriod.entries[index])
+                }.show()
+            }
+            if (sense.mode == SenseMode.OBSERVE) {
+                layout.addView(codexText("Observe mode collects manual choices without suggesting or applying them.", 13f, muted = true))
+            } else {
+                val proposals = sense.environmentSuggestions(band, period)
+                if (proposals.isEmpty()) layout.addView(codexText("No confident preferences for this lighting and time yet. Make deliberate changes on at least three different days.", 13f, muted = true))
+                proposals.forEach { proposal ->
+                    val setting = proposal.setting
+                    layout.addView(codexText("${setting.label}: ${setting.display(proposal.value)} · ${proposal.confidence}% agreement (${proposal.days} days)", 14f))
+                    action("Apply once · ${setting.label}") {
+                        manualSenseValue(setting.key, proposal.value)
+                        prefs.edit().putInt(setting.key, proposal.value).apply()
+                        dialog.dismiss()
+                        refreshMidnight(force = true)
+                    }
+                    if (setting.automatic && sense.environmentApproved(setting, band, period) != proposal.value) {
+                        action("Approve automatic ${setting.label.lowercase()}") {
+                            sense.approveEnvironment(proposal); invalidateEnvironment(); reopen()
+                        }
+                    }
+                    if (!setting.automatic) layout.addView(codexText("Palette suggestions are applied only by you, never automatically mid-book.", 12f, muted = true))
+                }
+            }
+            EnvironmentSetting.entries.filter { it.automatic && sense.environmentApproved(it, band, period) != null }.forEach { setting ->
+                action("Revoke ${setting.label.lowercase()} approval") {
+                    sense.revokeEnvironment(setting, band, period)
+                    invalidateEnvironment()
+                    reopen()
+                }
+            }
+            layout.addView(codexText("Stable light is required before adaptation. Brightness changes gradually; no automatic theme or font changes. Midnight's existing schedule always decides whether its palette is active.", 12f, muted = true))
+        }
+        showBrainDialog(dialog, layout)
+    }
+
     private fun showGoblinSense() {
         val layout = lexiconLayout()
-        layout.addView(codexText("Private, offline learning. Automatic adjustments require your approval and apply only when opening a book. Your manual defaults are kept separately.", 14f))
+        layout.addView(codexText("Private, offline learning. Approved appearance settings apply when opening a book; optional Environment can gradually adjust brightness while reading. Your manual defaults are kept separately.", 14f))
         val enabled = sense.enabled
         val period = sense.period()
         val dialog = readerDialog().setCustomTitle(brainDialogTitle("GoblinSense"))
@@ -4432,6 +4536,9 @@ class ReaderActivity : FragmentActivity() {
             val rows = sense.sessions()
             val average = if (rows.isEmpty()) 0L else rows.sumOf { it.seconds } / rows.size / 60
             val common = rows.groupingBy { it.period }.eachCount().maxByOrNull { it.value }?.key?.label
+            action("GoblinSense Environment · " + if (sense.environmentEnabled) "Enabled" else "Off") {
+                dialog.dismiss(); showEnvironment()
+            }
             layout.addView(codexText("GoblinSense Pace", 16f))
             layout.addView(codexText("Optional: stores estimated word counts, elapsed time and local book IDs for 30 days. No book text is stored in this profile.", 12f, muted = true))
             action(if (sense.paceEnabled) "Turn off Pace and delete its data" else "Enable reading pace learning") {
@@ -4474,7 +4581,7 @@ class ReaderActivity : FragmentActivity() {
                 syncEnvironment()
                 reopen()
             }
-            layout.addView(codexText("Mode changes and unlocking affect the next book opening. Locking restores manual defaults now. Learning continues while locked.", 12f, muted = true))
+            layout.addView(codexText("Mode changes and unlocking affect the next book opening for appearance profiles. Approved environmental brightness may resume during this opening. Locking restores manual defaults now; learning continues.", 12f, muted = true))
             if (senseOverrides.isNotEmpty()) {
                 layout.addView(codexText("Applied at opening · ${senseOpeningPeriod?.label}", 15f))
                 SenseSetting.entries.filter { senseOverrides.containsKey(it.key) }.forEach { setting ->
