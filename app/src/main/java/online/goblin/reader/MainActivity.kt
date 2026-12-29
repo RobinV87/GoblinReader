@@ -58,7 +58,7 @@ class MainActivity : ComponentActivity() {
             var restorePrompt by remember { mutableStateOf<LocalRestorePrompt?>(null) }
             val scope = rememberCoroutineScope()
             val prefs = getSharedPreferences("reader", MODE_PRIVATE)
-            val sense = remember { GoblinSense(this@MainActivity) }
+            val sense by remember { lazy { GoblinSense(this@MainActivity) } }
             val senseDiscovery = remember { SenseDiscovery(this@MainActivity) }
             var showSenseDialog by rememberSaveable { mutableStateOf(false) }
             val showSenseHome = remember(senseUiRevision) { senseDiscovery.homeShortcut }
