@@ -2,7 +2,6 @@ package online.goblin.reader
 
 import android.app.Activity
 import android.graphics.Bitmap
-import android.util.LruCache
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
@@ -25,8 +24,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -34,8 +31,6 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -56,29 +51,8 @@ private fun comicPaperFilter(mode: String, contrast: Float): ColorFilter? {
     )))
 }
 
-private class ComicCache(private val file: File, private val book: Publication, maxBytes: Int) {
-    private val cache = object : LruCache<String, Bitmap>(maxBytes) {
-        override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
-    }
-    private val decodeLock = Mutex()
-    suspend fun load(index: Int, side: Int): Bitmap = withContext(Dispatchers.IO) {
-        val key = "$index:$side"
-        cache.get(key) ?: decodeLock.withLock {
-            cache.get(key) ?: try {
-                ComicArchive.decode(file, book.spine[index], side).also { cache.put(key, it) }
-            } catch (e: OutOfMemoryError) {
-                cache.evictAll()
-                // One lower-resolution attempt; do not loop on a damaged/oversized image.
-                try { ComicArchive.decode(file, book.spine[index], (side / 2).coerceAtLeast(64)) }
-                catch (second: OutOfMemoryError) { throw IllegalStateException("Not enough memory to display this page", second) }
-            }
-        }
-    }
-    fun clear() { cache.evictAll() }
-}
-
 @Composable
-private fun ComicImage(cache: ComicCache, index: Int, modifier: Modifier, side: Int = 3072, fit: ContentScale = ContentScale.Fit, natural: Boolean = false, paper: String = "Original", contrast: Float = 1f, reportRatio: ((Float) -> Unit)? = null) {
+private fun ComicImage(cache: ComicEngine, index: Int, modifier: Modifier, side: Int = 3072, fit: ContentScale = ContentScale.Fit, natural: Boolean = false, paper: String = "Original", contrast: Float = 1f, reportRatio: ((Float) -> Unit)? = null) {
     var retry by remember(cache, index, side) { mutableIntStateOf(0) }
     var failed by remember(cache, index, side, retry) { mutableStateOf(false) }
     val image by produceState<Bitmap?>(null, cache, index, side, retry) {
@@ -108,10 +82,10 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("reader", 0) }
     val prefix = "comicOptions:" + book.id + ":"
-    val cache = remember(book.id) {
+    val cache = remember(book.id, file, book.spine) {
         val manager = context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
         val budgetMiB = ((manager?.memoryClass ?: 128) / 8).coerceIn(8, 48)
-        ComicCache(file, book, budgetMiB * 1024 * 1024)
+        ComicEngine(file, book.spine, budgetMiB * 1024 * 1024)
     }
     var page by rememberSaveable(book.id) { mutableIntStateOf(initialPage.coerceIn(0, book.spine.lastIndex)) }
     var layout by remember(book.id) { mutableStateOf(prefs.getString(prefix + "layout", "Auto")?.takeIf { it in ComicReadingRules.layouts } ?: "Auto") }
@@ -127,7 +101,7 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
     var controls by rememberSaveable(book.id) { mutableStateOf(true) }
     var scrollTarget by remember { mutableStateOf<Int?>(null) }
     val ratios = remember(book.id) { mutableStateMapOf<Int, Float>() }
-    DisposableEffect(cache) { onDispose { cache.clear() } }
+    DisposableEffect(cache) { onDispose { cache.close() } }
     var dialog by remember { mutableStateOf("") }
     var zoom by remember(page, layout, widthFit, separateCover) { mutableFloatStateOf(1f) }
     var offset by remember(page, layout, widthFit, separateCover) { mutableStateOf(Offset.Zero) }
@@ -175,13 +149,10 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
             if (layout == "Scroll") jump(page + direction)
             else jump(ComicReadingRules.target(groups, page, direction))
         }
-        LaunchedEffect(groupIndex, groups, layout, side) {
+        LaunchedEffect(cache, groupIndex, groups, layout, side) {
             if (layout != "Scroll") {
                 kotlinx.coroutines.delay(180L)
-                val next = groups.getOrNull(groupIndex + 1)?.firstOrNull()
-                if (next != null) try { cache.load(next, if (groups[groupIndex + 1].size > 1) 2048 else 3072) }
-                catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                catch (_: Exception) {}
+                cache.prefetch(ComicEngineRules.nextRequests(groups, groupIndex))
             }
         }
         if (layout == "Scroll") {
