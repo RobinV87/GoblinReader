@@ -15,6 +15,8 @@ internal object ReaderChromeLayout {
     }
 
     fun toolbarInset(widthDp: Int): Int = ((widthDp - 680) / 2).coerceAtLeast(0)
+    // Seven controls need at least 7 × 48dp plus the existing 8dp padding.
+    fun showSenseShortcut(widthDp: Int, requested: Boolean): Boolean = requested && widthDp >= 360
     fun toolbarTextSize(widthDp: Int): Float = if (widthDp < 360) 10f else 11f
     fun showToolLabels(widthDp: Int, fontScale: Float): Boolean =
         widthDp >= 280 && fontScale <= (if (widthDp < 360) 1.25f else if (widthDp < 480) 1.5f else 2f)
@@ -29,6 +31,7 @@ internal enum class ReaderTool(val label: String, val accessibilityLabel: String
     CODEX("Codex", "Living Codex"),
     NOTES("Margins", "Bookmarks, highlights and notes"),
     SETTINGS("Aa", "Reading settings"),
+    SENSE("Sense", "GoblinSense"),
 }
 
 /** Small density-independent outline icons, drawn locally without an asset dependency. */
@@ -89,6 +92,12 @@ internal class ReaderToolIcon(
             ReaderTool.NOTES -> {
                 line(6f, 3f, 18f, 3f, 18f, 21f, 12f, 16f, 6f, 21f, 6f, 3f)
                 line(9f, 8f, 15f, 8f); line(9f, 11f, 15f, 11f)
+            }
+            ReaderTool.SENSE -> {
+                // Compact spark/brain motif; same local vector treatment as the other tools.
+                line(12f, 3f, 9f, 7f, 5f, 8f, 3f, 12f, 5f, 16f, 9f, 17f, 12f, 21f,
+                    15f, 17f, 19f, 16f, 21f, 12f, 19f, 8f, 15f, 7f, 12f, 3f)
+                line(12f, 8f, 12f, 16f); line(8f, 12f, 16f, 12f)
             }
             ReaderTool.SETTINGS -> {
                 line(3f, 6f, 21f, 6f); line(3f, 12f, 21f, 12f); line(3f, 18f, 21f, 18f)
