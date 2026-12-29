@@ -24,3 +24,10 @@ Double-page detection is based on available ComicInfo metadata, not visual detec
 - Check fit width, pinch zoom, panning, controls, bookmarks, brightness restoration and portrait/landscape on phone and tablet.
 - Restore backup to a clean install; verify comic settings and bookmarks.
 - Check large image memory pressure and archive limits. JVM tests exercise grouping, reading order, sampling, pan bounds and metadata. Android CI and physical device checks are required. Phase 1 also tests cache budgeting, spread prefetch planning and the bounded stream. Open and close comics repeatedly, browse thumbnails, and quickly change pages to exercise cancellation and ZIP session cleanup. Compare responsiveness on large CBZ files and RAR4-converted comics; no measured performance claim is made before device testing.
+
+## Phase 2 — Smart navigation
+- Enabled by default for paged comic modes, with an independent per-comic opt-out under Comic controls. Existing tap/swipe switches still apply. The setting is included in backups.
+- Center tap always reveals or hides controls. Edge taps walk the zoomed image viewport with 15% overlap, left-to-right or right-to-left, then down a row; they change reading groups only at the end of the artwork. This is geometric navigation, not panel detection.
+- Horizontal swipes beginning at a relevant image edge can advance the artwork. A swipe that merely pans to an edge does not change pages. Free drag and pinch remain available.
+- Fit-width pages start at the top when going forward and at the bottom when going backward once image dimensions are known. Scroll mode is unchanged. Existing zoom reset on page changes is retained.
+- Test phone and tablet, portrait and landscape, manga, fit width, zoom, spreads, end pages, edge taps/swipes, and opt-out. JVM tests cover viewport steps and boundaries; physical gesture testing is still needed.
