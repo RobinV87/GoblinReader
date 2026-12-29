@@ -1,6 +1,6 @@
-# Comic and manga reader — alpha.47
+# Comic and manga reader — dedicated engine, phase 1
 
-EPUB is GoblinReader's primary reading experience. Comics remain a supported secondary format. This update polishes the existing renderer rather than adding new document formats or panel detection.
+EPUB and comics have separate reading paths. Phase 1 extracts the comic page engine from Compose without changing existing navigation, preferences, or formats.
 
 ## Supported features
 - CBZ and existing RAR4 CBR conversion; RAR5 requires conversion to CBZ.
@@ -13,7 +13,7 @@ EPUB is GoblinReader's primary reading experience. Comics remain a supported sec
 - Backup exports bookmark arrays explicitly and restores validated per-book comic options, keeping existing preferences when present.
 
 ## Bounds and limitations
-The decoder caps input per page at 24 MiB, source dimensions at 100,000 pixels per axis, and sampled output at 6 million pixels / 3072 pixels per axis. Paired pages use a lower resolution. Image cache adapts to heap class (8–48 MiB), decoding is serialized, and only the next reading group is prefetched. Low memory triggers one reduced-resolution attempt; a failed page can be retried. These bounds do not guarantee absence of OOM on every device. Original import/archive size limits are unchanged.
+The decoder caps input per page at 24 MiB, source dimensions at 100,000 pixels per axis, and sampled output at 6 million pixels / 3072 pixels per axis. Paired pages use a lower resolution. The total bitmap cache adapts to heap class (8–48 MiB), with one eighth reserved for thumbnails. A lazy ZIP session is reused while a comic is open; bounded two-pass stream decoding avoids buffering whole encoded images. Decoding is serialized, and both pages of the next spread are eligible for prefetch when the reading cache has room. Prefetch does not evict existing cached pages. The budget limits cache residency, not all live bitmap or decoder memory. Low memory triggers one reduced-resolution attempt; a failed page can be retried. These bounds do not guarantee absence of OOM on every device. Original import/archive size limits are unchanged.
 
 Double-page detection is based on available ComicInfo metadata, not visual detection. Existing CBR conversion does not preserve ComicInfo metadata. Long webtoon strips can be downsampled and lose detail. No PDF, automatic panel navigation, or new fixed-layout EPUB engine is included. Spread progress displays the visible range, while saved progress anchors the selected page rather than the last visible page.
 
@@ -23,4 +23,4 @@ Double-page detection is based on available ComicInfo metadata, not visual detec
 - Scroll naturally without snap-back; jump from slider and thumbnails, including final page.
 - Check fit width, pinch zoom, panning, controls, bookmarks, brightness restoration and portrait/landscape on phone and tablet.
 - Restore backup to a clean install; verify comic settings and bookmarks.
-- Check large image memory pressure and archive limits. JVM tests exercise grouping, reading order, sampling, pan bounds and metadata. Android CI and physical device checks are required.
+- Check large image memory pressure and archive limits. JVM tests exercise grouping, reading order, sampling, pan bounds and metadata. Android CI and physical device checks are required. Phase 1 also tests cache budgeting, spread prefetch planning and the bounded stream. Open and close comics repeatedly, browse thumbnails, and quickly change pages to exercise cancellation and ZIP session cleanup. Compare responsiveness on large CBZ files and RAR4-converted comics; no measured performance claim is made before device testing.
