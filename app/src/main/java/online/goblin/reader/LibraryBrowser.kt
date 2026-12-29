@@ -56,7 +56,7 @@ internal fun LibraryBrowser(
     val sort = LibrarySort.entries.firstOrNull { it.name == order } ?: LibrarySort.TITLE
     val display = LibraryView.entries.firstOrNull { it.name == view } ?: LibraryView.GRID
     val currentStatus = LibraryFilter.entries.firstOrNull { it.name == status } ?: LibraryFilter.ALL
-    val currentFormat = LibraryFormat.entries.firstOrNull { it.name == format } ?: LibraryFormat.ALL
+    val currentFormat = if (group == LibraryGroup.COMICS) LibraryFormat.COMIC else LibraryFormat.entries.firstOrNull { it.name == format } ?: LibraryFormat.ALL
     val active = remember(state) { LibraryRules.activeFolders(state) }
     val currentFolder = active.firstOrNull { it.id == folderId }
     val activeIds = remember(active) { active.map { it.id }.toSet() }
@@ -72,13 +72,14 @@ internal fun LibraryBrowser(
                 else base.filter { item -> item.data?.folders.orEmpty().none { it in activeIds } }
             else -> if (groupName == null) emptyList() else groups.entries.firstOrNull { LibraryRules.key(it.key) == LibraryRules.key(groupName.orEmpty()) }?.value.orEmpty()
         }
-        LibraryRules.sort(scope, sort, asc)
+        if (group == LibraryGroup.COMICS && sort == LibrarySort.SERIES) ComicShelfRules.order(scope, asc)
+        else LibraryRules.sort(scope, sort, asc)
     }
     fun saveChoice(key: String, value: String) { prefs.edit().putString(key, value).apply() }
     fun switchMode(next: LibraryGroup) {
         mode = next.name; folderId = null; groupName = null; selected = emptySet()
         saveChoice("libraryGroup", mode)
-        if (next == LibraryGroup.SERIES) { order = LibrarySort.SERIES.name; asc = true; saveChoice("librarySort", order); prefs.edit().putBoolean("libraryAscending", true).apply() }
+        if (next in setOf(LibraryGroup.SERIES, LibraryGroup.COMICS)) { order = LibrarySort.SERIES.name; asc = true; saveChoice("librarySort", order); prefs.edit().putBoolean("libraryAscending", true).apply() }
     }
     fun toggle(id: String) { selected = if (id in selected) selected - id else selected + id }
     fun enter(id: String?) { folderId = id; selected = emptySet() }
@@ -103,6 +104,10 @@ internal fun LibraryBrowser(
             TextButton(onClick = { filtersOpen = !filtersOpen }) { Text(if (filtersOpen) "Hide filters" else "Filters") }
             TextButton(onClick = { selecting = !selecting; if (!selecting) selected = emptySet() }) { Text(if (selecting) "Done" else "Select") }
         }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = group != LibraryGroup.COMICS, onClick = { if (group == LibraryGroup.COMICS) switchMode(LibraryGroup.BOOKS) }, label = { Text("Library") })
+            FilterChip(selected = group == LibraryGroup.COMICS, onClick = { if (group != LibraryGroup.COMICS) switchMode(LibraryGroup.COMICS) }, label = { Text("Comics") })
+        }
         if (filtersOpen) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             LibraryChoice(group.label, LibraryGroup.entries.map { it.label }) { i -> switchMode(LibraryGroup.entries[i]) }
@@ -116,7 +121,7 @@ internal fun LibraryBrowser(
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             LibraryChoice(currentStatus.label, LibraryFilter.entries.map { it.label }) { i -> status = LibraryFilter.entries[i].name; saveChoice("libraryFilter", status); selected = emptySet() }
-            LibraryChoice(currentFormat.label, LibraryFormat.entries.map { it.label }) { i -> format = LibraryFormat.entries[i].name; saveChoice("libraryFormat", format); selected = emptySet() }
+            if (group != LibraryGroup.COMICS) LibraryChoice(currentFormat.label, LibraryFormat.entries.map { it.label }) { i -> format = LibraryFormat.entries[i].name; saveChoice("libraryFormat", format); selected = emptySet() }
             if (group == LibraryGroup.FOLDERS) TextButton(enabled = !busy, onClick = { dialogError = ""; newFolder = true }) { Text("+ Folder") }
             else TextButton(enabled = !busy, onClick = { switchMode(LibraryGroup.FOLDERS); dialogError = ""; newFolder = true }) { Text("+ Folder") }
         }
@@ -145,7 +150,7 @@ internal fun LibraryBrowser(
                 TextButton(onClick = { selected = emptySet() }) { Text("Clear") }
             }
         }
-        val listingGroups = group in setOf(LibraryGroup.GENRES, LibraryGroup.AUTHORS, LibraryGroup.SERIES) && groupName == null
+        val listingGroups = group in setOf(LibraryGroup.GENRES, LibraryGroup.AUTHORS, LibraryGroup.SERIES, LibraryGroup.COMICS) && groupName == null
         Text(if (listingGroups) "${groups.size} collections" else "${shown.size} publications" +
             if (group == LibraryGroup.FOLDERS && currentFolder == null && query.isBlank()) " · unfiled" else "",
             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -156,13 +161,26 @@ internal fun LibraryBrowser(
                 items(groups.entries.toList(), key = { "group:" + LibraryRules.key(it.key) }, span = { GridItemSpan(maxLineSpan) }) { entry ->
                     Card(onClick = { groupName = entry.key; selected = emptySet() }, modifier = Modifier.fillMaxWidth()) {
                         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(if (group == LibraryGroup.SERIES) "▥" else "▤", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
+                            if (group == LibraryGroup.COMICS) cover(ComicShelfRules.order(entry.value).first().book, Modifier.width(64.dp))
+                            else Text(if (group == LibraryGroup.SERIES) "▥" else "▤", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
                             Column(Modifier.weight(1f).padding(start = 12.dp)) {
                                 Text(entry.key, style = MaterialTheme.typography.titleMedium)
-                                Text("${entry.value.size} publications", style = MaterialTheme.typography.labelSmall)
+                                if (group == LibraryGroup.COMICS) {
+                                    val finished = entry.value.count { it.status == "finished" }
+                                    Text("${entry.value.size} issues · $finished finished", style = MaterialTheme.typography.labelSmall)
+                                    RoomProgress(finished.toFloat() / entry.value.size)
+                                } else Text("${entry.value.size} publications", style = MaterialTheme.typography.labelSmall)
                             }
                             Text("›")
                         }
+                    }
+                }
+            }
+            if (group == LibraryGroup.COMICS && groupName != null && !selecting && selected.isEmpty()) {
+                val resume = ComicShelfRules.resume(shown)
+                if (resume != null) item(span = { GridItemSpan(maxLineSpan) }) {
+                    FilledTonalButton(onClick = { open(resume.book.copy(title = resume.title, author = resume.author)) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                        Text((if (resume.status == "reading") "Continue · " else "Read next · ") + resume.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -327,7 +345,7 @@ private fun LibraryMetadataDialog(item: LibraryItem, busy: Boolean, close: () ->
             OutlinedTextField(author, { if (it.length <= 500) author = it }, label = { Text("Author") })
             OutlinedTextField(genres, { if (it.length <= 4000) genres = it }, label = { Text("Genres (comma-separated)") }, isError = !validGenres)
             OutlinedTextField(series, { if (it.length <= 200) series = it }, label = { Text("Series") })
-            OutlinedTextField(number, { if (it.length <= 20) number = it }, label = { Text("Series number") }, isError = !validNumber, singleLine = true)
+            OutlinedTextField(number, { if (it.length <= 20) number = it }, label = { Text(if (item.book.comic) "Issue number" else "Series number") }, isError = !validNumber, singleLine = true)
             LibraryChoice(statuses[status] ?: "Automatic", statuses.values.toList()) { i -> status = statuses.keys.elementAt(i) }
             Text("Changes affect your local library only. The EPUB or comic stays unchanged.", style = MaterialTheme.typography.bodySmall)
             TextButton(enabled = !busy, onClick = { save("", "", emptyList(), "", null, "auto", true) }) { Text("Reset to file metadata") }

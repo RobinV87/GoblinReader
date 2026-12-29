@@ -344,7 +344,12 @@ class MainActivity : ComponentActivity() {
                 val activeComic = displayBooks.firstOrNull { it.comic && it.id == comicId }
                 if (activeComic != null) key(activeComic.id) {
                     ReadingRoomTheme("night") {
-                        ComicReader(File(directory, "${activeComic.id}.cbz"), activeComic, prefs.getInt("comicPage:${activeComic.id}", 0), { prefs.edit().putInt("comicPage:${activeComic.id}", it).apply() }, { comicId = null })
+                        val nextIssue = remember(libraryItems, activeComic.id) { ComicShelfRules.next(libraryItems, activeComic.id) }
+                        ComicReader(File(directory, "${activeComic.id}.cbz"), activeComic, prefs.getInt("comicPage:${activeComic.id}", 0),
+                            { prefs.edit().putInt("comicPage:${activeComic.id}", it).apply() }, { comicId = null },
+                            nextIssueTitle = nextIssue?.title, onNextIssue = if (nextIssue == null || busy) null else {
+                                { open(nextIssue.book.copy(title = nextIssue.title, author = nextIssue.author)) }
+                            })
                     }
                 } else if (comicId != null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 else BoxWithConstraints(Modifier.fillMaxSize()) {
