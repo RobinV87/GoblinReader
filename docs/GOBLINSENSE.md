@@ -2,6 +2,21 @@
 
 In the EPUB reader, open Reading settings → Adaptive reading → GoblinSense → Enable learning.
 
+## Awakening — optional discovery (beta.5)
+Find GoblinSense from app Settings → Reading intelligence → GoblinSense, or use the existing Reading settings → Adaptive reading entry within an EPUB. The app Settings overview explains the feature and shows existing local reading intervals, suggestions, pace (if available for a selected EPUB), and module states. Reader controls opens the existing panel in the last opened EPUB, or another available EPUB when needed. No automatic onboarding dialog is shown. No book is opened unless the reader explicitly asks.
+
+Both Home and reader toolbar shortcuts are independent, off-by-default presentation preferences. Toggle either in the app overview or in the EPUB GoblinSense panel under Shortcut visibility. Pinning does not enable learning, grant module consent, or change existing learning settings. Disabling learning still deletes the learning profile as before; shortcut visibility is independent and can be turned off separately.
+
+The compact Home shortcut sits below the primary reading card and displays only learning/mode state. Detailed profile reads occur only on opening the overview. No new sensors, jobs, network calls, indexing, permissions, or learning algorithms. The toolbar shortcut appears only at widths of at least 360dp, hides with the existing focus-mode toolbar, and does not add another row. On narrow screens the regular settings entry remains available. When seven controls fit but text labels may be cramped, show icons with accessibility labels.
+
+### Awakening acceptance
+- Fresh install or upgrade: both shortcuts are off, no onboarding popup, Home and reading canvas unchanged, learning consent unchanged.
+- Pin Home only, then reader only, then both, then neither. Return from the EPUB panel and confirm Home state refreshes. Verify selections survive restart.
+- Cancel the reader shortcut dialog: no changes. Verify neither shortcut enables learning or any module.
+- Open the overview without a book; it explains that an EPUB is required for reader controls. With an EPUB, open controls explicitly and confirm reading position is retained.
+- On 320dp / 360dp phones, landscape, tablets and large text, verify toolbar sizing, accessible button names and unchanged Midnight long press on Settings. Focus mode hides the toolbar.
+- With learning disabled or no pace samples, never show invented statistics. Confirm no new background activity; compare real-device launch, page turn, memory and battery behavior before declaring performance verified.
+
 ## Learning and privacy
 The device-local profile records completed active intervals of at least one minute using the existing ReadingClock. Intervals end on focus loss or pause, so they are not whole-book sessions. History is limited to 120 recent intervals within 30 days. Manual appearance choices (normal brightness, font, font size, margins, line spacing, Midnight brightness, ink color/intensity and extra dim) are grouped by four local six-hour dayparts. At most one observation per setting/daypart/day is used. At least three distinct days and 75% agreement, both by day count and weighted agreement, are required. The most recent seven days have weight 3, days 7–13 weight 2, and older days weight 1. Numeric suggestions use an observed weighted median; categorical choices use a weighted mode. The reported confidence is weighted agreement, not a probability of correctness.
 
