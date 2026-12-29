@@ -95,6 +95,8 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
     var widthFit by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "width", false)) }
     var taps by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "taps", true)) }
     var swipes by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "swipes", true)) }
+    var smartNavigation by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "smartNavigation", true)) }
+    var entryDirection by remember(book.id) { mutableIntStateOf(1) }
     var brightness by remember(book.id) { mutableFloatStateOf(prefs.getFloat(prefix + "brightness", -1f).takeIf { it == -1f || it in 0.05f..1f } ?: -1f) }
     var marks by remember(book.id) { mutableStateOf(prefs.getStringSet(prefix + "marks", emptySet()).orEmpty().mapNotNull { it.toIntOrNull()?.takeIf { page -> page in book.spine.indices } }.toSet()) }
     var separateCover by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "cover", true)) }
@@ -122,16 +124,18 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
             if (controls) controller.show(WindowInsetsCompat.Type.systemBars()) else controller.hide(WindowInsetsCompat.Type.systemBars())
         }
     }
-    LaunchedEffect(layout, rtl, widthFit, taps, swipes, brightness, marks, paper, contrast, separateCover) {
+    LaunchedEffect(layout, rtl, widthFit, taps, swipes, brightness, marks, paper, contrast, separateCover, smartNavigation) {
         prefs.edit().putString(prefix + "layout", layout).putBoolean(prefix + "rtl", rtl)
             .putBoolean(prefix + "width", widthFit).putBoolean(prefix + "cover", separateCover).putBoolean(prefix + "taps", taps)
             .putString(prefix + "paper", paper).putFloat(prefix + "contrast", contrast)
-            .putBoolean(prefix + "swipes", swipes).putFloat(prefix + "brightness", brightness)
+            .putBoolean(prefix + "swipes", swipes).putBoolean(prefix + "smartNavigation", smartNavigation).putFloat(prefix + "brightness", brightness)
             .putStringSet(prefix + "marks", marks.map { it.toString() }.toSet()).apply()
         window?.let { it.attributes = it.attributes.apply { screenBrightness = brightness } }
     }
-    fun jump(index: Int) {
-        page = index.coerceIn(0, book.spine.lastIndex)
+    fun jump(index: Int, direction: Int = 1) {
+        val target = index.coerceIn(0, book.spine.lastIndex)
+        if (target != page) entryDirection = direction
+        page = target
         if (layout == "Scroll") scrollTarget = page
         save(page)
     }
@@ -147,7 +151,7 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
         val side = if (pages.size > 1) 2048 else 3072
         fun move(direction: Int) {
             if (layout == "Scroll") jump(page + direction)
-            else jump(ComicReadingRules.target(groups, page, direction))
+            else jump(ComicReadingRules.target(groups, page, direction), direction)
         }
         LaunchedEffect(cache, groupIndex, groups, layout, side) {
             if (layout != "Scroll") {
@@ -203,22 +207,44 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
                 val limitY = ComicReadingRules.panLimit(contentHeight, vh, scale)
                 return Offset(value.x.coerceIn(-limitX, limitX), value.y.coerceIn(-limitY, limitY))
             }
-            LaunchedEffect(pages, vw, vh) { zoom = 1f; offset = Offset.Zero }
+            var needsInitialAnchor by remember(pages, vw, vh, widthFit, smartNavigation) { mutableStateOf(true) }
+            val ready = pages.all { ratios[it] != null }
+            LaunchedEffect(pages, vw, vh, widthFit) { zoom = 1f; offset = Offset.Zero }
+            LaunchedEffect(ready, contentWidth, contentHeight, vw, vh, widthFit, smartNavigation) {
+                if (ready && needsInitialAnchor && smartNavigation && widthFit) {
+                    val limitY = ComicReadingRules.panLimit(contentHeight, vh, 1f)
+                    offset = Offset(0f, if (entryDirection < 0) -limitY else limitY)
+                    needsInitialAnchor = false
+                }
+            }
             LaunchedEffect(contentWidth, contentHeight, vw, vh, zoom) { offset = clampOffset(offset, zoom) }
+            fun advanceArtwork(direction: Int) {
+                needsInitialAnchor = false
+                val limitX = ComicReadingRules.panLimit(contentWidth, vw, zoom)
+                val limitY = ComicReadingRules.panLimit(contentHeight, vh, zoom)
+                val next = ComicNavigation.step(offset.x, offset.y, limitX, limitY, vw, vh, direction, rtl)
+                if (next != null) offset = Offset(next.x, next.y)
+                else move(direction)
+            }
             Box(Modifier.fillMaxSize().clipToBounds()
-                .pointerInput(page, rtl, taps, pages, widthFit, contentWidth, contentHeight) {
+                .pointerInput(page, rtl, taps, smartNavigation, pages, widthFit, contentWidth, contentHeight, vw, vh) {
                     detectTapGestures(onDoubleTap = {
+                        needsInitialAnchor = false
                         zoom = if (zoom > 1f) 1f else 2.5f
                         offset = Offset.Zero
                     }, onTap = { p ->
                         val direction = ComicReadingRules.tapDirection(p.x / size.width, rtl)
-                        if (!taps || zoom > 1f || direction == 0) controls = !controls
+                        if (!taps || direction == 0) controls = !controls
+                        else if (smartNavigation) advanceArtwork(direction)
+                        else if (zoom > 1f) controls = !controls
                         else move(direction)
                     })
                 }
-                .pointerInput(page, rtl, swipes, pages, widthFit, contentWidth, contentHeight, vw, vh) {
+                .pointerInput(page, rtl, swipes, smartNavigation, pages, widthFit, contentWidth, contentHeight, vw, vh) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
+                        val startOffset = offset
+                        val startZoom = zoom
                         var drag = Offset.Zero
                         var multi = false
                         var moved = false
@@ -229,15 +255,22 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
                             if (event.changes.count { it.pressed } > 1) multi = true
                             if (multi || drag.getDistance() > viewConfiguration.touchSlop) moved = true
                             if (moved) {
+                                needsInitialAnchor = false
                                 if (multi) zoom = (zoom * event.calculateZoom()).coerceIn(1f, 5f)
                                 offset = clampOffset(offset + pan, zoom)
                                 event.changes.forEach { it.consume() }
                             }
                         } while (event.changes.any { it.pressed })
-                        val horizontallyPannable = ComicReadingRules.panLimit(contentWidth, vw, zoom) > 0.5f
-                        if (!multi && zoom <= 1f && !horizontallyPannable && swipes &&
-                            abs(drag.x) > 64.dp.toPx() && abs(drag.x) > abs(drag.y)) {
-                            move(if ((drag.x < 0) != rtl) 1 else -1)
+                        if (!multi && swipes && abs(drag.x) > 64.dp.toPx() && abs(drag.x) > abs(drag.y)) {
+                            val direction = if ((drag.x < 0) != rtl) 1 else -1
+                            val startLimit = ComicReadingRules.panLimit(contentWidth, vw, startZoom)
+                            if (smartNavigation && ComicNavigation.atHorizontalEdge(startOffset.x, startLimit, direction, rtl)) {
+                                // A new gesture must start at the edge; panning to it never skips artwork.
+                                advanceArtwork(direction)
+                            } else if (!smartNavigation && zoom <= 1f &&
+                                ComicReadingRules.panLimit(contentWidth, vw, zoom) <= 0.5f) {
+                                move(direction)
+                            }
                         }
                     }
                 }, contentAlignment = Alignment.Center) {
@@ -296,6 +329,8 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
                 Text("Declared double-page images are displayed alone.", style = MaterialTheme.typography.bodySmall)
                 Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(taps, { taps = it }); Text("Tap zones") }
                 Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(swipes, { swipes = it }); Text("Swipe navigation") }
+                Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(smartNavigation, { smartNavigation = it }); Text("Smart navigation") }
+                Text("Edge taps and swipes at an image boundary move through zoomed or tall artwork before changing pages. Center tap shows controls.", style = MaterialTheme.typography.bodySmall)
                 Text("GoblinPaper")
                 listOf("Original", "Carta", "Kaleido").forEach { mode -> Row(verticalAlignment = Alignment.CenterVertically) { RadioButton(paper == mode, { paper = mode }); Text(mode) } }
                 Text("Contrast")
