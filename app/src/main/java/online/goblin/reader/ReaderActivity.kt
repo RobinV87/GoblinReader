@@ -75,6 +75,7 @@ class ReaderActivity : FragmentActivity() {
     private lateinit var id: String
     private var sessions: ReadingSessions? = null
     private val sense by lazy { GoblinSense(this) }
+    private val senseDiscovery by lazy { SenseDiscovery(this) }
     private lateinit var memoryBanner: TextView
     private var memoryReturnDays: Long? = null
     private var memoryOpeningAnchor: Locator? = null
@@ -653,11 +654,14 @@ class ReaderActivity : FragmentActivity() {
         controls.setPadding(toolbarInset + dp(4), dp(3), toolbarInset + dp(4), dp(3))
         returnBar.setPadding(toolbarInset + dp(8), dp(4), toolbarInset + dp(8), dp(4))
         header.setPadding(pageInset + dp(16), dp(8), pageInset + dp(16), dp(8))
+        val senseVisible = ReaderChromeLayout.showSenseShortcut(width, senseDiscovery.readerShortcut)
         for (i in 0 until controls.childCount) {
             (controls.getChildAt(i) as? Button)?.apply {
                 textSize = ReaderChromeLayout.toolbarTextSize(width)
                 val tool = tag as ReaderTool
-                text = if (ReaderChromeLayout.showToolLabels(width, resources.configuration.fontScale)) tool.label else ""
+                if (tool == ReaderTool.SENSE) visibility = if (senseVisible) View.VISIBLE else View.GONE
+                text = if (ReaderChromeLayout.showToolLabels(width, resources.configuration.fontScale) &&
+                    (!senseVisible || width >= 420)) tool.label else ""
             }
         }
     }
@@ -685,7 +689,7 @@ class ReaderActivity : FragmentActivity() {
         for (i in 0 until controls.childCount) (controls.getChildAt(i) as? Button)?.apply {
             val tool = tag as ReaderTool
             contentDescription = if (tool == ReaderTool.SETTINGS && midnightActive) "Reading settings. Long press to exit Midnight mode" else tool.accessibilityLabel
-            val color = if (tool == ReaderTool.CODEX) brainAccent() else fg
+            val color = if (tool == ReaderTool.CODEX || tool == ReaderTool.SENSE) brainAccent() else fg
             setTextColor(color)
             setCompoundDrawablesWithIntrinsicBounds(null, ReaderToolIcon(tool, color, dp(22)), null, null)
             backgroundTintList = null
@@ -891,6 +895,8 @@ class ReaderActivity : FragmentActivity() {
         controls.getChildAt(controls.childCount - 1).setOnLongClickListener {
             if (midnightActive) { exitMidnight(); Toast.makeText(this, "Midnight off", Toast.LENGTH_SHORT).show(); true } else false
         }
+        button(ReaderTool.SENSE) { showGoblinSense() }
+        controls.getChildAt(controls.childCount - 1).visibility = View.GONE
         root.addView(pageDetails, LinearLayout.LayoutParams(-1, -2))
         root.addView(paceFooterView, LinearLayout.LayoutParams(-1, -2))
         root.addView(controls, LinearLayout.LayoutParams(-1, -2))
@@ -948,7 +954,7 @@ class ReaderActivity : FragmentActivity() {
                 }
                 currentLocator = initial
                 if (savedInstanceState == null && saved != null && requested == null && restoredReturn == null &&
-                    !intent.getBooleanExtra("open_codex", false) && sense.memoryPrompt) {
+                    !intent.getBooleanExtra("open_codex", false) && !intent.getBooleanExtra("open_sense", false) && sense.memoryPrompt) {
                     val absence = sense.memoryAbsence(id, saved.toJSON().toString())
                     if (absence != null && absence >= 2L) {
                         memoryReturnDays = absence
@@ -1004,6 +1010,7 @@ class ReaderActivity : FragmentActivity() {
                 }
                 savedInstanceState?.getBundle("readerMarkDraft")?.let { restoreMarkDraft(it) }
                 var openCodexRequested = savedInstanceState == null && intent.getBooleanExtra("open_codex", false)
+                var openSenseRequested = savedInstanceState == null && intent.getBooleanExtra("open_sense", false)
                 nav.currentLocator.collect { locator ->
                     if (memoryReturnDays != null) {
                         val first = memoryFirstLocator
@@ -1029,6 +1036,9 @@ class ReaderActivity : FragmentActivity() {
                         if (openCodexRequested) {
                             openCodexRequested = false
                             showBookBrain()
+                        } else if (openSenseRequested) {
+                            openSenseRequested = false
+                            showGoblinSense()
                         }
                     }
                 }
@@ -4691,6 +4701,18 @@ class ReaderActivity : FragmentActivity() {
         fun action(label: String, run: () -> Unit) {
             layout.addView(Button(readerUiContext()).apply { text = label; setOnClickListener { run() } })
         }
+        action("Shortcut visibility") {
+            val choices = arrayOf("Show on Home", "Show in reader toolbar (when space allows)")
+            val selected = booleanArrayOf(senseDiscovery.homeShortcut, senseDiscovery.readerShortcut)
+            readerDialog().setTitle("Optional GoblinSense shortcuts")
+                .setMultiChoiceItems(choices, selected) { _, index, checked -> selected[index] = checked }
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Save") { _, _ ->
+                    senseDiscovery.setShortcuts(selected[0], selected[1])
+                    adaptiveChrome()
+                    reopen()
+                }.show()
+        }
         if (enabled) {
             val rows = sense.sessions()
             val average = if (rows.isEmpty()) 0L else rows.sumOf { it.seconds } / rows.size / 60
@@ -4958,6 +4980,7 @@ class ReaderActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume(); sessions?.resume()
+        if (::root.isInitialized) adaptiveChrome()
         envForeground = true
         syncEnvironment()
         midnightForeground = true
