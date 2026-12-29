@@ -39,6 +39,11 @@ private data class LocalRestorePrompt(val message: String, val approval: kotlinx
 
 class MainActivity : ComponentActivity() {
     private val directory get() = File(filesDir, "books")
+    private var senseUiRevision by mutableIntStateOf(0)
+    override fun onResume() {
+        super.onResume()
+        senseUiRevision++
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
@@ -53,6 +58,11 @@ class MainActivity : ComponentActivity() {
             var restorePrompt by remember { mutableStateOf<LocalRestorePrompt?>(null) }
             val scope = rememberCoroutineScope()
             val prefs = getSharedPreferences("reader", MODE_PRIVATE)
+            val sense by remember { lazy { GoblinSense(this@MainActivity) } }
+            val senseDiscovery = remember { SenseDiscovery(this@MainActivity) }
+            var showSenseDialog by rememberSaveable { mutableStateOf(false) }
+            val showSenseHome = remember(senseUiRevision) { senseDiscovery.homeShortcut }
+            val senseHomeStatus = remember(senseUiRevision) { if (showSenseHome) senseStatus(sense) else "" }
             var tab by rememberSaveable { mutableIntStateOf(0) }
             var query by rememberSaveable { mutableStateOf("") }
             var revision by remember { mutableIntStateOf(0) }
@@ -102,10 +112,10 @@ class MainActivity : ComponentActivity() {
                     finally { busy = false }
                 }
             }
-            fun open(book: Publication) {
+            fun open(book: Publication, openSense: Boolean = false) {
                 if (busy) return
                 prefs.edit().putString("last", book.id).putLong("libraryRead:${book.id}", System.currentTimeMillis()).apply()
-                if (book.comic) comicId = book.id else startActivity(Intent(this@MainActivity, ReaderActivity::class.java).putExtra("book_id", book.id))
+                if (book.comic) comicId = book.id else startActivity(Intent(this@MainActivity, ReaderActivity::class.java).putExtra("book_id", book.id).putExtra("open_sense", openSense))
             }
             var update by remember { mutableStateOf<JSONObject?>(null) }
             var updateStatus by remember { mutableStateOf("Checking for updates…") }
@@ -317,6 +327,13 @@ class MainActivity : ComponentActivity() {
             val last = remember(revision, displayBooks) { displayBooks.firstOrNull { it.id == prefs.getString("last", null) } }
             var appearance by remember { mutableStateOf(prefs.getString("roomAppearance", "night") ?: "night") }
             ReadingRoomTheme(appearance) {
+                if (showSenseDialog) {
+                    val epub = last?.takeUnless { it.comic } ?: libraryItems.filterNot { it.book.comic }
+                        .maxByOrNull { it.recent }?.book
+                    SenseDiscoveryDialog(sense, senseDiscovery, senseUiRevision, epub,
+                        onChange = { senseUiRevision++ }, onDismiss = { showSenseDialog = false },
+                        onOpenReader = { if (!busy && epub != null) { showSenseDialog = false; open(epub, openSense = true) } })
+                }
                 restorePrompt?.let { prompt ->
                     AlertDialog(onDismissRequest = { prompt.approval.complete(false) }, title = { Text("Review local recovery") },
                         text = { Column(Modifier.verticalScroll(rememberScrollState())) { Text(prompt.message) } },
@@ -357,7 +374,8 @@ class MainActivity : ComponentActivity() {
                             0 -> ReadingDen(libraryItems, last?.id, libraryReady, busy,
                                 cover = { book, modifier -> Cover(book, modifier) }, open = { open(it) },
                                 library = { query = ""; tab = 1 }, importBook = { picker.launch(arrayOf("*/*")) },
-                                sources = { tab = 3 }, vocabulary = { startActivity(Intent(this@MainActivity, VocabularyActivity::class.java)) })
+                                sources = { tab = 3 }, vocabulary = { startActivity(Intent(this@MainActivity, VocabularyActivity::class.java)) },
+                                 showSenseShortcut = showSenseHome, senseStatus = senseHomeStatus, onSense = { showSenseDialog = true })
                             1 -> LibraryBrowser(libraryItems, organisation, prefs, query, busy, ::changeOrganisation,
                                 cover = { book, modifier -> Cover(book, modifier) }, open = { open(it) }, remove = { removeBook = it },
                                 modifier = Modifier.weight(1f))
@@ -370,6 +388,8 @@ class MainActivity : ComponentActivity() {
                                         FilterChip(selected = appearance == value, onClick = { appearance = value; prefs.edit().putString("roomAppearance", value).apply() }, label = { Text(label) })
                                     }
                                 }
+                                RoomSection("Reading intelligence")
+                                TextButton(enabled = !busy, onClick = { showSenseDialog = true }, modifier = Modifier.testTag("open-sense-settings")) { Text("GoblinSense · optional") }
                                 RoomSection("Your library")
                                 Text("Local library · ${library.size} publications")
                                 HorizontalDivider()

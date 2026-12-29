@@ -4,7 +4,7 @@ Offline-first Android reader for DRM-free EPUB books, CBZ and CBR comics. Design
 
 ## Current status
 
-Beta 4 candidate (0.1.0-beta.4, Android build 69). GoblinSense phases 1–5 are included; publication and physical-device acceptance are separate from implementation.
+Beta 5 candidate (0.1.0-beta.5, Android build 70). GoblinSense phases 1–5 plus optional discovery shortcuts are included; publication and physical-device acceptance are separate from implementation.
 
 - Local EPUB and comic library, optional SMB and Kavita libraries.
 - Custom typography, reading themes, focus mode and adaptive layouts.
@@ -23,6 +23,12 @@ See [BETA_ACCEPTANCE.md](BETA_ACCEPTANCE.md) for the release gates. Beta builds 
 No mandatory accounts, tracking or mandatory network access for local reading. User-owned files. Android Storage Access Framework. Readium Kotlin for EPUB rendering; separate comic rendering and shared reading-state abstractions. Optional downloads and network integrations remain user-controlled. Never execute untrusted publication scripts or allow unsolicited network requests.
 
 ## Releases
+
+### Beta 5 — GoblinSense Awakening
+
+- Optional Home shortcut and width-aware reader toolbar shortcut, both off by default.
+- App Settings overview with current learning status and explicit access to the existing reader controls.
+- No automatic onboarding or learning consent; no new dependencies, permissions, or background work.
 
 ### Beta 4 — GoblinSense
 

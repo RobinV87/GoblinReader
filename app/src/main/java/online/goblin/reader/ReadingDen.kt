@@ -40,7 +40,8 @@ internal fun denShelves(items: List<LibraryItem>, lastId: String?): DenShelves {
 internal fun ReadingDen(
     items: List<LibraryItem>, lastId: String?, ready: Boolean, busy: Boolean,
     cover: @Composable (Publication, Modifier) -> Unit, open: (Publication) -> Unit,
-    library: () -> Unit, importBook: () -> Unit, sources: () -> Unit, vocabulary: () -> Unit
+    library: () -> Unit, importBook: () -> Unit, sources: () -> Unit, vocabulary: () -> Unit,
+    showSenseShortcut: Boolean = false, senseStatus: String = "", onSense: () -> Unit = {}
 ) {
     val shelves = denShelves(items, lastId)
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -91,6 +92,9 @@ internal fun ReadingDen(
                         }
                     } else DenFeature(featured, compact, tall = false, busy = busy, cover = cover, open = open)
                 }
+            }
+            if (ready && showSenseShortcut) item(key = "sense-shortcut") {
+                SenseHomeShortcut(senseStatus, busy, onSense)
             }
             if (!twoPane && shelves.reading.isNotEmpty()) item(key = "reading") {
                 DenSection("Other open books", "Library", library)

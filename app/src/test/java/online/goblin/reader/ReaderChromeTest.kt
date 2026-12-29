@@ -22,6 +22,14 @@ class ReaderChromeTest {
         assertTrue(ReaderChromeLayout.showToolLabels(800, 1.5f))
         assertTrue(ReaderTool.entries.all { it.accessibilityLabel.isNotBlank() })
     }
+    @Test fun senseShortcutIsOptInAndDoesNotCrowdNarrowToolbars() {
+        assertFalse(ReaderChromeLayout.showSenseShortcut(800, false))
+        assertFalse(ReaderChromeLayout.showSenseShortcut(320, true))
+        assertFalse(ReaderChromeLayout.showSenseShortcut(359, true))
+        assertTrue(ReaderChromeLayout.showSenseShortcut(360, true))
+        assertTrue(ReaderChromeLayout.showSenseShortcut(800, true))
+        assertEquals("GoblinSense", ReaderTool.SENSE.accessibilityLabel)
+    }
     @Test fun progressUsesValidLocatorPercentOnly() {
         assertEquals(0, ReaderChromeLayout.progressPercent(0.0))
         assertEquals(35, ReaderChromeLayout.progressPercent(0.35))
