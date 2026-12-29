@@ -41,7 +41,8 @@ internal fun ReadingDen(
     items: List<LibraryItem>, lastId: String?, ready: Boolean, busy: Boolean,
     cover: @Composable (Publication, Modifier) -> Unit, open: (Publication) -> Unit,
     library: () -> Unit, importBook: () -> Unit, sources: () -> Unit, vocabulary: () -> Unit,
-    showSenseShortcut: Boolean = false, senseStatus: String = "", onSense: () -> Unit = {}
+    showSenseShortcut: Boolean = false, senseStatus: String = "", onSense: () -> Unit = {},
+    onSupport: () -> Unit = {}
 ) {
     val shelves = denShelves(items, lastId)
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -109,8 +110,17 @@ internal fun ReadingDen(
             }
             item(key = "colophon") {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Text("EX LIBRIS  ·  GOBLINREADER", Modifier.padding(top = 12.dp),
-                    style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 2.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(Modifier.fillMaxWidth().padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("EX LIBRIS  ·  GOBLINREADER", style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 2.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (ready) {
+                        Text("Independently built. Enjoy the reading room.", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton(onClick = onSupport, enabled = !busy, modifier = Modifier.testTag("den-support")) {
+                            Text("Buy me a coffee · PayPal", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
             }
         }
     }
