@@ -7,7 +7,7 @@ import java.util.zip.ZipFile
 import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Element
 
-data class Publication(val id: String, val title: String, val spine: List<String>, val author: String = "", val coverPath: String? = null, val identifiers: List<String> = emptyList(), val comic: Boolean = false, val genres: List<String> = emptyList(), val series: String = "", val seriesNumber: Double? = null, val comicRtl: Boolean = false, val comicSinglePages: Set<Int> = emptySet())
+data class Publication(val id: String, val title: String, val spine: List<String>, val author: String = "", val coverPath: String? = null, val identifiers: List<String> = emptyList(), val comic: Boolean = false, val genres: List<String> = emptyList(), val series: String = "", val seriesNumber: Double? = null, val comicRtl: Boolean = false, val comicSinglePages: Set<Int> = emptySet(), val comicVolume: Int? = null)
 object Books {
     const val LIMIT = 128L * 1024 * 1024
     fun copyBounded(input: InputStream, output: OutputStream, limit: Long = LIMIT) {
@@ -84,7 +84,8 @@ object Books {
             coverPath = pages.first(), comic = true,
             genres = field("Genre").split(',').map { it.trim().take(120) }.filter { it.isNotBlank() }.distinct().take(32),
             series = field("Series").take(200), seriesNumber = number,
-            comicRtl = field("Manga").equals("YesAndRightToLeft", true), comicSinglePages = singlePages)
+            comicRtl = field("Manga").equals("YesAndRightToLeft", true), comicSinglePages = singlePages,
+            comicVolume = field("Volume").toIntOrNull()?.takeIf { it in 1..9999 })
     }
     private fun inspectEpub(file: File, id: String): Publication = ZipFile(file).use { zip ->
         require(zip.size() <= 10000) { "Too many archive entries" }

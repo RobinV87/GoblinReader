@@ -76,7 +76,8 @@ private fun ComicImage(cache: ComicEngine, index: Int, modifier: Modifier, side:
 }
 
 @Composable
-fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> Unit, close: () -> Unit) {
+fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> Unit, close: () -> Unit,
+                nextIssueTitle: String? = null, onNextIssue: (() -> Unit)? = null) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("reader", 0) }
     val prefix = "comicOptions:" + book.id + ":"
@@ -352,6 +353,8 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
                 onFit = { fitMode = ComicZoomRules.nextFit(fitMode) },
                 onLayout = { dialog = "Settings" },
                 onResetZoom = { zoom = 1f; offset = Offset.Zero },
+                nextIssueTitle = nextIssueTitle?.takeIf { if (layout == "Scroll") page == book.spine.lastIndex else pages.last() == book.spine.lastIndex },
+                onNextIssue = onNextIssue?.let { action -> { save(book.spine.lastIndex); action() } },
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
         } else if (showHint) {

@@ -21,13 +21,13 @@ internal enum class LibrarySort(val label: String) {
 internal enum class LibraryFilter(val label: String) { ALL("All"), UNREAD("Unread"), READING("Reading"), FINISHED("Finished") }
 internal enum class LibraryFormat(val label: String) { ALL("All formats"), EPUB("EPUB"), COMIC("Comics") }
 internal enum class LibraryView(val label: String) { GRID("Covers"), LIST("List"), COMPACT("Compact") }
-internal enum class LibraryGroup(val label: String) { BOOKS("All books"), FOLDERS("Folders"), GENRES("Genres"), AUTHORS("Authors"), SERIES("Series") }
+internal enum class LibraryGroup(val label: String) { BOOKS("All books"), FOLDERS("Folders"), GENRES("Genres"), AUTHORS("Authors"), SERIES("Series"), COMICS("Comic shelf") }
 internal data class LibraryItem(val book: Publication, val data: LibraryBookData?, val progress: Float?, val added: Long, val recent: Long) {
     val title get() = data?.title ?: book.title
     val author get() = data?.author ?: book.author
     val genres get() = data?.genres ?: book.genres
-    val series get() = data?.series ?: book.series
-    val number get() = if (data?.seriesNumberSet == true) data.seriesNumber else book.seriesNumber
+    val series get() = if (book.comic) ComicShelfRules.series(book, data) else data?.series ?: book.series
+    val number get() = if (book.comic) ComicShelfRules.number(book, data) else if (data?.seriesNumberSet == true) data.seriesNumber else book.seriesNumber
     val status get() = data?.status?.takeUnless { it == "auto" } ?: when {
         progress == null || progress <= 0f -> "unread"
         progress >= .995f -> "finished"
@@ -118,6 +118,7 @@ internal object LibraryRules {
         return items.sortedWith(direction.thenBy { key(it.title) }.thenBy { it.book.id })
     }
     fun groups(items: List<LibraryItem>, mode: LibraryGroup): Map<String, List<LibraryItem>> {
+        if (mode == LibraryGroup.COMICS) return ComicShelfRules.groups(items)
         val entries = linkedMapOf<String, Pair<String, MutableList<LibraryItem>>>()
         items.forEach { item ->
             val names = when (mode) {

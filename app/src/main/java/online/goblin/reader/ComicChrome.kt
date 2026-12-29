@@ -132,7 +132,8 @@ internal fun ComicBottomBar(page: Int, count: Int, visiblePages: List<Int>, layo
                             zoom: Float, canPrevious: Boolean, canNext: Boolean,
                             onPrevious: () -> Unit, onNext: () -> Unit, onJump: (Int) -> Unit,
                             onPages: () -> Unit, onFit: () -> Unit, onLayout: () -> Unit,
-                            onResetZoom: () -> Unit, modifier: Modifier = Modifier) {
+                            onResetZoom: () -> Unit, modifier: Modifier = Modifier,
+                            nextIssueTitle: String? = null, onNextIssue: (() -> Unit)? = null) {
     ComicTheme {
         // Preview only while dragging; do not decode or persist intermediate pages.
         var scrub by remember(page, count) { mutableStateOf<Float?>(null) }
@@ -163,6 +164,9 @@ internal fun ComicBottomBar(page: Int, count: Int, visiblePages: List<Int>, layo
                             Text(layout, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         ComicIconButton(ComicGlyph.NEXT, "Next page", onNext, canNext)
+                    }
+                    if (nextIssueTitle != null && onNextIssue != null) FilledTonalButton(onClick = onNextIssue, modifier = Modifier.fillMaxWidth()) {
+                        Text("Next available issue · $nextIssueTitle", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (zoom > 1.01f && layout != "Scroll") TextButton(onClick = onResetZoom,
                         modifier = Modifier.align(Alignment.CenterHorizontally)) {
