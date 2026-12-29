@@ -66,5 +66,23 @@ Open GoblinSense → GoblinSense Environment → Enable environmental learning. 
 - Move the manual slider, lock/unlock, rotate, open dialogs, background/resume, disable and reset. Confirm settings priority, sensor lifecycle, and data deletion.
 - Run unit tests, Android CI and physical-device tests. Sensor fidelity, actual luminance, battery impact and proximity behavior must be measured on hardware; no guarantee of Kindle-like power consumption.
 
+## Memory (Phase 5)
+Enable separately under GoblinSense → Enable reading memory. This adds a local continuity checkpoint for each book after an eligible completed active reading interval of at least one minute, at an ordinary durable reading position. The checkpoint contains the existing local book ID, completion timestamp, and SHA-256 hash of the exact saved locator JSON. No new book text, locator JSON, recap, account information or raw reading history is stored in this profile. It does not import historical activity or update while previewing passages. One record per book, up to 100 books, expiring after 365 days. The separate token prevents old intervals from restoring data after disabling or resetting. Disabling Memory removes its own data and reminder preference, not the existing reading position or Codex cache.
+
+### Refresher and safety
+- After at least two full days away, if the saved locator matches the checkpoint, a non-modal welcome-back link replaces the existing header title on normal book opening. It is absent from focused reading and preview openings, disappears on navigation, and can be long-pressed to dismiss or disabled separately. No notification or background job.
+- Default depth depends on time away: quick (<7 days), standard (7–20 days), extended (21+ days). The reader can choose any depth. Refresh story now is also available in GoblinSense and the spoiler-safe Living Codex.
+- The recap uses the current exact durable reading anchor, not the potentially further-ahead live page-end cutoff. An exact, unique resource match is mandatory. A unique matching CSS selector permits text strictly before that paragraph; otherwise only earlier EPUB resources are eligible. No approximate progression, fallback to whole book, metadata/premise, future aliases, or manual Codex overrides. Ambiguous resource matches or inconsistent index mapping fail closed. This is a position-based boundary, not proof the reader has read every earlier passage.
+- Recent source passages and locally detected character/place/group names with their latest matching source excerpt are drawn from a bounded earlier prose window (60/140/260 indexed elements). The existing deterministic Codex name/mention engine analyzes only that window, without whole-book graph/cache or title metadata. Labels are suggestions; excerpts are not generated narrative summaries, verified plot events or inferred relationships. No LLM required. If no eligible text exists, display an unavailable state, especially for single-resource EPUBs without a usable saved selector.
+- Existing Pace estimates, when available, show time remaining in the current section, not the next chapter. Recap work starts only on request, off the UI thread, with progress and cancellation on dismissal. It never navigates the book or changes the reading position.
+
+### Memory acceptance
+- Check opt-in/disable/reset, stale token rejection, expiry, no imports, and independence from Pace and Environment.
+- Save an ordinary reading position after an eligible reading interval; test return after 2/7/21 days, no reminder on mismatched checkpoint or future clock, preview opening, rotation or focused mode.
+- Check normal title returns when the reminder is dismissed or the reader advances. Verify the header does not add a separate row or change the resume locator.
+- Verify exact selector excludes resume paragraph and future text; missing/duplicate selector limits to earlier resources, ambiguous resources return unavailable.
+- Use an EPUB with distinct future-only names and passages, including multiple chapters in a single resource; assert no future source text enters the recap or entity engine. Verify manual refresh after backwards navigation uses the current anchor.
+- Verify depth selection, cancellation, cached index unavailable state, and physical-device navigation/appearance on API 26 and 35.
+
 ## Deferred
-Automatic palette switching, richer chapter boundaries for multiple chapters per EPUB resource, non-touch pace sampling, contextual memory, cross-device learning and optional export. No new release or version bump in this branch.
+Automatic palette switching, richer chapter boundaries for multiple chapters per EPUB resource, non-touch pace sampling, semantic plot summarization and verified relationship/event extraction, cross-device learning and optional export. No new release or version bump in this branch.

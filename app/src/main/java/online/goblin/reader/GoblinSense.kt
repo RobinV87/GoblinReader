@@ -119,6 +119,31 @@ internal class GoblinSense(context: Context) {
         val array = JSONArray(store.getString(key, "[]"))
         (0 until array.length()).mapNotNull { array.optJSONObject(it) }
     }.getOrDefault(emptyList())
+    val memoryEnabled: Boolean get() = enabled && store.getBoolean("memoryEnabled", false)
+    val memoryPrompt: Boolean get() = memoryEnabled && store.getBoolean("memoryPrompt", true)
+    fun memoryToken(): String? = if (memoryEnabled) store.getString("memoryToken", null) else null
+    fun setMemoryEnabled(value: Boolean) {
+        if (!enabled) return
+        val edit = store.edit().putBoolean("memoryEnabled", value)
+        if (!value) edit.remove("memoryRows").remove("memoryToken").remove("memoryPrompt")
+        else if (!memoryEnabled) edit.putString("memoryToken", UUID.randomUUID().toString())
+        edit.apply()
+    }
+    fun setMemoryPrompt(value: Boolean) { if (memoryEnabled) store.edit().putBoolean("memoryPrompt", value).apply() }
+    private fun memoryRows(now: Long): List<MemoryCheckpoint> = if (!memoryEnabled) emptyList() else
+        MemoryRules.valid(read("memoryRows").mapNotNull { row ->
+            runCatching { MemoryCheckpoint(row.getString("book"), row.getLong("at"), row.getString("anchorHash")) }.getOrNull()
+        }, now)
+    fun memoryAbsence(book: String, raw: String, now: Long = System.currentTimeMillis()): Long? =
+        MemoryRules.absence(memoryRows(now).lastOrNull { it.book == book }, book, raw, now)
+    fun recordMemory(token: String?, book: String, raw: String, now: Long = System.currentTimeMillis()) {
+        if (token == null || token != memoryToken()) return
+        val rows = MemoryRules.valid(memoryRows(now) + MemoryCheckpoint(book, now, MemoryRules.hash(raw)), now)
+        val array = JSONArray()
+        rows.forEach { array.put(JSONObject().put("book", it.book).put("at", it.at).put("anchorHash", it.anchorHash)) }
+        store.edit().putString("memoryRows", array.toString()).apply()
+    }
+
     val environmentEnabled: Boolean get() = enabled && store.getBoolean("environmentEnabled", false)
     fun setEnvironmentEnabled(value: Boolean) {
         if (!enabled) return

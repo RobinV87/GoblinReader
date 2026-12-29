@@ -75,6 +75,122 @@ class ReaderActivity : FragmentActivity() {
     private lateinit var id: String
     private var sessions: ReadingSessions? = null
     private val sense by lazy { GoblinSense(this) }
+    private lateinit var memoryBanner: TextView
+    private var memoryReturnDays: Long? = null
+    private var memoryOpeningAnchor: Locator? = null
+    private var memoryFirstLocator: Locator? = null
+
+    private fun updateMemoryBanner() {
+        if (!::memoryBanner.isInitialized) return
+        val days = memoryReturnDays
+        val visible = days != null && sense.memoryPrompt && !focused && returnLocator == null
+        memoryBanner.visibility = if (visible) View.VISIBLE else View.GONE
+        status.visibility = if (visible) View.GONE else View.VISIBLE
+        if (days != null) memoryBanner.text = "Welcome back · $days days · Refresh story"
+    }
+
+    private fun clearMemoryBanner() {
+        memoryReturnDays = null
+        memoryOpeningAnchor = null
+        updateMemoryBanner()
+    }
+
+    private fun recordMemoryCheckpoint(token: String?) {
+        val anchor = durableLocator ?: return
+        if (returnLocator != null || anchor != currentLocator || !validBookLocator(anchor)) return
+        val raw = anchor.toJSON().toString()
+        if (prefs.getString("locator:$id", null) != raw) return
+        sense.recordMemory(token, id, raw)
+    }
+
+    private fun showMemoryRecap(requestedDepth: MemoryDepth? = null, returnDays: Long? = null) {
+        if (!sense.memoryEnabled || returnLocator != null) {
+            Toast.makeText(this, "Enable Memory and return to your normal reading position first.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val anchor = durableLocator?.takeIf { it == currentLocator && validBookLocator(it) && prefs.getString("locator:$id", null) == it.toJSON().toString() }
+        if (anchor == null) {
+            Toast.makeText(this, "Your reading position is not ready yet.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val token = sense.memoryToken() ?: return
+        val days = returnDays ?: sense.memoryAbsence(id, anchor.toJSON().toString())
+        val depth = requestedDepth ?: MemoryRules.depth(days ?: 0L)
+        clearMemoryBanner()
+        val layout = lexiconLayout()
+        layout.addView(codexText("SPOILER SHIELD ON · Earlier text only", 13f).apply { tag = "codex-accent" })
+        if (days != null && days >= 2L) layout.addView(codexText("Welcome back · $days days since your last recorded reading interval.", 14f))
+        layout.addView(codexText("Source-based refresher, not an AI plot summary. It never uses the whole-book graph or the resume paragraph.", 13f, muted = true))
+        val choose = Button(readerUiContext()).apply { text = depth.label + " · Change depth" }
+        layout.addView(choose)
+        val progress = CodexProgressPanel(layout)
+        val results = LinearLayout(readerUiContext()).apply { orientation = LinearLayout.VERTICAL }
+        layout.addView(results)
+        results.addView(codexText("Preparing local reading context…", 14f))
+        val dialog = readerDialog().setCustomTitle(brainDialogTitle("GoblinSense Memory"))
+            .setView(ScrollView(readerUiContext()).apply { addView(layout) })
+            .setPositiveButton("Continue reading", null).create()
+        showBrainDialog(dialog, layout)
+        choose.setOnClickListener {
+            readerDialog().setTitle("Recap depth").setItems(MemoryDepth.entries.map { it.label }.toTypedArray()) { _, index ->
+                dialog.dismiss(); showMemoryRecap(MemoryDepth.entries[index], days)
+            }.show()
+        }
+        val tracker = CodexProgressTracker()
+        val job = lifecycleScope.launch {
+            val ticker = launch {
+                while (dialog.isShowing) {
+                    progress.show(tracker.value ?: textIndexProgress.value ?: CodexProgress(CodexStage.CHECK))
+                    kotlinx.coroutines.delay(200)
+                }
+            }
+            try {
+                val snapshot = ensureBrainIndex()
+                val pair = withContext(Dispatchers.Default) {
+                    val work = kotlinx.coroutines.currentCoroutineContext()
+                    val scope = MemoryRules.scope(snapshot.elements, snapshot.descriptors, anchor.href.toString(), anchor.locations.cssSelector)
+                    scope?.let { it to MemoryRules.recap(it, depth, snapshot.bookKey, snapshot.fileHash) { value ->
+                        work.ensureActive(); tracker.report(value)
+                    } }
+                }
+                if (!dialog.isShowing || token != sense.memoryToken()) return@launch
+                results.removeAllViews()
+                if (pair == null || pair.second.passages.isEmpty()) {
+                    results.addView(codexText("No safely identifiable earlier text yet. Continue reading; Memory will never guess your spoiler boundary.", 14f))
+                } else {
+                    val (scope, recap) = pair
+                    results.addView(codexText(if (scope.sameResource) "Up to, but not including, your resume paragraph." else
+                        "Only earlier EPUB sections. The exact paragraph could not be verified.", 12f, muted = true))
+                    val position = pacePosition(anchor)
+                    val rate = paceRate
+                    if (position != null && rate != null) {
+                        val minutes = PaceRules.minutes(position.sectionEnd - position.words, rate)
+                        results.addView(codexText("At your usual pace: ~${PaceRules.label(minutes)} remaining in this ${chapterPageLabel(anchor).lowercase()}.", 13f))
+                    }
+                    codexSection(results, "Recent story passages")
+                    recap.passages.forEach { passage -> results.addView(codexText("“${passage.text}”", 14f)) }
+                    if (recap.entities.isNotEmpty()) {
+                        codexSection(results, "People, places and groups")
+                        results.addView(codexText("Suggested names and their latest matching passage in this recap window, not inferred relationships.", 12f, muted = true))
+                        recap.entities.forEach { entity ->
+                            codexSection(results, "${entity.name} · ${entity.type.label}")
+                            results.addView(codexText("“${entity.passage.text}”", 14f))
+                        }
+                    }
+                }
+                styleBrainContent(results)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                if (dialog.isShowing) {
+                    results.removeAllViews()
+                    results.addView(codexText("Unable to prepare a safe refresher. Your reading position is unchanged.", 14f))
+                    styleBrainContent(results)
+                }
+            } finally { ticker.cancel() }
+        }
+        dialog.setOnDismissListener { job.cancel() }
+    }
+
     private val envManager by lazy { getSystemService(android.content.Context.SENSOR_SERVICE) as android.hardware.SensorManager }
     private val envLight by lazy { envManager.getDefaultSensor(android.hardware.Sensor.TYPE_LIGHT) }
     private val envProximity by lazy { envManager.getDefaultSensor(android.hardware.Sensor.TYPE_PROXIMITY) }
@@ -456,6 +572,7 @@ class ReaderActivity : FragmentActivity() {
         focused = value
         controls.visibility = if (value) View.GONE else View.VISIBLE
         header.visibility = if (value) View.GONE else View.VISIBLE
+        updateMemoryBanner()
         updateReaderProgress(currentLocator)
         toolbarRule.visibility = if (value) View.GONE else View.VISIBLE
         readingProgress.visibility = if (!value && progressLabel.visibility == View.VISIBLE) View.VISIBLE else View.GONE
@@ -559,6 +676,8 @@ class ReaderActivity : FragmentActivity() {
         progressLabel.setTextColor(muted)
         pageDetails.setTextColor(muted)
         paceFooterView.setTextColor(muted)
+        memoryBanner.setTextColor(brainAccent())
+        memoryBanner.background = null
         readingProgress.progressTintList = android.content.res.ColorStateList.valueOf(brainAccent())
         readingProgress.progressBackgroundTintList = android.content.res.ColorStateList.valueOf(androidx.core.graphics.ColorUtils.blendARGB(bg, fg, 0.12f))
         toolbarRule.setBackgroundColor(androidx.core.graphics.ColorUtils.blendARGB(bg, fg, 0.13f))
@@ -635,7 +754,7 @@ class ReaderActivity : FragmentActivity() {
         super.onCreate(null)
         id = intent.getStringExtra("book_id").orEmpty()
         if (!id.matches(Regex("[a-f0-9]{64}"))) { finish(); return }
-        sessions = ReadingSessions(this, id, sense)
+        sessions = ReadingSessions(this, id, sense, ::recordMemoryCheckpoint)
         prepareSense(savedInstanceState)
         envManual = savedInstanceState?.getBoolean("environmentManual", false) ?: false
         midnightActive = shouldUseMidnight()
@@ -661,6 +780,23 @@ class ReaderActivity : FragmentActivity() {
         header.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
         header.addView(progressLabel, LinearLayout.LayoutParams(-2, -2))
         root.addView(header, LinearLayout.LayoutParams(-1, -2))
+        memoryBanner = TextView(readerUiContext()).apply {
+            textSize = 14f
+            setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            isFocusable = true
+            visibility = View.GONE
+            setOnClickListener {
+                val days = memoryReturnDays
+                val opening = memoryOpeningAnchor
+                // The saved anchor must still correspond to the current reading resource.
+                if (opening != null && currentLocator?.href == opening.href) showMemoryRecap(returnDays = days)
+                else clearMemoryBanner()
+            }
+            setOnLongClickListener { clearMemoryBanner(); true }
+        }
+        header.addView(memoryBanner, 0, LinearLayout.LayoutParams(0, -2, 1f))
         readingProgress = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             visibility = View.GONE
@@ -811,6 +947,15 @@ class ReaderActivity : FragmentActivity() {
                     if (!focused) returnBar.visibility = View.VISIBLE
                 }
                 currentLocator = initial
+                if (savedInstanceState == null && saved != null && requested == null && restoredReturn == null &&
+                    !intent.getBooleanExtra("open_codex", false) && sense.memoryPrompt) {
+                    val absence = sense.memoryAbsence(id, saved.toJSON().toString())
+                    if (absence != null && absence >= 2L) {
+                        memoryReturnDays = absence
+                        memoryOpeningAnchor = saved
+                    }
+                }
+                updateMemoryBanner()
                 updateReaderProgress(initial)
                 supportFragmentManager.fragmentFactory = EpubNavigatorFactory(book).createFragmentFactory(
                     initial,
@@ -860,6 +1005,14 @@ class ReaderActivity : FragmentActivity() {
                 savedInstanceState?.getBundle("readerMarkDraft")?.let { restoreMarkDraft(it) }
                 var openCodexRequested = savedInstanceState == null && intent.getBooleanExtra("open_codex", false)
                 nav.currentLocator.collect { locator ->
+                    if (memoryReturnDays != null) {
+                        val first = memoryFirstLocator
+                        if (first == null) {
+                            memoryFirstLocator = locator
+                            if (locator.href != memoryOpeningAnchor?.href) clearMemoryBanner()
+                        } else if (first.href != locator.href || first.locations.progression != locator.locations.progression ||
+                            first.locations.cssSelector != locator.locations.cssSelector) clearMemoryBanner()
+                    }
                     if (currentLocator != locator) {
                         publisherLabel = null
                         observePace(locator)
@@ -2775,6 +2928,9 @@ class ReaderActivity : FragmentActivity() {
         actions.addView(create, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(4) })
         val discover = Button(readerUiContext()).apply { text = "Discover entities"; isEnabled = false }
         actions.addView(discover, LinearLayout.LayoutParams(0, -2, 1f))
+        if (!wholeBook && sense.memoryEnabled && returnLocator == null) {
+            lexiconAction(layout, "GoblinSense · Refresh story") { dialog.dismiss(); showMemoryRecap() }
+        }
         if (wholeBook) {
             lexiconAction(layout, "Return to spoiler-safe wiki") {
                 dialog.dismiss(); showPersonalCodexJournal()
@@ -4539,6 +4695,21 @@ class ReaderActivity : FragmentActivity() {
             val rows = sense.sessions()
             val average = if (rows.isEmpty()) 0L else rows.sumOf { it.seconds } / rows.size / 60
             val common = rows.groupingBy { it.period }.eachCount().maxByOrNull { it.value }?.key?.label
+            layout.addView(codexText("GoblinSense Memory", 16f))
+            layout.addView(codexText("Optional local continuity checkpoints: book ID, time and a hash of the saved position. Recaps reuse earlier indexed text, never whole-book analysis.", 12f, muted = true))
+            action(if (sense.memoryEnabled) "Turn off Memory and delete its data" else "Enable reading memory") {
+                sense.setMemoryEnabled(!sense.memoryEnabled)
+                clearMemoryBanner()
+                reopen()
+            }
+            if (sense.memoryEnabled) {
+                action(if (sense.memoryPrompt) "Hide welcome-back reminders" else "Show welcome-back reminders") {
+                    sense.setMemoryPrompt(!sense.memoryPrompt)
+                    updateMemoryBanner()
+                    reopen()
+                }
+                action("Refresh story now") { dialog.dismiss(); showMemoryRecap() }
+            }
             action("GoblinSense Environment · " + if (sense.environmentEnabled) "Enabled" else "Off") {
                 dialog.dismiss(); showEnvironment()
             }
@@ -4634,12 +4805,12 @@ class ReaderActivity : FragmentActivity() {
             layout.addView(codexText("Learning is off. Enable to start a new private profile on this device. Existing reading history is not imported.", 13f, muted = true))
         }
         action(if (enabled) "Turn off and delete learned data" else "Enable learning") {
-            sense.setEnabled(!enabled); refreshPaceConsent(); clearSenseOverrides(); syncEnvironment(); reopen()
+            sense.setEnabled(!enabled); clearMemoryBanner(); refreshPaceConsent(); clearSenseOverrides(); syncEnvironment(); reopen()
         }
         if (enabled) action("Reset learned data") {
             readerDialog().setMessage("Delete this device's learned GoblinSense profile and approvals? Your books, manual settings and regular reading history are unchanged.")
                 .setNegativeButton("Cancel", null).setPositiveButton("Reset") { _, _ ->
-                    sense.reset(); refreshPaceConsent(); clearSenseOverrides(); syncEnvironment(); reopen()
+                    sense.reset(); clearMemoryBanner(); refreshPaceConsent(); clearSenseOverrides(); syncEnvironment(); reopen()
                 }.show()
         }
         showBrainDialog(dialog, layout)
