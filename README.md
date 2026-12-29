@@ -4,7 +4,7 @@ Offline-first Android reader for DRM-free EPUB books, CBZ and CBR comics. Design
 
 ## Current status
 
-Beta 5 candidate (0.1.0-beta.5, Android build 70). GoblinSense phases 1–5 plus optional discovery shortcuts are included; publication and physical-device acceptance are separate from implementation.
+Beta 6 candidate (0.1.0-beta.6, Android build 71). Refined Reading Room settings and an optional external PayPal support link are included; publication and physical-device acceptance remain separate from implementation.
 
 - Local EPUB and comic library, optional SMB and Kavita libraries.
 - Custom typography, reading themes, focus mode and adaptive layouts.
@@ -23,6 +23,12 @@ See [BETA_ACCEPTANCE.md](BETA_ACCEPTANCE.md) for the release gates. Beta builds 
 No mandatory accounts, tracking or mandatory network access for local reading. User-owned files. Android Storage Access Framework. Readium Kotlin for EPUB rendering; separate comic rendering and shared reading-state abstractions. Optional downloads and network integrations remain user-controlled. Never execute untrusted publication scripts or allow unsolicited network requests.
 
 ## Releases
+
+### Beta 6 — Reading Room polish
+
+- Grouped settings with compact themed action rows, adaptive appearance controls and readable tablet width.
+- Discreet, voluntary PayPal coffee tip in the Den footer, using the existing SheetGoblin recipient. No payment SDK, account, prompts, tracking integration or feature restrictions. Opens PayPal only when tapped.
+- Existing GoblinSense consent, library recovery and signed update flows are retained.
 
 ### Beta 5 — GoblinSense Awakening
 
