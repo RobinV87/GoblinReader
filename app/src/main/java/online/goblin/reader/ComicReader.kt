@@ -55,12 +55,14 @@ private fun comicPaperFilter(mode: String, contrast: Float): ColorFilter? {
 private fun ComicImage(cache: ComicEngine, index: Int, modifier: Modifier, side: Int = 3072, fit: ContentScale = ContentScale.Fit, natural: Boolean = false, paper: String = "Original", contrast: Float = 1f, reportRatio: ((Float) -> Unit)? = null) {
     var retry by remember(cache, index, side) { mutableIntStateOf(0) }
     var failed by remember(cache, index, side, retry) { mutableStateOf(false) }
-    val image by produceState<Bitmap?>(null, cache, index, side, retry) {
-        value = null
+    // Keep the previous resolution visible while the same page upgrades.
+    // A different page or engine session gets its own state.
+    var image by remember(cache, index) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(cache, index, side, retry) {
         failed = false
-        try { value = cache.load(index, side) }
+        try { image = cache.load(index, side) }
         catch (e: kotlinx.coroutines.CancellationException) { throw e }
-        catch (e: Exception) { failed = true }
+        catch (e: Exception) { failed = image == null }
     }
     val bitmap = image
     if (bitmap != null) {
@@ -82,9 +84,11 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("reader", 0) }
     val prefix = "comicOptions:" + book.id + ":"
-    val cache = remember(book.id, file, book.spine) {
+    val budgetMiB = remember(context) {
         val manager = context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
-        val budgetMiB = ((manager?.memoryClass ?: 128) / 8).coerceIn(8, 48)
+        ((manager?.memoryClass ?: 128) / 8).coerceIn(8, 48)
+    }
+    val cache = remember(book.id, file, book.spine, budgetMiB) {
         ComicEngine(file, book.spine, budgetMiB * 1024 * 1024)
     }
     var page by rememberSaveable(book.id) { mutableIntStateOf(initialPage.coerceIn(0, book.spine.lastIndex)) }
@@ -92,7 +96,10 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
     var rtl by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "rtl", book.comicRtl)) }
     var paper by remember(book.id) { mutableStateOf(prefs.getString(prefix + "paper", "Original")?.takeIf { it in ComicReadingRules.papers } ?: "Original") }
     var contrast by remember(book.id) { mutableFloatStateOf(prefs.getFloat(prefix + "contrast", 1f).takeIf { it.isFinite() }?.coerceIn(0.7f, 1.4f) ?: 1f) }
-    var widthFit by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "width", false)) }
+    var fitMode by remember(book.id) {
+        mutableStateOf(ComicZoomRules.restoreFit(prefs.getString(prefix + "fitMode", null), prefs.getBoolean(prefix + "width", false)))
+    }
+    var enhancedDetail by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "enhancedDetail", true)) }
     var taps by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "taps", true)) }
     var swipes by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "swipes", true)) }
     var smartNavigation by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "smartNavigation", true)) }
@@ -105,8 +112,8 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
     val ratios = remember(book.id) { mutableStateMapOf<Int, Float>() }
     DisposableEffect(cache) { onDispose { cache.close() } }
     var dialog by remember { mutableStateOf("") }
-    var zoom by remember(page, layout, widthFit, separateCover) { mutableFloatStateOf(1f) }
-    var offset by remember(page, layout, widthFit, separateCover) { mutableStateOf(Offset.Zero) }
+    var zoom by remember(page, layout, fitMode, separateCover) { mutableFloatStateOf(1f) }
+    var offset by remember(page, layout, fitMode, separateCover) { mutableStateOf(Offset.Zero) }
     val window = (context as? Activity)?.window
     DisposableEffect(window) {
         val old = window?.attributes?.screenBrightness ?: -1f
@@ -124,9 +131,10 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
             if (controls) controller.show(WindowInsetsCompat.Type.systemBars()) else controller.hide(WindowInsetsCompat.Type.systemBars())
         }
     }
-    LaunchedEffect(layout, rtl, widthFit, taps, swipes, brightness, marks, paper, contrast, separateCover, smartNavigation) {
+    LaunchedEffect(layout, rtl, fitMode, taps, swipes, brightness, marks, paper, contrast, separateCover, smartNavigation, enhancedDetail) {
         prefs.edit().putString(prefix + "layout", layout).putBoolean(prefix + "rtl", rtl)
-            .putBoolean(prefix + "width", widthFit).putBoolean(prefix + "cover", separateCover).putBoolean(prefix + "taps", taps)
+            .putString(prefix + "fitMode", fitMode).putBoolean(prefix + "width", fitMode == ComicZoomRules.WIDTH)
+            .putBoolean(prefix + "enhancedDetail", enhancedDetail).putBoolean(prefix + "cover", separateCover).putBoolean(prefix + "taps", taps)
             .putString(prefix + "paper", paper).putFloat(prefix + "contrast", contrast)
             .putBoolean(prefix + "swipes", swipes).putBoolean(prefix + "smartNavigation", smartNavigation).putFloat(prefix + "brightness", brightness)
             .putStringSet(prefix + "marks", marks.map { it.toString() }.toSet()).apply()
@@ -197,23 +205,38 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
             val vw = with(density) { maxWidth.toPx() }
             val vh = with(density) { maxHeight.toPx() }
             val cellWidth = vw / pages.size
-            val fitted = pages.map { ComicReadingRules.fittedSize(cellWidth, vh, ratios[it] ?: 0.67f, widthFit) }
-            val contentWidth = if (pages.size == 1) fitted.first().first else vw
-            val contentHeight = fitted.maxOf { it.second }.coerceAtLeast(1f)
+            val fitted = pages.associateWith { ComicZoomRules.fittedSize(cellWidth, vh, ratios[it] ?: 0.67f, fitMode) }
+            // Use each page's actual fitted dimensions, including unequal spread pages.
+            val rawWidth = fitted.values.sumOf { it.first.toDouble() }.toFloat().coerceAtLeast(1f)
+            val rawHeight = fitted.values.maxOf { it.second }.coerceAtLeast(1f)
+            val canvasScale = ComicZoomRules.canvasScale(rawWidth, rawHeight)
+            val contentWidth = rawWidth * canvasScale
+            val contentHeight = rawHeight * canvasScale
             val rowWidth = with(density) { contentWidth.toDp() }
             val rowHeight = with(density) { contentHeight.toDp() }
+            var detailRequested by remember(cache, pages) { mutableStateOf(false) }
+            LaunchedEffect(cache, pages, zoom >= 1.8f, enhancedDetail, budgetMiB) {
+                if (enhancedDetail && ComicZoomRules.detailSide(side, pages.size, zoom, budgetMiB) > side) {
+                    kotlinx.coroutines.delay(250)
+                    detailRequested = true
+                }
+            }
+            val renderSide = if (enhancedDetail && detailRequested)
+                ComicZoomRules.detailSide(side, pages.size, 2f, budgetMiB) else side
             fun clampOffset(value: Offset, scale: Float): Offset {
                 val limitX = ComicReadingRules.panLimit(contentWidth, vw, scale)
                 val limitY = ComicReadingRules.panLimit(contentHeight, vh, scale)
                 return Offset(value.x.coerceIn(-limitX, limitX), value.y.coerceIn(-limitY, limitY))
             }
-            var needsInitialAnchor by remember(pages, vw, vh, widthFit, smartNavigation) { mutableStateOf(true) }
+            var needsInitialAnchor by remember(pages, vw, vh, fitMode, smartNavigation, rtl) { mutableStateOf(true) }
             val ready = pages.all { ratios[it] != null }
-            LaunchedEffect(pages, vw, vh, widthFit) { zoom = 1f; offset = Offset.Zero }
-            LaunchedEffect(ready, contentWidth, contentHeight, vw, vh, widthFit, smartNavigation) {
-                if (ready && needsInitialAnchor && smartNavigation && widthFit) {
+            LaunchedEffect(pages, vw, vh, fitMode) { zoom = 1f; offset = Offset.Zero }
+            LaunchedEffect(ready, contentWidth, contentHeight, vw, vh, fitMode, smartNavigation, rtl) {
+                if (ready && needsInitialAnchor && smartNavigation && fitMode != ComicZoomRules.PAGE) {
+                    val limitX = ComicReadingRules.panLimit(contentWidth, vw, 1f)
                     val limitY = ComicReadingRules.panLimit(contentHeight, vh, 1f)
-                    offset = Offset(0f, if (entryDirection < 0) -limitY else limitY)
+                    val sign = if (entryDirection < 0) -1f else 1f
+                    offset = Offset(limitX * sign * if (rtl) -1f else 1f, limitY * sign)
                     needsInitialAnchor = false
                 }
             }
@@ -226,12 +249,21 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
                 if (next != null) offset = Offset(next.x, next.y)
                 else move(direction)
             }
+            fun applyZoom(target: Float, focus: Offset, pan: Offset = Offset.Zero) {
+                val nextZoom = target.coerceIn(1f, 5f)
+                val pivot = focus - Offset(vw / 2f, vh / 2f)
+                val nextOffset = Offset(
+                    ComicZoomRules.anchoredOffset(offset.x, pivot.x, zoom, nextZoom) + pan.x,
+                    ComicZoomRules.anchoredOffset(offset.y, pivot.y, zoom, nextZoom) + pan.y
+                )
+                offset = clampOffset(nextOffset, nextZoom)
+                zoom = nextZoom
+            }
             Box(Modifier.fillMaxSize().clipToBounds()
-                .pointerInput(page, rtl, taps, smartNavigation, pages, widthFit, contentWidth, contentHeight, vw, vh) {
-                    detectTapGestures(onDoubleTap = {
+                .pointerInput(page, rtl, taps, smartNavigation, pages, fitMode, contentWidth, contentHeight, vw, vh) {
+                    detectTapGestures(onDoubleTap = { point ->
                         needsInitialAnchor = false
-                        zoom = if (zoom > 1f) 1f else 2.5f
-                        offset = Offset.Zero
+                        applyZoom(if (zoom > 1f) 1f else 2.5f, point)
                     }, onTap = { p ->
                         val direction = ComicReadingRules.tapDirection(p.x / size.width, rtl)
                         if (!taps || direction == 0) controls = !controls
@@ -240,7 +272,7 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
                         else move(direction)
                     })
                 }
-                .pointerInput(page, rtl, swipes, smartNavigation, pages, widthFit, contentWidth, contentHeight, vw, vh) {
+                .pointerInput(page, rtl, swipes, smartNavigation, pages, fitMode, contentWidth, contentHeight, vw, vh) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
                         val startOffset = offset
@@ -256,8 +288,12 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
                             if (multi || drag.getDistance() > viewConfiguration.touchSlop) moved = true
                             if (moved) {
                                 needsInitialAnchor = false
-                                if (multi) zoom = (zoom * event.calculateZoom()).coerceIn(1f, 5f)
-                                offset = clampOffset(offset + pan, zoom)
+                                val centroid = event.calculateCentroid(useCurrent = false)
+                                if (multi && centroid.x.isFinite() && centroid.y.isFinite()) {
+                                    applyZoom(zoom * event.calculateZoom(), centroid, pan)
+                                } else {
+                                    offset = clampOffset(offset + pan, zoom)
+                                }
                                 event.changes.forEach { it.consume() }
                             }
                         } while (event.changes.any { it.pressed })
@@ -279,11 +315,11 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
                     verticalAlignment = Alignment.CenterVertically) {
                     ComicReadingRules.visualPages(pages, rtl).forEach { i ->
                         key(i) {
-                            val ratio = ratios[i] ?: 0.67f
-                            val height = if (widthFit) (if (pages.size == 1) contentWidth else cellWidth) / ratio else
-                                ComicReadingRules.fittedSize(cellWidth, vh, ratio, false).second
-                            ComicImage(cache, i, Modifier.weight(1f).height(with(density) { height.coerceAtLeast(1f).toDp() }),
-                                side = side, fit = if (widthFit) ContentScale.FillWidth else ContentScale.Fit,
+                            val dimensions = fitted.getValue(i)
+                            ComicImage(cache, i, Modifier
+                                .width(with(density) { (dimensions.first * canvasScale).coerceAtLeast(1f).toDp() })
+                                .height(with(density) { (dimensions.second * canvasScale).coerceAtLeast(1f).toDp() }),
+                                side = renderSide, fit = ContentScale.Fit,
                                 paper = paper, contrast = contrast, reportRatio = { ratios[i] = it })
                         }
                     }
@@ -308,7 +344,7 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                         TextButton(onClick = { move(-1) }, enabled = page > 0 && (layout == "Scroll" || groupIndex > 0)) { Text("Prev") }
                         TextButton(onClick = { dialog = "Pages" }) { Text("Pages") }
-                        TextButton(onClick = { widthFit = !widthFit }) { Text(if (widthFit) "Width" else "Fit") }
+                        TextButton(onClick = { fitMode = ComicZoomRules.nextFit(fitMode) }, enabled = layout != "Scroll", modifier = Modifier.semantics { contentDescription = "Change image fit mode" }) { Text(fitMode) }
                         TextButton(onClick = { dialog = "Settings" }) { Text(layout) }
                         TextButton(onClick = { move(1) }, enabled = if (layout == "Scroll") page < book.spine.lastIndex else groupIndex < groups.lastIndex) { Text("Next") }
                     }
@@ -331,6 +367,20 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
                 Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(swipes, { swipes = it }); Text("Swipe navigation") }
                 Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(smartNavigation, { smartNavigation = it }); Text("Smart navigation") }
                 Text("Edge taps and swipes at an image boundary move through zoomed or tall artwork before changing pages. Center tap shows controls.", style = MaterialTheme.typography.bodySmall)
+                Text("Image fit")
+                ComicZoomRules.fits.forEach { mode ->
+                    Row(Modifier.fillMaxWidth().clickable { fitMode = mode }, verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(fitMode == mode, { fitMode = mode }); Text("Fit " + mode.lowercase())
+                    }
+                }
+                Text("Image detail")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(enhancedDetail, { enhancedDetail = it }, enabled = budgetMiB >= ComicZoomRules.MIN_DETAIL_BUDGET_MIB)
+                    Text("Enhanced detail when zoomed")
+                }
+                Text(if (budgetMiB >= ComicZoomRules.MIN_DETAIL_BUDGET_MIB)
+                    "Single pages can load more source detail when zoomed. Memory and source resolution limits still apply."
+                    else "Enhanced detail is unavailable with this device's comic memory budget.", style = MaterialTheme.typography.bodySmall)
                 Text("GoblinPaper")
                 listOf("Original", "Carta", "Kaleido").forEach { mode -> Row(verticalAlignment = Alignment.CenterVertically) { RadioButton(paper == mode, { paper = mode }); Text(mode) } }
                 Text("Contrast")

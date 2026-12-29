@@ -26,6 +26,17 @@ class BackupPreferencesTest {
         assertEquals(locator(.9), BackupPreferences.plan(emptyMap<String, Any>(), incoming)[key])
     }
 
+    @Test fun comicFitAndDetailPreferencesRoundTripAndValidate() {
+        val fit = "comicOptions:$book:fitMode"
+        val detail = "comicOptions:$book:enhancedDetail"
+        val incoming = BackupPreferences.export(mapOf(fit to "Height", detail to false))
+        val restored = BackupPreferences.plan(emptyMap<String, Any>(), incoming)
+        assertEquals("Height", restored[fit])
+        assertEquals(false, restored[detail])
+        assertFalse(BackupPreferences.plan(mapOf(fit to "Page"), incoming).containsKey(fit))
+        assertFalse(BackupPreferences.plan(emptyMap<String, Any>(), JSONObject().put(fit, "Invalid")).containsKey(fit))
+    }
+
     @Test fun rejectsMalformedLocatorBeforeAnyWrites() {
         assertTrue(BackupPreferences.validLocator(locator(.5)))
         assertFalse(BackupPreferences.validLocator(locator(1.1)))

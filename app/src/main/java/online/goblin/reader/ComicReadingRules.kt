@@ -4,7 +4,7 @@ internal object ComicReadingRules {
     val layouts = listOf("Auto", "Single", "Spread", "Scroll")
     val papers = listOf("Original", "Carta", "Kaleido")
     const val MAX_PIXELS = 6_000_000L
-    const val MAX_SIDE = 3072
+    const val MAX_SIDE = 4096
     const val MAX_SOURCE_SIDE = 100_000
 
     /** Fixed reading groups make next/previous reversible. The cover is always separate
