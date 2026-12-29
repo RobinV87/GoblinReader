@@ -67,6 +67,45 @@ internal class KavitaClient(raw: String) {
         token = JSONObject(json("Plugin/authenticate?apiKey=" + encoded + "&pluginName=GoblinReader", JSONObject())).getString("token")
         require(token.isNotBlank()) { "Kavita returned an empty token" }
     }
+    val canStream get() = token.isNotBlank() && authKey.isNotBlank()
+
+    fun streamInfo(id: Int): KavitaChapter {
+        check(canStream) { "Connect with a Kavita auth key to stream comics" }
+        require(id > 0)
+        return KavitaChapter.parse(id, JSONObject(json("Reader/chapter-info?chapterId=$id")))
+    }
+
+    fun streamIdentity(id: Int): String {
+        check(canStream)
+        return KavitaStreamRules.identity(base, authKey, id)
+    }
+
+    fun image(id: Int, page: Int, target: File) {
+        check(canStream)
+        require(id > 0 && page >= 0)
+        // The image API declares apiKey as a query parameter on some versions.
+        // Authenticated headers are also supplied; never follow redirects.
+        val encoded = java.net.URLEncoder.encode(authKey, "UTF-8")
+        request("Reader/image?chapterId=$id&page=$page&apiKey=$encoded") { input ->
+            target.outputStream().use { Books.copyBounded(input, it, KavitaStreamRules.MAX_PAGE_BYTES) }
+        }
+        require(target.length() > 0) { "Kavita returned an empty page" }
+    }
+
+    fun readPosition(chapter: KavitaChapter): Int {
+        val progress = JSONObject(json("Reader/get-progress?chapterId=" + chapter.id))
+        return progress.getInt("pageNum").coerceIn(0, chapter.pages - 1)
+    }
+
+    fun syncPosition(chapter: KavitaChapter, page: Int) {
+        check(canStream)
+        val payload = JSONObject().put("chapterId", chapter.id).put("volumeId", chapter.volumeId)
+            .put("seriesId", chapter.seriesId).put("libraryId", chapter.libraryId)
+            .put("pageNum", page.coerceIn(0, chapter.pages - 1))
+            .put("lastModifiedUtc", java.time.Instant.now().toString())
+        request("Reader/progress", payload) { Unit }
+    }
+
     fun libraries() = JSONArray(json("Library/libraries"))
     fun series(id: Int) = JSONArray(json("Series?libraryId=" + id, JSONObject()))
     fun volumes(id: Int) = JSONArray(json("Series/volumes?seriesId=" + id))
@@ -81,11 +120,12 @@ private fun JSONArray.rows(kind: String): List<KavitaRow> = (0 until length()).m
 }
 
 @Composable
-fun ServerLibrary(context: Context, directory: File, imported: suspend () -> Unit, open: (Publication) -> Unit) {
+internal fun ServerLibrary(context: Context, directory: File, imported: suspend () -> Unit, open: (Publication) -> Unit,
+                           openStream: (KavitaStream) -> Unit) {
     var mode by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Kavita") }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Bring your own library", style = MaterialTheme.typography.titleLarge.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Serif))
-        Text("Browse your own servers. Download books to read offline.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        Text("Browse your own servers. Stream comics from Kavita or download for offline reading.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("Kavita" to "Media server", "SMB" to "Network share").forEach { (label, detail) ->
                 FilterChip(selected = mode == label, onClick = { mode = label }, modifier = Modifier.weight(1f),
@@ -98,13 +138,14 @@ fun ServerLibrary(context: Context, directory: File, imported: suspend () -> Uni
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Box(Modifier.weight(1f)) {
             if (mode == "SMB") NetworkLibrary(context, directory, imported)
-            else KavitaLibrary(context, directory, imported, open)
+            else KavitaLibrary(context, directory, imported, open, openStream)
         }
     }
 }
 
 @Composable
-private fun KavitaLibrary(context: Context, directory: File, imported: suspend () -> Unit, open: (Publication) -> Unit) {
+private fun KavitaLibrary(context: Context, directory: File, imported: suspend () -> Unit, open: (Publication) -> Unit,
+                          openStream: (KavitaStream) -> Unit) {
     val prefs = remember { context.getSharedPreferences("kavita_connection", Context.MODE_PRIVATE) }
     var url by remember { mutableStateOf(prefs.getString("url", "").orEmpty()) }
     var user by remember { mutableStateOf(prefs.getString("user", "").orEmpty()) }
@@ -159,6 +200,13 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
             Card(Modifier.fillMaxWidth()) {
                 Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Column(Modifier.weight(1f)) { Text(row.title); Text(row.kind, style = MaterialTheme.typography.labelSmall) }
+                    Column(horizontalAlignment = androidx.compose.ui.Alignment.End) {
+                    if (row.kind == "Chapter" && client?.canStream == true) FilledTonalButton(enabled = !busy, onClick = { run {
+                        val api = client ?: error("Not connected")
+                        status = "Opening " + row.title
+                        val stream = withContext(Dispatchers.IO) { KavitaStream.open(context, api, row.id, row.title) }
+                        openStream(stream)
+                    } }) { Text("Stream comic") }
                     Button(enabled = !busy, onClick = { run {
                         val api = client ?: error("Not connected")
                         if (row.kind == "Chapter") {
@@ -179,6 +227,7 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
                             history = history + listOf(rows); rows = next; query = ""; status = row.title + " · " + rows.size + " items"
                         }
                     } }) { Text(if (row.kind == "Chapter") "Download & read" else "Browse") }
+                    }
                 }
             }
         }

@@ -133,7 +133,8 @@ internal fun ComicBottomBar(page: Int, count: Int, visiblePages: List<Int>, layo
                             onPrevious: () -> Unit, onNext: () -> Unit, onJump: (Int) -> Unit,
                             onPages: () -> Unit, onFit: () -> Unit, onLayout: () -> Unit,
                             onResetZoom: () -> Unit, modifier: Modifier = Modifier,
-                            nextIssueTitle: String? = null, onNextIssue: (() -> Unit)? = null) {
+                            nextIssueTitle: String? = null, onNextIssue: (() -> Unit)? = null,
+                            onSyncProgress: (() -> Unit)? = null, syncing: Boolean = false) {
     ComicTheme {
         // Preview only while dragging; do not decode or persist intermediate pages.
         var scrub by remember(page, count) { mutableStateOf<Float?>(null) }
@@ -164,6 +165,10 @@ internal fun ComicBottomBar(page: Int, count: Int, visiblePages: List<Int>, layo
                             Text(layout, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         ComicIconButton(ComicGlyph.NEXT, "Next page", onNext, canNext)
+                    }
+                    if (onSyncProgress != null) TextButton(onClick = onSyncProgress, enabled = !syncing,
+                        modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                        Text(if (syncing) "Syncing to Kavita…" else "Sync position to Kavita")
                     }
                     if (nextIssueTitle != null && onNextIssue != null) FilledTonalButton(onClick = onNextIssue, modifier = Modifier.fillMaxWidth()) {
                         Text("Next available issue · $nextIssueTitle", maxLines = 1, overflow = TextOverflow.Ellipsis)

@@ -52,6 +52,8 @@ class MainActivity : ComponentActivity() {
             var addedTimes by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
             var removeBook by remember { mutableStateOf<Publication?>(null) }
             var comicId by rememberSaveable { mutableStateOf<String?>(null) }
+            // Live credentials and streaming sessions are never saved in instance state.
+            var streamedComic by remember { mutableStateOf<KavitaStream?>(null) }
             var error by remember { mutableStateOf("") }
             var busy by remember { mutableStateOf(false) }
             var fullBackup by rememberSaveable { mutableStateOf(true) }
@@ -342,7 +344,29 @@ class MainActivity : ComponentActivity() {
                 }
                 removeBook?.let { book -> AlertDialog(onDismissRequest = { removeBook = null }, title = { Text("Remove publication?") }, text = { Text("Remove " + book.title + " from this device? Server and original files are untouched. Reading progress is retained.") }, confirmButton = { TextButton(onClick = { removeBook = null; scope.launch { try { withContext(Dispatchers.IO) { val file = File(directory, book.id + if (book.comic) ".cbz" else ".epub"); check(!file.exists() || file.delete()) { "Cannot remove publication" }; File(cacheDir, "epub-covers-v1/" + book.id + ".png").delete() }; refresh() } catch (e: Exception) { error = e.message ?: "Removal failed" } } }) { Text("Remove") } }, dismissButton = { TextButton(onClick = { removeBook = null }) { Text("Cancel") } }) }
                 val activeComic = displayBooks.firstOrNull { it.comic && it.id == comicId }
-                if (activeComic != null) key(activeComic.id) {
+                val stream = streamedComic
+                if (stream != null) key(stream.book.id) {
+                    var syncing by remember(stream) { mutableStateOf(false) }
+                    val syncScope = rememberCoroutineScope()
+                    ReadingRoomTheme("night") {
+                        ComicReader(null, stream.book, stream.initialPage, stream::saveLocal, { streamedComic = null },
+                            remoteSource = stream.source, syncing = syncing,
+                            onSyncProgress = { page ->
+                                if (!syncing) {
+                                    syncing = true
+                                    syncScope.launch {
+                                        try {
+                                            withContext(Dispatchers.IO) { stream.sync(page) }
+                                            android.widget.Toast.makeText(this@MainActivity, "Kavita position synced", android.widget.Toast.LENGTH_SHORT).show()
+                                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                                        catch (_: Exception) {
+                                            android.widget.Toast.makeText(this@MainActivity, "Sync failed. Local position retained.", android.widget.Toast.LENGTH_LONG).show()
+                                        } finally { syncing = false }
+                                    }
+                                }
+                            })
+                    }
+                } else if (activeComic != null) key(activeComic.id) {
                     ReadingRoomTheme("night") {
                         val nextIssue = remember(libraryItems, activeComic.id) { ComicShelfRules.next(libraryItems, activeComic.id) }
                         ComicReader(File(directory, "${activeComic.id}.cbz"), activeComic, prefs.getInt("comicPage:${activeComic.id}", 0),
@@ -385,7 +409,7 @@ class MainActivity : ComponentActivity() {
                             1 -> LibraryBrowser(libraryItems, organisation, prefs, query, busy, ::changeOrganisation,
                                 cover = { book, modifier -> Cover(book, modifier) }, open = { open(it) }, remove = { removeBook = it },
                                 modifier = Modifier.weight(1f))
-                            3 -> ServerLibrary(this@MainActivity, directory, { refresh() }, { open(it) })
+                            3 -> ServerLibrary(this@MainActivity, directory, { refresh() }, { open(it) }, { streamedComic = it })
                             else -> RoomSettingsPage(Modifier.weight(1f)) {
                                 SettingsGroup("Appearance") {
                                     SettingsAppearance(appearance, !busy) { value ->
