@@ -7,7 +7,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -25,15 +24,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.flow.collect
 import java.io.File
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 private fun comicPaperFilter(mode: String, contrast: Float): ColorFilter? {
     if (mode == "Original" && contrast == 1f) return null
@@ -107,7 +103,15 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
     var brightness by remember(book.id) { mutableFloatStateOf(prefs.getFloat(prefix + "brightness", -1f).takeIf { it == -1f || it in 0.05f..1f } ?: -1f) }
     var marks by remember(book.id) { mutableStateOf(prefs.getStringSet(prefix + "marks", emptySet()).orEmpty().mapNotNull { it.toIntOrNull()?.takeIf { page -> page in book.spine.indices } }.toSet()) }
     var separateCover by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "cover", true)) }
-    var controls by rememberSaveable(book.id) { mutableStateOf(true) }
+    var controls by rememberSaveable(book.id) { mutableStateOf(false) }
+    var showHint by rememberSaveable(book.id) { mutableStateOf(!prefs.getBoolean("comicImmersiveHintSeen", false)) }
+    LaunchedEffect(book.id, controls) {
+        if (showHint) {
+            if (!controls) kotlinx.coroutines.delay(3500L)
+            showHint = false
+            prefs.edit().putBoolean("comicImmersiveHintSeen", true).apply()
+        }
+    }
     var scrollTarget by remember { mutableStateOf<Int?>(null) }
     val ratios = remember(book.id) { mutableStateMapOf<Int, Float>() }
     DisposableEffect(cache) { onDispose { cache.close() } }
@@ -124,11 +128,11 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
             }
         }
     }
-    LaunchedEffect(controls, window) {
+    LaunchedEffect(window) {
         window?.let {
             val controller = WindowCompat.getInsetsController(it, it.decorView)
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            if (controls) controller.show(WindowInsetsCompat.Type.systemBars()) else controller.hide(WindowInsetsCompat.Type.systemBars())
+            controller.hide(WindowInsetsCompat.Type.systemBars())
         }
     }
     LaunchedEffect(layout, rtl, fitMode, taps, swipes, brightness, marks, paper, contrast, separateCover, smartNavigation, enhancedDetail) {
@@ -327,81 +331,62 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
             }
         }
         if (controls) {
-            Surface(Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding(), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { exit() }) { Text("Back") }
-                    Text(book.title, Modifier.weight(1f), maxLines = 1, color = Color.White)
-                    TextButton(onClick = { marks = if (page in marks) marks - page else marks + page }, modifier = Modifier.semantics { contentDescription = if (page in marks) "Remove page bookmark" else "Bookmark page" }) { Text(if (page in marks) "★" else "☆") }
-                    TextButton(onClick = { dialog = "Settings" }) { Text("Settings") }
-                }
-            }
-            Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding(), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)) {
-                Column(Modifier.padding(horizontal = 12.dp)) {
-                    val shown = if (layout != "Scroll" && pages.size > 1) "${pages.first() + 1}–${pages.last() + 1}" else "${page + 1}"
-                    val visibleEnd = if (layout == "Scroll") page else pages.last()
-                    Text("Page $shown / ${book.spine.size} · ${(visibleEnd + 1) * 100 / book.spine.size}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (book.spine.size > 1) Slider(value = page.toFloat(), onValueChange = { jump(it.roundToInt()) }, valueRange = 0f..book.spine.lastIndex.toFloat())
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        TextButton(onClick = { move(-1) }, enabled = page > 0 && (layout == "Scroll" || groupIndex > 0)) { Text("Prev") }
-                        TextButton(onClick = { dialog = "Pages" }) { Text("Pages") }
-                        TextButton(onClick = { fitMode = ComicZoomRules.nextFit(fitMode) }, enabled = layout != "Scroll", modifier = Modifier.semantics { contentDescription = "Change image fit mode" }) { Text(fitMode) }
-                        TextButton(onClick = { dialog = "Settings" }) { Text(layout) }
-                        TextButton(onClick = { move(1) }, enabled = if (layout == "Scroll") page < book.spine.lastIndex else groupIndex < groups.lastIndex) { Text("Next") }
-                    }
-                }
+            ComicTopBar(
+                title = book.title,
+                bookmarked = page in marks,
+                onBack = { exit() },
+                onBookmark = { marks = if (page in marks) marks - page else marks + page },
+                onSettings = { dialog = "Settings" },
+                onHide = { controls = false },
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
+            ComicBottomBar(
+                page = page, count = book.spine.size,
+                visiblePages = if (layout == "Scroll") listOf(page) else pages,
+                layout = layout, fit = fitMode, zoom = zoom,
+                canPrevious = if (layout == "Scroll") page > 0 else groupIndex > 0,
+                canNext = if (layout == "Scroll") page < book.spine.lastIndex else groupIndex < groups.lastIndex,
+                onPrevious = { move(-1) }, onNext = { move(1) },
+                onJump = { jump(it, if (it < page) -1 else 1) },
+                onPages = { dialog = "Pages" },
+                onFit = { fitMode = ComicZoomRules.nextFit(fitMode) },
+                onLayout = { dialog = "Settings" },
+                onResetZoom = { zoom = 1f; offset = Offset.Zero },
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
+        } else if (showHint) {
+            Surface(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(24.dp),
+                color = Color(0xE6222528), contentColor = Color.White, shape = MaterialTheme.shapes.large) {
+                Text("Tap the center for comic controls", Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    style = MaterialTheme.typography.bodyMedium)
             }
         }
     }
-    if (dialog == "Settings") AlertDialog(onDismissRequest = { dialog = "" }, title = { Text("Comic controls") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                listOf("Auto", "Single", "Spread", "Scroll").forEach { mode ->
-                    Row(Modifier.fillMaxWidth().clickable { layout = mode }, verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(selected = layout == mode, onClick = { layout = mode }); Text(mode)
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(rtl, { rtl = it }); Text("Right-to-left manga") }
-                Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(separateCover, { separateCover = it }); Text("Keep first page separate") }
-                Text("Declared double-page images are displayed alone.", style = MaterialTheme.typography.bodySmall)
-                Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(taps, { taps = it }); Text("Tap zones") }
-                Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(swipes, { swipes = it }); Text("Swipe navigation") }
-                Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(smartNavigation, { smartNavigation = it }); Text("Smart navigation") }
-                Text("Edge taps and swipes at an image boundary move through zoomed or tall artwork before changing pages. Center tap shows controls.", style = MaterialTheme.typography.bodySmall)
-                Text("Image fit")
-                ComicZoomRules.fits.forEach { mode ->
-                    Row(Modifier.fillMaxWidth().clickable { fitMode = mode }, verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(fitMode == mode, { fitMode = mode }); Text("Fit " + mode.lowercase())
-                    }
-                }
-                Text("Image detail")
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(enhancedDetail, { enhancedDetail = it }, enabled = budgetMiB >= ComicZoomRules.MIN_DETAIL_BUDGET_MIB)
-                    Text("Enhanced detail when zoomed")
-                }
-                Text(if (budgetMiB >= ComicZoomRules.MIN_DETAIL_BUDGET_MIB)
-                    "Single pages can load more source detail when zoomed. Memory and source resolution limits still apply."
-                    else "Enhanced detail is unavailable with this device's comic memory budget.", style = MaterialTheme.typography.bodySmall)
-                Text("GoblinPaper")
-                listOf("Original", "Carta", "Kaleido").forEach { mode -> Row(verticalAlignment = Alignment.CenterVertically) { RadioButton(paper == mode, { paper = mode }); Text(mode) } }
-                Text("Contrast")
-                Slider(value = contrast, onValueChange = { contrast = it }, valueRange = 0.7f..1.4f)
-                Text("Brightness")
-                Slider(value = if (brightness < 0) 0.5f else brightness, onValueChange = { brightness = it }, valueRange = 0.05f..1f)
-                TextButton(onClick = { brightness = -1f }) { Text("System brightness") }
-                TextButton(onClick = { dialog = "Bookmarks" }) { Text("Bookmarks") }
-            }
-        }, confirmButton = { TextButton(onClick = { dialog = "" }) { Text("Done") } })
-    if (dialog == "Pages" || dialog == "Bookmarks") AlertDialog(onDismissRequest = { dialog = "" }, title = { Text(dialog) },
-        text = {
-            val indices = if (dialog == "Bookmarks") marks.sorted().filter { it in book.spine.indices } else book.spine.indices.toList()
-            LazyVerticalGrid(columns = GridCells.Adaptive(80.dp), modifier = Modifier.height(360.dp), verticalArrangement = Arrangement.spacedBy(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(indices.size) { n ->
-                    val i = indices[n]
-                    Column(Modifier.clickable { jump(i); dialog = "" }) {
-                        ComicImage(cache, i, Modifier.fillMaxWidth().height(100.dp), side = 256)
-                        Text("${i + 1}" + if (i in marks) " ★" else "")
-                    }
-                }
-            }
-        }, confirmButton = { TextButton(onClick = { dialog = "" }) { Text("Close") } })
+    if (dialog == "Settings") {
+        ComicSettingsDialog(
+            layout = layout, onLayout = { layout = it },
+            rtl = rtl, onRtl = { rtl = it },
+            separateCover = separateCover, onCover = { separateCover = it },
+            taps = taps, onTaps = { taps = it },
+            swipes = swipes, onSwipes = { swipes = it },
+            smartNavigation = smartNavigation, onSmartNavigation = { smartNavigation = it },
+            fit = fitMode, onFit = { fitMode = it },
+            enhancedDetail = enhancedDetail, onDetail = { enhancedDetail = it },
+            detailAvailable = budgetMiB >= ComicZoomRules.MIN_DETAIL_BUDGET_MIB,
+            paper = paper, onPaper = { paper = it },
+            contrast = contrast, onContrast = { contrast = it },
+            brightness = brightness, onBrightness = { brightness = it },
+            onBookmarks = { dialog = "Bookmarks" },
+            onClose = { dialog = "" }
+        )
+    }
+    if (dialog == "Pages" || dialog == "Bookmarks") {
+        ComicPagesDialog(
+            count = book.spine.size, page = page, marks = marks,
+            bookmarksOnly = dialog == "Bookmarks",
+            onFilter = { dialog = if (it) "Bookmarks" else "Pages" },
+            onJump = { jump(it, if (it < page) -1 else 1); dialog = ""; controls = false },
+            onClose = { dialog = "" }
+        ) { i, modifier -> ComicImage(cache, i, modifier, side = 256) }
+    }
 }
