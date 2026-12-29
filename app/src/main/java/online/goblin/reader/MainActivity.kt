@@ -375,56 +375,66 @@ class MainActivity : ComponentActivity() {
                                 cover = { book, modifier -> Cover(book, modifier) }, open = { open(it) },
                                 library = { query = ""; tab = 1 }, importBook = { picker.launch(arrayOf("*/*")) },
                                 sources = { tab = 3 }, vocabulary = { startActivity(Intent(this@MainActivity, VocabularyActivity::class.java)) },
-                                 showSenseShortcut = showSenseHome, senseStatus = senseHomeStatus, onSense = { showSenseDialog = true })
+                                 showSenseShortcut = showSenseHome, senseStatus = senseHomeStatus, onSense = { showSenseDialog = true },
+                                 onSupport = { openReaderSupport(this@MainActivity) })
                             1 -> LibraryBrowser(libraryItems, organisation, prefs, query, busy, ::changeOrganisation,
                                 cover = { book, modifier -> Cover(book, modifier) }, open = { open(it) }, remove = { removeBook = it },
                                 modifier = Modifier.weight(1f))
                             3 -> ServerLibrary(this@MainActivity, directory, { refresh() }, { open(it) })
-                            else -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                RoomSection("Appearance")
-                                Text("Library appearance is independent of book paper and Midnight mode.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf("night" to "Night", "paper" to "Paper", "system" to "System").forEach { (value, label) ->
-                                        FilterChip(selected = appearance == value, onClick = { appearance = value; prefs.edit().putString("roomAppearance", value).apply() }, label = { Text(label) })
+                            else -> RoomSettingsPage(Modifier.weight(1f)) {
+                                SettingsGroup("Appearance") {
+                                    SettingsAppearance(appearance, !busy) { value ->
+                                        appearance = value
+                                        prefs.edit().putString("roomAppearance", value).apply()
                                     }
                                 }
-                                RoomSection("Reading intelligence")
-                                TextButton(enabled = !busy, onClick = { showSenseDialog = true }, modifier = Modifier.testTag("open-sense-settings")) { Text("GoblinSense · optional") }
-                                RoomSection("Your library")
-                                Text("Local library · ${library.size} publications")
-                                HorizontalDivider()
-                                RoomSection("GoblinSync")
-                                if (readerSyncAvailable()) {
-                                    Text("Choose local folders, SMB or HTTPS WebDAV NAS, Google Drive or a self-hosted vault for metadata backups. Local, NAS and standard Drive backups need no recovery code. Book and comic files use the portable ZIP option below.")
-                                    Button(modifier = Modifier.testTag("open-goblinsync"), enabled = !busy, onClick = { openReaderSync(this@MainActivity) }) {
-                                        Text("Open GoblinSync vault")
+                                SettingsGroup("Reading companion") {
+                                    SettingsAction("GoblinSense · optional", "Private reading intelligence and shortcut preferences",
+                                        modifier = Modifier.testTag("open-sense-settings"), enabled = !busy) { showSenseDialog = true }
+                                    SettingsRule()
+                                    SettingsAction("My vocabulary", "Your saved words", enabled = !busy) {
+                                        startActivity(Intent(this@MainActivity, VocabularyActivity::class.java))
                                     }
-                                } else {
-                                    Text("Scheduled folder backups and vaults require the engine-enabled release. Portable local ZIP backups below work without GoblinSync.")
+                                    SettingsRule()
+                                    SettingsAction("Custom dictionaries", "Manage dictionaries on this device", enabled = !busy) {
+                                        startActivity(Intent(this@MainActivity, CustomDictionaryActivity::class.java))
+                                    }
                                 }
-                                HorizontalDivider()
-                                OutlinedButton(enabled = !busy, onClick = { startActivity(Intent(this@MainActivity, VocabularyActivity::class.java)) }) { Text("My vocabulary") }
-                                OutlinedButton(enabled = !busy, onClick = { startActivity(Intent(this@MainActivity, CustomDictionaryActivity::class.java)) }) { Text("Custom dictionaries") }
-                                RoomSection("Portable local backup")
-                                Text("No account required. Save a verified ZIP to your own storage. Archives are not encrypted; keep a copy off-device.")
-                                Button(enabled = !busy, onClick = {
-                                    fullBackup = false
-                                    backupPicker.launch("GoblinReader-metadata-${System.currentTimeMillis()}.zip")
-                                }) { Text("Export metadata backup") }
-                                Button(enabled = !busy, onClick = {
-                                    fullBackup = true
-                                    backupPicker.launch("GoblinReader-library-${System.currentTimeMillis()}.zip")
-                                }) { Text("Export full library backup") }
-                                OutlinedButton(enabled = !busy, onClick = { restorePicker.launch(arrayOf("application/zip", "application/octet-stream")) }) { Text("Restore ZIP backup") }
-                                HorizontalDivider()
-                                RoomSection("About & updates")
-                                Text("Installed version: " + packageManager.getPackageInfo(packageName, 0).versionName.orEmpty())
-                                Text(updateStatus)
-                                TextButton(onClick = { scope.launch { checkUpdate() } }) { Text("Check for updates") }
-                                update?.let { release ->
-                                    Text(release.optString("tag_name"), style = MaterialTheme.typography.titleMedium)
-                                    Button(enabled = !busy, onClick = {
-                                        if (!packageManager.canRequestPackageInstalls()) {
+                                SettingsGroup("Library & recovery") {
+                                    SettingsNote("Local library · ${library.size} publications")
+                                    SettingsRule()
+                                    if (readerSyncAvailable()) {
+                                        SettingsAction("Open GoblinSync vault", "Local folders, NAS, Google Drive or self-hosted metadata backup",
+                                            modifier = Modifier.testTag("open-goblinsync"), enabled = !busy) { openReaderSync(this@MainActivity) }
+                                        SettingsNote("Local, NAS and standard Drive backups need no recovery code. Use portable ZIP below for book and comic files.")
+                                    } else {
+                                        SettingsNote("Scheduled folder backups and vaults require the engine-enabled release. Portable local ZIP backups below work without GoblinSync.")
+                                    }
+                                    SettingsRule()
+                                    SettingsAction("Export metadata backup", "Reading information and personal records", enabled = !busy) {
+                                        fullBackup = false
+                                        backupPicker.launch("GoblinReader-metadata-${System.currentTimeMillis()}.zip")
+                                    }
+                                    SettingsRule()
+                                    SettingsAction("Export full library backup", "Include book and comic files", enabled = !busy) {
+                                        fullBackup = true
+                                        backupPicker.launch("GoblinReader-library-${System.currentTimeMillis()}.zip")
+                                    }
+                                    SettingsRule()
+                                    SettingsAction("Restore ZIP backup", "Review the archive before recovery", enabled = !busy) {
+                                        restorePicker.launch(arrayOf("application/zip", "application/octet-stream"))
+                                    }
+                                    SettingsNote("Portable ZIP archives are not encrypted. No account is required; keep an independent copy off-device.")
+                                }
+                                SettingsGroup("About & updates") {
+                                    SettingsNote("Installed version: " + packageManager.getPackageInfo(packageName, 0).versionName.orEmpty() + "\n" + updateStatus)
+                                    SettingsRule()
+                                    SettingsAction("Check for updates", enabled = !busy) { scope.launch { checkUpdate() } }
+                                    update?.let { release ->
+                                        SettingsRule()
+                                        SettingsNote(release.optString("tag_name"))
+                                        SettingsAction("Download update", "Verified APK · Android installation confirmation", enabled = !busy) {
+                                            if (!packageManager.canRequestPackageInstalls()) {
                                             startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, android.net.Uri.parse("package:" + packageName)))
                                             updateStatus = "Allow installation, then tap Download update again"
                                         } else {
@@ -442,9 +452,13 @@ class MainActivity : ComponentActivity() {
                                                 finally { busy = false }
                                             }
                                         }
-                                    }) { Text("Download update") }
-                                    Text(release.optString("body").take(4000), maxLines = 12)
-                                    TextButton(onClick = { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/RobinV87/GoblinReader/releases/latest"))) }) { Text("Open release page") }
+                                        }
+                                        SettingsNote(release.optString("body").take(4000))
+                                        SettingsRule()
+                                        SettingsAction("Open release page", enabled = !busy) {
+                                            startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/RobinV87/GoblinReader/releases/latest")))
+                                        }
+                                    }
                                 }
                             }
                         }

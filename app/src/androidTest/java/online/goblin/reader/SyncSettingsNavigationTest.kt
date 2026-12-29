@@ -18,6 +18,14 @@ class SyncSettingsNavigationTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
 
+    @Test fun groupedSettingsKeepCoreActionsDiscoverable() {
+        compose.onNodeWithTag("reader-tab-2").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("open-sense-settings").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("My vocabulary").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Restore ZIP backup").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Check for updates").performScrollTo().assertIsDisplayed()
+    }
+
     @Test fun settingsExposeVaultOrExplainStandaloneBuild() {
         // Compose semantics are the authoritative selectors for the library
         // screen; accessibility text can be merged with icon/selection state.
