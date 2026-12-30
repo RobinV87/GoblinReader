@@ -333,6 +333,13 @@ class MainActivity : ComponentActivity() {
             }
             val displayBooks = libraryItems.map { it.book.copy(title = it.title, author = it.author) }
             val last = remember(revision, displayBooks) { displayBooks.firstOrNull { it.id == prefs.getString("last", null) } }
+            val sparkEnabled = remember(revision) { prefs.getBoolean(StorySparkRules.PREFERENCE, false) }
+            val sparkAnchor = remember(revision, libraryItems, last?.id, sparkEnabled) {
+                val featured = denShelves(libraryItems, last?.id).featured
+                if (sparkEnabled && featured != null && !featured.book.comic && featured.status != "finished") {
+                    prefs.getString("locator:${featured.book.id}", null)?.let { StorySparkAnchor(featured.book.id, it) }
+                } else null
+            }
             var appearance by remember { mutableStateOf(prefs.getString("roomAppearance", "night") ?: "night") }
             ReadingRoomTheme(appearance) {
                 if (showSenseDialog) {
@@ -411,7 +418,7 @@ class MainActivity : ComponentActivity() {
                                 library = { query = ""; tab = 1 }, importBook = { picker.launch(arrayOf("*/*")) },
                                 sources = { tab = 3 }, vocabulary = { startActivity(Intent(this@MainActivity, VocabularyActivity::class.java)) },
                                  showSenseShortcut = showSenseHome, senseStatus = senseHomeStatus, onSense = { showSenseDialog = true },
-                                 onSupport = { openReaderSupport(this@MainActivity) })
+                                 onSupport = { openReaderSupport(this@MainActivity) }, sparkAnchor = sparkAnchor)
                             1 -> LibraryBrowser(libraryItems, organisation, prefs, query, busy, ::changeOrganisation,
                                 cover = { book, modifier -> Cover(book, modifier) }, open = { open(it) }, remove = { removeBook = it },
                                 modifier = Modifier.weight(1f))
@@ -435,6 +442,12 @@ class MainActivity : ComponentActivity() {
                                         if (privateWidget) "Privacy mode is on" else "Hide title, cover and progress on your home screen", enabled = !busy) {
                                         prefs.edit().putBoolean(ReadingWidget.PRIVATE_KEY, !privateWidget).apply()
                                         ReadingWidget.refresh(this@MainActivity)
+                                    }
+                                    SettingsRule()
+                                    SettingsAction(if (sparkEnabled) "Hide story reminders" else "Show story reminders",
+                                        if (sparkEnabled) "GoblinSpark · On · passages before your saved position" else "GoblinSpark · Off · reconnect with your current story",
+                                        modifier = Modifier.testTag("spark-toggle"), enabled = !busy) {
+                                        prefs.edit().putBoolean(StorySparkRules.PREFERENCE, !sparkEnabled).apply()
                                     }
                                     SettingsRule()
                                     SettingsAction("GoblinSense", "Optional reading preferences and shortcuts",
