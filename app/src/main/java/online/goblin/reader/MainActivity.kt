@@ -44,6 +44,10 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         senseUiRevision++
     }
+    override fun onPause() {
+        super.onPause()
+        ReadingWidget.refresh(this)
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
@@ -51,7 +55,7 @@ class MainActivity : ComponentActivity() {
             var libraryReady by remember { mutableStateOf(false) }
             var addedTimes by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
             var removeBook by remember { mutableStateOf<Publication?>(null) }
-            var comicId by rememberSaveable { mutableStateOf<String?>(null) }
+            var comicId by rememberSaveable { mutableStateOf<String?>(intent.getStringExtra(ReadingWidget.COMIC_EXTRA)?.takeIf { WidgetRules.validId(it) }) }
             // Live credentials and streaming sessions are never saved in instance state.
             var streamedComic by remember { mutableStateOf<KavitaStream?>(null) }
             var error by remember { mutableStateOf("") }
@@ -103,6 +107,7 @@ class MainActivity : ComponentActivity() {
                 }
                 library = result.first; addedTimes = result.second; organisation = result.third; libraryReady = true
                 if (comicId != null && library.none { it.comic && it.id == comicId }) comicId = null
+                ReadingWidget.refresh(this@MainActivity)
             }
             fun changeOrganisation(action: (LibraryOrganisation) -> LibraryOrganisation) {
                 if (busy) return
@@ -117,6 +122,7 @@ class MainActivity : ComponentActivity() {
             fun open(book: Publication, openSense: Boolean = false) {
                 if (busy) return
                 prefs.edit().putString("last", book.id).putLong("libraryRead:${book.id}", System.currentTimeMillis()).apply()
+                ReadingWidget.refresh(this@MainActivity)
                 if (book.comic) comicId = book.id else startActivity(Intent(this@MainActivity, ReaderActivity::class.java).putExtra("book_id", book.id).putExtra("open_sense", openSense))
             }
             var update by remember { mutableStateOf<JSONObject?>(null) }
@@ -418,6 +424,19 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                                 SettingsGroup("Reading tools") {
+                                    if (ReadingWidget.canPin(this@MainActivity)) {
+                                        SettingsAction("Add reading widget", "Resume your current book from your home screen", enabled = !busy) {
+                                            ReadingWidget.pin(this@MainActivity)
+                                        }
+                                        SettingsRule()
+                                    }
+                                    val privateWidget = remember(revision) { prefs.getBoolean(ReadingWidget.PRIVATE_KEY, false) }
+                                    SettingsAction(if (privateWidget) "Show book on widget" else "Hide book on widget",
+                                        if (privateWidget) "Privacy mode is on" else "Hide title, cover and progress on your home screen", enabled = !busy) {
+                                        prefs.edit().putBoolean(ReadingWidget.PRIVATE_KEY, !privateWidget).apply()
+                                        ReadingWidget.refresh(this@MainActivity)
+                                    }
+                                    SettingsRule()
                                     SettingsAction("GoblinSense", "Optional reading preferences and shortcuts",
                                         modifier = Modifier.testTag("open-sense-settings"), enabled = !busy) { showSenseDialog = true }
                                     SettingsRule()

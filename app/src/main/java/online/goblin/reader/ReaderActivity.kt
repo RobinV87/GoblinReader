@@ -5000,6 +5000,7 @@ class ReaderActivity : FragmentActivity() {
         midnightHandler.removeCallbacks(midnightCheck)
         (returnLocator ?: durableLocator)?.let { persistReadingPosition(it, sync = true) }
         sessions?.pause(); super.onPause()
+        ReadingWidget.refresh(this)
     }
 
     override fun onDestroy() {
