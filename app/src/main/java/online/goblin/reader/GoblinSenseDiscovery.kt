@@ -34,8 +34,8 @@ internal fun senseStatus(sense: GoblinSense): String = when {
 @Composable
 internal fun SenseHomeShortcut(status: String, busy: Boolean, onOpen: () -> Unit) {
     Surface(onClick = onOpen, enabled = !busy, modifier = Modifier.fillMaxWidth().testTag("sense-home-shortcut"),
-        shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainer) {
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+        shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surface) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f)) {
                 Text("GoblinSense", style = MaterialTheme.typography.titleSmall)

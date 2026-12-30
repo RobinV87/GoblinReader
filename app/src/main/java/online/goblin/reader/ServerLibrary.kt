@@ -124,12 +124,12 @@ internal fun ServerLibrary(context: Context, directory: File, imported: suspend 
                            openStream: (KavitaStream) -> Unit) {
     var mode by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Kavita") }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Bring your own library", style = MaterialTheme.typography.titleLarge.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Serif))
-        Text("Browse your own servers. Stream comics from Kavita or download for offline reading.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        Text("Connect to a library", style = MaterialTheme.typography.titleMedium)
+        Text("Stream from Kavita or import from a network share.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("Kavita" to "Media server", "SMB" to "Network share").forEach { (label, detail) ->
                 FilterChip(selected = mode == label, onClick = { mode = label }, modifier = Modifier.weight(1f),
-                    label = { Column(Modifier.padding(vertical = 6.dp)) {
+                    label = { Column(Modifier.padding(vertical = 2.dp)) {
                         Text(label, style = MaterialTheme.typography.titleSmall)
                         Text(detail, style = MaterialTheme.typography.labelSmall)
                     } })
@@ -178,8 +178,8 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
                 OutlinedTextField(user, { user = it }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(password, { password = it }, label = { Text("Password (not saved)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
-                Text("HTTP is allowed for private IPv4 servers only. Credentials travel unencrypted; use a trusted network or HTTPS.")
-                Button(enabled = !busy, onClick = { run {
+                Text("HTTP is allowed for private IPv4 servers only. Credentials travel unencrypted; use a trusted network or HTTPS.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
+                Button(enabled = !busy, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, onClick = { run {
                     val connected = withContext(Dispatchers.IO) { KavitaClient(url).also { if (useKey) it.loginKey(key) else it.login(user.trim(), password) } }
                     val result = withContext(Dispatchers.IO) { connected.libraries().rows("Library") }
                     client = connected; rows = result; history = emptyList(); password = ""; key = ""
@@ -193,7 +193,7 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
                 }
                 OutlinedTextField(query, { query = it }, label = { Text("Filter current list") }, modifier = Modifier.fillMaxWidth())
             }
-            Text(status)
+            Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
         items(rows.filter { it.title.contains(query, true) }) { row ->

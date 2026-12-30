@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LibraryBrowser(
     items: List<LibraryItem>,
@@ -154,8 +155,8 @@ internal fun LibraryBrowser(
         Text(if (listingGroups) "${groups.size} collections" else "${shown.size} publications" +
             if (group == LibraryGroup.FOLDERS && currentFolder == null && query.isBlank()) " · unfiled" else "",
             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        LazyVerticalGrid(columns = if (display == LibraryView.GRID) GridCells.Adaptive(128.dp) else GridCells.Fixed(1),
-            modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
+        LazyVerticalGrid(columns = if (display == LibraryView.GRID) GridCells.Adaptive(104.dp) else GridCells.Fixed(1),
+            modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(bottom = 16.dp)) {
             if (listingGroups) {
                 items(groups.entries.toList(), key = { "group:" + LibraryRules.key(it.key) }, span = { GridItemSpan(maxLineSpan) }) { entry ->
@@ -219,12 +220,11 @@ internal fun LibraryBrowser(
                             IconButton(enabled = !busy, onClick = { menuBook = item }, modifier = Modifier.size(48.dp).semantics { contentDescription = "Options for " + item.title }) { Text("⋮", style = MaterialTheme.typography.titleLarge) }
                         }
                     }
-                    if (display == LibraryView.GRID) Column(Modifier.padding(4.dp)) {
-                        Box {
-                            cover(book, Modifier.fillMaxWidth())
-                            Surface(Modifier.align(Alignment.TopEnd), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), shape = MaterialTheme.shapes.small) { actions() }
-                        }
-                        Spacer(Modifier.height(8.dp)); details()
+                    if (display == LibraryView.GRID) Column(Modifier.padding(2.dp)) {
+                        cover(book, Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(6.dp))
+                        details()
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { actions() }
                     } else Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (display == LibraryView.LIST) { cover(book, Modifier.width(54.dp)); Spacer(Modifier.width(10.dp)) }
                         Column(Modifier.weight(1f)) { details() }
@@ -242,14 +242,17 @@ internal fun LibraryBrowser(
     }
 
     menuBook?.let { item ->
-        AlertDialog(onDismissRequest = { menuBook = null }, title = { Text(item.title) }, text = {
-            Column {
-                TextButton(onClick = { menuBook = null; editing = item }) { Text("Edit library metadata") }
-                TextButton(onClick = { menuBook = null; selected = setOf(item.book.id); assign = true }) { Text("File in folders") }
-                TextButton(onClick = { menuBook = null; selecting = true; toggle(item.book.id) }) { Text("Select") }
-                TextButton(onClick = { menuBook = null; remove(item.book) }) { Text("Remove from device") }
+        ModalBottomSheet(onDismissRequest = { menuBook = null }) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
+                Text(item.title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(vertical = 12.dp))
+                HorizontalDivider()
+                ListItem(headlineContent = { Text("Edit metadata") }, modifier = Modifier.clickable { menuBook = null; editing = item })
+                ListItem(headlineContent = { Text("File in folders") }, modifier = Modifier.clickable { menuBook = null; selected = setOf(item.book.id); assign = true })
+                ListItem(headlineContent = { Text("Select") }, modifier = Modifier.clickable { menuBook = null; selecting = true; toggle(item.book.id) })
+                HorizontalDivider()
+                ListItem(headlineContent = { Text("Remove from device", color = MaterialTheme.colorScheme.error) }, modifier = Modifier.clickable { menuBook = null; remove(item.book) })
             }
-        }, confirmButton = { TextButton(onClick = { menuBook = null }) { Text("Close") } })
+        }
     }
     if (newFolder || editingFolder != null) {
         val original = editingFolder

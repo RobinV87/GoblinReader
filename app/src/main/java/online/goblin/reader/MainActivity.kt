@@ -385,7 +385,7 @@ class MainActivity : ComponentActivity() {
                     if (wide) RoomNavigation(tab, !busy, true) { tab = it }
                     Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = if (wide) 28.dp else 16.dp, vertical = 12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            RoomHeading(roomTabTitle(tab), if (tab == 0) "Your books. Your world." else null, Modifier.weight(1f))
+                            RoomHeading(roomTabTitle(tab), modifier = Modifier.weight(1f))
                             if (tab == 0 || tab == 1) TextButton(enabled = !busy, onClick = { picker.launch(arrayOf("*/*")) }) { Text("+ Import") }
                         }
                         if (update != null && tab != 2) TextButton(enabled = !busy, onClick = { tab = 2 }) { Text("Update available") }
@@ -396,8 +396,8 @@ class MainActivity : ComponentActivity() {
                                 TextButton(onClick = { error = "" }) { Text("Dismiss") }
                             }
                         }
-                        if (tab == 1) OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp), singleLine = true,
-                            label = { Text("Search library") }, placeholder = { Text("Title, author, genre or series") },
+                        if (tab == 1) OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), singleLine = true,
+                            shape = MaterialTheme.shapes.medium, label = { Text("Search library") }, placeholder = { Text("Title, author, genre or series") },
                             trailingIcon = { if (query.isNotBlank()) TextButton(onClick = { query = "" }) { Text("Clear") } })
                         when (tab) {
                             0 -> ReadingDen(libraryItems, last?.id, libraryReady, busy,
@@ -417,8 +417,8 @@ class MainActivity : ComponentActivity() {
                                         prefs.edit().putString("roomAppearance", value).apply()
                                     }
                                 }
-                                SettingsGroup("Reading companion") {
-                                    SettingsAction("GoblinSense · optional", "Private reading intelligence and shortcut preferences",
+                                SettingsGroup("Reading tools") {
+                                    SettingsAction("GoblinSense", "Optional reading preferences and shortcuts",
                                         modifier = Modifier.testTag("open-sense-settings"), enabled = !busy) { showSenseDialog = true }
                                     SettingsRule()
                                     SettingsAction("My vocabulary", "Your saved words", enabled = !busy) {
@@ -429,11 +429,11 @@ class MainActivity : ComponentActivity() {
                                         startActivity(Intent(this@MainActivity, CustomDictionaryActivity::class.java))
                                     }
                                 }
-                                SettingsGroup("Library & recovery") {
+                                SettingsGroup("Storage & backup") {
                                     SettingsNote("Local library · ${library.size} publications")
                                     SettingsRule()
                                     if (readerSyncAvailable()) {
-                                        SettingsAction("Open GoblinSync vault", "Local folders, NAS, Google Drive or self-hosted metadata backup",
+                                        SettingsAction("GoblinSync", "Local folders, NAS, Google Drive or self-hosted metadata backup",
                                             modifier = Modifier.testTag("open-goblinsync"), enabled = !busy) { openReaderSync(this@MainActivity) }
                                         SettingsNote("Local, NAS and standard Drive backups need no recovery code. Use portable ZIP below for book and comic files.")
                                     } else {
