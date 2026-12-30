@@ -27,10 +27,10 @@ internal object StoryMoodRules {
     private fun tagMatches(value: String, tag: String): Boolean =
         (" " + normal(value) + " ").contains(" " + tag + " ")
 
-    fun suggest(items: List<LibraryItem>, mood: StoryMood, featuredId: String?): List<StoryMoodMatch> {
+    fun suggest(items: List<LibraryItem>, mood: StoryMood, featuredId: String?, includeFinished: Boolean = false, excludedIds: Set<String> = emptySet()): List<StoryMoodMatch> {
         val epubs = items.filterNot { it.book.comic }.distinctBy { it.book.id }
-        val candidates = epubs.filter { it.status != "finished" }
-        val familiar = epubs.filter { it.status == "finished" || it.status == "reading" }
+        val candidates = epubs.filter { it.book.id !in excludedIds && (includeFinished || it.status != "finished") }
+        val familiar = epubs.filter { it.book.id !in excludedIds && (it.status == "finished" || it.status == "reading") }
         val matches = candidates.mapNotNull { item ->
             val reason = if (mood == StoryMood.FAMILIAR) {
                 val other = familiar.filter { it.book.id != item.book.id }

@@ -8,6 +8,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -31,8 +34,16 @@ internal fun StoryMoodShortcut(busy: Boolean, onOpen: () -> Unit) {
 internal fun StoryMoodDialog(items: List<LibraryItem>, featuredId: String?,
     cover: @Composable (Publication, Modifier) -> Unit, onDismiss: () -> Unit, onOpen: (Publication) -> Unit) {
     var mood by remember { mutableStateOf<StoryMood?>(null) }
-    val matches = remember(items, mood, featuredId) {
-        mood?.let { StoryMoodRules.suggest(items, it, featuredId) }.orEmpty()
+    val context = LocalContext.current
+    val catalogue by produceState<CatalogueResult?>(null, context) {
+        value = withContext(Dispatchers.IO) { CatalogueClient.read(context) }
+    }
+    var includeFinished by remember { mutableStateOf(false) }
+    var includeWishlist by remember { mutableStateOf(false) }
+    var openError by remember { mutableStateOf(false) }
+    val matches = remember(items, mood, featuredId, catalogue, includeFinished, includeWishlist) {
+        mood?.let { UnifiedMoodRules.suggest(items, catalogue?.books.orEmpty(), it, featuredId,
+            includeFinished, includeWishlist) }.orEmpty()
     }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -40,8 +51,24 @@ internal fun StoryMoodDialog(items: List<LibraryItem>, featuredId: String?,
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(when {
+                    catalogue == null -> "Checking shared collection…"
+                    catalogue?.available == true -> "BookGoblin · ${catalogue?.books?.size ?: 0} catalogue records"
+                    else -> "Local EPUBs only · enable catalogue sharing in BookGoblin settings"
+                }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (catalogue?.available == true) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = includeWishlist, onCheckedChange = { includeWishlist = it })
+                        Text("Include wishlist")
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = includeFinished, onCheckedChange = { includeFinished = it })
+                    Text("Include books for rereading")
+                }
+                if (openError) Text("Could not open BookGoblin. Check that the signed companion is installed.", color = MaterialTheme.colorScheme.error)
                 if (mood == null) {
-                    Text("Choose the experience you want. Only books already in your library are considered.",
+                    Text("Choose the experience you want. Discover books in GoblinReader and your shared BookGoblin collection.",
                         style = MaterialTheme.typography.bodyMedium)
                     StoryMood.entries.forEach { option ->
                         OutlinedButton(onClick = { mood = option }, modifier = Modifier.fillMaxWidth()
@@ -57,18 +84,29 @@ internal fun StoryMoodDialog(items: List<LibraryItem>, featuredId: String?,
                     Text("Based on your local library metadata, not a prediction of how a book will make you feel.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (matches.isEmpty()) {
-                        Text("No matching unfinished EPUBs yet. Try another mood or add genre tags in your library.",
+                        Text("No matching books yet. Try another mood or add genre tags in your library.",
                             style = MaterialTheme.typography.bodyMedium)
                     }
                     matches.forEach { match ->
                         val item = match.item
                         val book = item.book.copy(title = item.title, author = item.author)
-                        Surface(onClick = { onOpen(book) }, shape = MaterialTheme.shapes.medium,
+                        Surface(onClick = {
+                            if (match.local != null) onOpen(match.local)
+                            else if (match.catalogue != null) {
+                                if (CatalogueClient.open(context, match.catalogue.id)) onDismiss() else openError = true
+                            }
+                        }, shape = MaterialTheme.shapes.medium,
                             modifier = Modifier.fillMaxWidth().testTag("spark-mood-book-" + book.id),
                             color = MaterialTheme.colorScheme.surfaceContainerHighest) {
                             Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
-                                cover(book, Modifier.width(48.dp))
+                                if (match.local != null) cover(match.local, Modifier.width(48.dp))
+                                else Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surface,
+                                    modifier = Modifier.width(48.dp).height(66.dp)) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text("Book", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Text(item.title, style = MaterialTheme.typography.titleSmall,
                                         maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -76,7 +114,11 @@ internal fun StoryMoodDialog(items: List<LibraryItem>, featuredId: String?,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(match.reason, style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                                    Text(if (item.status == "reading") "Continue reading" else "Start reading",
+                                    Text(match.availability, style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(if (match.local != null) {
+                                        if (item.status == "reading") "Continue reading" else if (item.status == "finished") "Open for rereading" else "Start reading"
+                                    } else if (match.catalogue?.wanted == true) "Open wishlist in BookGoblin" else "View in BookGoblin",
                                         style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                                 }
                             }
