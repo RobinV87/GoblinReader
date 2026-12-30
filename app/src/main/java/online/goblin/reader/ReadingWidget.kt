@@ -103,14 +103,14 @@ class ReadingWidget : AppWidgetProvider() {
             val compact = WidgetRules.compact(manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH))
             val views = RemoteViews(context.packageName, if (compact) R.layout.reading_widget_small else R.layout.reading_widget_wide)
             val show = !hidden && book != null
-            views.setTextViewText(R.id.widget_title, if (show) book!!.book.title.take(160) else context.getString(R.string.reading_widget_name))
+            views.setTextViewText(R.id.widget_title, if (show) book!!.book.title.take(160) else context.getString(R.string.reading_widget_short_name))
             views.setTextViewText(R.id.widget_author, if (show) book!!.book.author.take(160) else "")
-            views.setViewVisibility(R.id.widget_author, if (show && book!!.book.author.isNotBlank()) View.VISIBLE else View.GONE)
+            views.setViewVisibility(R.id.widget_author, if (!compact && show && book!!.book.author.isNotBlank()) View.VISIBLE else View.GONE)
             val percent = if (show) book!!.percent else null
             views.setViewVisibility(R.id.widget_progress, if (percent != null) View.VISIBLE else View.GONE)
             views.setProgressBar(R.id.widget_progress, 100, percent ?: 0, false)
-            views.setTextViewText(R.id.widget_caption, if (percent != null) "$percent% · Continue reading"
-                else if (book != null || hidden) "Continue reading" else "Open library")
+            views.setTextViewText(R.id.widget_caption, if (percent != null) if (compact) "$percent% · Resume" else "$percent% · Continue reading"
+                else if (book != null || hidden) if (compact) "Resume reading" else "Continue reading" else "Open library")
             val bitmap = if (show) book!!.cover else null
             if (bitmap != null) views.setImageViewBitmap(R.id.widget_cover, bitmap)
             else views.setImageViewResource(R.id.widget_cover, R.drawable.reading_widget_book)
