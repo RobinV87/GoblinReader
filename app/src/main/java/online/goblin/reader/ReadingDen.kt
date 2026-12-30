@@ -35,7 +35,7 @@ internal fun ReadingDen(
     cover: @Composable (Publication, Modifier) -> Unit, open: (Publication) -> Unit,
     library: () -> Unit, importBook: () -> Unit, sources: () -> Unit, vocabulary: () -> Unit,
     showSenseShortcut: Boolean = false, senseStatus: String = "", onSense: () -> Unit = {},
-    onSupport: () -> Unit = {}
+    onSupport: () -> Unit = {}, sparkAnchor: StorySparkAnchor? = null
 ) {
     val shelves = denShelves(items, lastId)
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -65,7 +65,7 @@ internal fun ReadingDen(
                 item(key = "featured") {
                     if (twoPane) Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.Top) {
                         Column(Modifier.weight(1.55f)) {
-                            DenFeature(featured, compact = false, tall = true, busy = busy, cover = cover, open = open)
+                            DenFeature(featured, compact = false, tall = true, busy = busy, cover = cover, open = open, sparkAnchor = sparkAnchor)
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(18.dp)) {
                             DenSidePanel(items, busy, library, sources, vocabulary)
@@ -83,7 +83,7 @@ internal fun ReadingDen(
                                 }
                             }
                         }
-                    } else DenFeature(featured, compact, tall = false, busy = busy, cover = cover, open = open)
+                    } else DenFeature(featured, compact, tall = false, busy = busy, cover = cover, open = open, sparkAnchor = sparkAnchor)
                 }
             }
             if (!twoPane && shelves.reading.isNotEmpty()) item(key = "reading") {
@@ -116,7 +116,8 @@ internal fun ReadingDen(
 
 @Composable
 private fun DenFeature(item: LibraryItem, compact: Boolean, tall: Boolean, busy: Boolean,
-    cover: @Composable (Publication, Modifier) -> Unit, open: (Publication) -> Unit) {
+    cover: @Composable (Publication, Modifier) -> Unit, open: (Publication) -> Unit,
+    sparkAnchor: StorySparkAnchor? = null) {
     val colors = MaterialTheme.colorScheme
     val book = item.book.copy(title = item.title, author = item.author)
     val started = item.recent > 0L || (item.progress ?: 0f) > 0f
@@ -151,6 +152,9 @@ private fun DenFeature(item: LibraryItem, compact: Boolean, tall: Boolean, busy:
             }
             Button(onClick = { open(book) }, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("den-resume"),
                 shape = MaterialTheme.shapes.medium) { Text(action); Spacer(Modifier.width(10.dp)); Text("›", style = MaterialTheme.typography.titleLarge) }
+            if (!book.comic && item.status != "finished" && sparkAnchor?.bookId == book.id) {
+                StorySparkPreview(sparkAnchor)
+            }
         }
     }
 }
