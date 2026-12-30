@@ -334,6 +334,7 @@ class MainActivity : ComponentActivity() {
             val displayBooks = libraryItems.map { it.book.copy(title = it.title, author = it.author) }
             val last = remember(revision, displayBooks) { displayBooks.firstOrNull { it.id == prefs.getString("last", null) } }
             val sparkEnabled = remember(revision) { prefs.getBoolean(StorySparkRules.PREFERENCE, false) }
+            val moodEnabled = remember(revision) { prefs.getBoolean(StoryMoodRules.PREFERENCE, false) }
             val sparkAnchor = remember(revision, libraryItems, last?.id, sparkEnabled) {
                 val featured = denShelves(libraryItems, last?.id).featured
                 if (sparkEnabled && featured != null && !featured.book.comic && featured.status != "finished") {
@@ -418,7 +419,8 @@ class MainActivity : ComponentActivity() {
                                 library = { query = ""; tab = 1 }, importBook = { picker.launch(arrayOf("*/*")) },
                                 sources = { tab = 3 }, vocabulary = { startActivity(Intent(this@MainActivity, VocabularyActivity::class.java)) },
                                  showSenseShortcut = showSenseHome, senseStatus = senseHomeStatus, onSense = { showSenseDialog = true },
-                                 onSupport = { openReaderSupport(this@MainActivity) }, sparkAnchor = sparkAnchor)
+                                 onSupport = { openReaderSupport(this@MainActivity) }, sparkAnchor = sparkAnchor,
+                                 showMoodDiscovery = moodEnabled)
                             1 -> LibraryBrowser(libraryItems, organisation, prefs, query, busy, ::changeOrganisation,
                                 cover = { book, modifier -> Cover(book, modifier) }, open = { open(it) }, remove = { removeBook = it },
                                 modifier = Modifier.weight(1f))
@@ -448,6 +450,12 @@ class MainActivity : ComponentActivity() {
                                         if (sparkEnabled) "GoblinSpark · On · passages before your saved position" else "GoblinSpark · Off · reconnect with your current story",
                                         modifier = Modifier.testTag("spark-toggle"), enabled = !busy) {
                                         prefs.edit().putBoolean(StorySparkRules.PREFERENCE, !sparkEnabled).apply()
+                                    }
+                                    SettingsRule()
+                                    SettingsAction(if (moodEnabled) "Hide mood discovery" else "Show mood discovery",
+                                        if (moodEnabled) "GoblinSpark · On · choose a story by mood" else "GoblinSpark · Off · discover books in your own library",
+                                        modifier = Modifier.testTag("spark-mood-toggle"), enabled = !busy) {
+                                        prefs.edit().putBoolean(StoryMoodRules.PREFERENCE, !moodEnabled).apply()
                                     }
                                     SettingsRule()
                                     SettingsAction("GoblinSense", "Optional reading preferences and shortcuts",
