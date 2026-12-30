@@ -6,7 +6,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,9 +35,15 @@ internal fun ReadingDen(
     cover: @Composable (Publication, Modifier) -> Unit, open: (Publication) -> Unit,
     library: () -> Unit, importBook: () -> Unit, sources: () -> Unit, vocabulary: () -> Unit,
     showSenseShortcut: Boolean = false, senseStatus: String = "", onSense: () -> Unit = {},
-    onSupport: () -> Unit = {}, sparkAnchor: StorySparkAnchor? = null
+    onSupport: () -> Unit = {}, sparkAnchor: StorySparkAnchor? = null,
+    showMoodDiscovery: Boolean = false
 ) {
     val shelves = denShelves(items, lastId)
+    var moodOpen by remember { mutableStateOf(false) }
+    if (showMoodDiscovery && moodOpen && ready && !busy) {
+        StoryMoodDialog(items, shelves.featured?.book?.id, cover, onDismiss = { moodOpen = false },
+            onOpen = { book -> moodOpen = false; open(book) })
+    }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val twoPane = maxWidth >= 680.dp
         val compact = maxWidth < 350.dp
@@ -85,6 +91,9 @@ internal fun ReadingDen(
                         }
                     } else DenFeature(featured, compact, tall = false, busy = busy, cover = cover, open = open, sparkAnchor = sparkAnchor)
                 }
+            }
+            if (ready && showMoodDiscovery && items.any { !it.book.comic }) item(key = "spark-mood") {
+                StoryMoodShortcut(busy) { moodOpen = true }
             }
             if (!twoPane && shelves.reading.isNotEmpty()) item(key = "reading") {
                 DenSection("Continue reading", "Library", library)
