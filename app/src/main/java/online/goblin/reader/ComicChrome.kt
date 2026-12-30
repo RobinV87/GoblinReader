@@ -134,7 +134,8 @@ internal fun ComicBottomBar(page: Int, count: Int, visiblePages: List<Int>, layo
                             onPages: () -> Unit, onFit: () -> Unit, onLayout: () -> Unit,
                             onResetZoom: () -> Unit, modifier: Modifier = Modifier,
                             nextIssueTitle: String? = null, onNextIssue: (() -> Unit)? = null,
-                            onSyncProgress: (() -> Unit)? = null, syncing: Boolean = false) {
+                            onSyncProgress: (() -> Unit)? = null, syncing: Boolean = false,
+                            visionLabel: String? = null, onResumePanels: (() -> Unit)? = null) {
     ComicTheme {
         // Preview only while dragging; do not decode or persist intermediate pages.
         var scrub by remember(page, count) { mutableStateOf<Float?>(null) }
@@ -165,6 +166,10 @@ internal fun ComicBottomBar(page: Int, count: Int, visiblePages: List<Int>, layo
                             Text(layout, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         ComicIconButton(ComicGlyph.NEXT, "Next page", onNext, canNext)
+                    }
+                    if (visionLabel != null) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(visionLabel, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        if (onResumePanels != null) TextButton(onClick = onResumePanels) { Text("Resume panels") }
                     }
                     if (onSyncProgress != null) TextButton(onClick = onSyncProgress, enabled = !syncing,
                         modifier = Modifier.align(Alignment.CenterHorizontally)) {
@@ -296,6 +301,7 @@ internal fun ComicSettingsDialog(
     layout: String, onLayout: (String) -> Unit, rtl: Boolean, onRtl: (Boolean) -> Unit,
     separateCover: Boolean, onCover: (Boolean) -> Unit, taps: Boolean, onTaps: (Boolean) -> Unit,
     swipes: Boolean, onSwipes: (Boolean) -> Unit, smartNavigation: Boolean, onSmartNavigation: (Boolean) -> Unit,
+    vision: Boolean, onVision: (Boolean) -> Unit,
     fit: String, onFit: (String) -> Unit, enhancedDetail: Boolean, onDetail: (Boolean) -> Unit,
     detailAvailable: Boolean, paper: String, onPaper: (String) -> Unit, contrast: Float, onContrast: (Float) -> Unit,
     brightness: Float, onBrightness: (Float) -> Unit, onBookmarks: () -> Unit, onClose: () -> Unit
@@ -319,6 +325,8 @@ internal fun ComicSettingsDialog(
                 ComicToggle("Swipe navigation", "Swipe horizontally in paged modes.", swipes, onSwipes)
                 SettingsRule()
                 ComicToggle("Smart navigation", "Move through zoomed artwork before turning the page.", smartNavigation, onSmartNavigation)
+                SettingsRule()
+                ComicToggle("GoblinVision · experimental", "Detect clear panel gutters offline. Uses single pages and edge taps; drag or pinch for manual view. Scroll mode is unchanged.", vision, onVision)
             }
             SettingsGroup("Artwork") {
                 ComicChoice("Image fit", ComicZoomRules.fits.map { it to "Fit $it" }, fit, onFit)

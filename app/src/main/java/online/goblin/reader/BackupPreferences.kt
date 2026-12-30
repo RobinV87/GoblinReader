@@ -73,7 +73,7 @@ internal object BackupPreferences {
                 key.matches(Regex("locator:[a-f0-9]{64}")) && value is String -> put(key, value)
                 key.matches(Regex("comicTitle:[a-f0-9]{64}")) && value is String -> put(key, value)
                 key.matches(Regex("comicPage:[a-f0-9]{64}")) && value is Int && value >= 0 -> put(key, value)
-                key.matches(Regex("comicOptions:[a-f0-9]{64}:(rtl|width|cover|taps|swipes|smartNavigation|enhancedDetail)")) && value is Boolean -> put(key, value)
+                key.matches(Regex("comicOptions:[a-f0-9]{64}:(rtl|width|cover|taps|swipes|smartNavigation|enhancedDetail|vision)")) && value is Boolean -> put(key, value)
                 key.matches(Regex("comicOptions:[a-f0-9]{64}:fitMode")) && value is String && value in ComicZoomRules.fits -> put(key, value)
                 key.matches(Regex("comicOptions:[a-f0-9]{64}:layout")) && value is String && value in ComicReadingRules.layouts -> put(key, value)
                 key.matches(Regex("comicOptions:[a-f0-9]{64}:paper")) && value is String && value in ComicReadingRules.papers -> put(key, value)
