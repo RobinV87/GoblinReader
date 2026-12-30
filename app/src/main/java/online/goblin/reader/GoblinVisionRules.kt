@@ -1,6 +1,5 @@
 package online.goblin.reader
 
-import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.min
 
@@ -82,7 +81,7 @@ internal object GoblinVisionRules {
                 cursor = cut.end
             }
             children += if (rows) Rect(rect.l,cursor,rect.r,rect.b) else Rect(cursor,rect.t,rect.r,rect.b)
-            if (children.any { it.w < maxOf(8,width*.07f) || it.h < maxOf(8,height*.07f) }) { found += rect; return }
+            if (children.any { it.w < maxOf(8, ceil(width * .07).toInt()) || it.h < maxOf(8, ceil(height * .07).toInt()) }) { found += rect; return }
             (if (!rows && rtl) children.reversed() else children).forEach { split(it, depth + 1) }
         }
         split(root,0)
