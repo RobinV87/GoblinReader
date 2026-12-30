@@ -7,7 +7,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalDensity
 
@@ -15,9 +14,7 @@ import androidx.compose.ui.platform.LocalDensity
 internal fun RoomSettingsPage(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().verticalScroll(rememberScrollState())
-            .padding(top = 12.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-            Text("Make the reading room yours.", style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+             .padding(top = 8.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             content()
         }
     }
@@ -26,9 +23,9 @@ internal fun RoomSettingsPage(modifier: Modifier = Modifier, content: @Composabl
 @Composable
 internal fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Serif),
+        Text(title, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onBackground)
-        Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
+        Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
             Column(content = content)
         }
     }
@@ -49,11 +46,11 @@ internal fun SettingsRule() {
 internal fun SettingsAction(title: String, subtitle: String? = null, modifier: Modifier = Modifier,
     enabled: Boolean = true, onClick: () -> Unit) {
     Surface(onClick = onClick, enabled = enabled, modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.medium) {
-        Row(Modifier.heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 12.dp),
+        color = MaterialTheme.colorScheme.surface, shape = MaterialTheme.shapes.small) {
+        Row(Modifier.heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(title, style = MaterialTheme.typography.bodyLarge,
+                Text(title, style = MaterialTheme.typography.titleSmall,
                     color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
                 if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -67,8 +64,8 @@ internal fun SettingsAction(title: String, subtitle: String? = null, modifier: M
 @Composable
 internal fun SettingsAppearance(appearance: String, enabled: Boolean, onSelect: (String) -> Unit) {
     Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Reading Room palette", style = MaterialTheme.typography.bodyLarge)
-        Text("Independent of book paper and Midnight mode.", style = MaterialTheme.typography.bodySmall,
+        Text("App theme", style = MaterialTheme.typography.bodyLarge)
+        Text("Does not change book page colors.", style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         val choices = listOf("night" to "Night", "paper" to "Paper", "system" to "System")
         BoxWithConstraints(Modifier.fillMaxWidth()) {
