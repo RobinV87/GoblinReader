@@ -34,4 +34,25 @@ class UnifiedMoodRulesTest {
         assertEquals(1, result.size)
         assertNotNull(result.single().local)
     }
+    @Test fun surpriseUsesUnreadBooksWithoutGenreTagsAndRespectsWishlist() {
+        val books = listOf(
+            entry("unread").copy(genre = ""),
+            entry("finished", status = "Read"),
+            entry("reading", status = "Reading"),
+            entry("wishlist", wanted = true).copy(genre = "")
+        )
+        val defaults = UnifiedMoodRules.suggest(emptyList(), books, null, null, includeFinished = true, surpriseSeed = 42)
+        assertEquals(listOf("unread"), defaults.map { it.catalogue!!.id })
+        val withWishlist = UnifiedMoodRules.suggest(emptyList(), books, null, null, includeWishlist = true, surpriseSeed = 42)
+        assertEquals(setOf("unread", "wishlist"), withWishlist.map { it.catalogue!!.id }.toSet())
+    }
+
+    @Test fun surpriseIsStableForSeedAndBounded() {
+        val books = (1..10).map { entry("book$it") }
+        val first = UnifiedMoodRules.suggest(emptyList(), books, null, null, surpriseSeed = 7)
+        val again = UnifiedMoodRules.suggest(emptyList(), books, null, null, surpriseSeed = 7)
+        assertEquals(3, first.size)
+        assertEquals(first.map { it.item.book.id }, again.map { it.item.book.id })
+        assertEquals(3, first.map { it.item.book.id }.distinct().size)
+    }
 }
