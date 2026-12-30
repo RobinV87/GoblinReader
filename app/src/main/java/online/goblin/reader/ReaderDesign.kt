@@ -13,26 +13,25 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 
 @Composable
 internal fun ReadingRoomTheme(appearance: String, content: @Composable () -> Unit) {
     val dark = appearance == "night" || (appearance == "system" && isSystemInDarkTheme())
     val colors = if (dark) darkColorScheme(
-        primary = Color(0xFFB5D39B), onPrimary = Color(0xFF203318),
+        primary = Color(0xFFA8BF92), onPrimary = Color(0xFF182117),
         primaryContainer = Color(0xFF30442B), onPrimaryContainer = Color(0xFFD8EAC6),
-        secondaryContainer = Color(0xFF3C3529), onSecondaryContainer = Color(0xFFF0DABB),
-        background = Color(0xFF121712), onBackground = Color(0xFFE9E9DF),
-        surface = Color(0xFF1B221B), onSurface = Color(0xFFE9E9DF),
-        surfaceVariant = Color(0xFF303A30), onSurfaceVariant = Color(0xFFBCC7B8),
-        surfaceContainer = Color(0xFF1E281E), surfaceContainerHigh = Color(0xFF293329),
-        outline = Color(0xFF899786), outlineVariant = Color(0xFF3C493D)
+        secondaryContainer = Color(0xFF303C2E), onSecondaryContainer = Color(0xFFE0EBD5),
+        background = Color(0xFF141914), onBackground = Color(0xFFF1EEE5),
+        surface = Color(0xFF1D241D), onSurface = Color(0xFFF1EEE5),
+        surfaceVariant = Color(0xFF303B30), onSurfaceVariant = Color(0xFFB9C1B5),
+        surfaceContainer = Color(0xFF202820), surfaceContainerHigh = Color(0xFF273127),
+        outline = Color(0xFF899587), outlineVariant = Color(0xFF3A463A)
     ) else lightColorScheme(
         primary = Color(0xFF375B37), onPrimary = Color.White,
         primaryContainer = Color(0xFFDDEACD), onPrimaryContainer = Color(0xFF243E25),
-        secondaryContainer = Color(0xFFF0DFC5), onSecondaryContainer = Color(0xFF503B20),
-        background = Color(0xFFF8F5EC), onBackground = Color(0xFF262C25),
+        secondaryContainer = Color(0xFFE4EAD9), onSecondaryContainer = Color(0xFF31442B),
+        background = Color(0xFFF8F5EE), onBackground = Color(0xFF262C25),
         surface = Color(0xFFFFFCF4), onSurface = Color(0xFF262C25),
         surfaceVariant = Color(0xFFE4E8DB), onSurfaceVariant = Color(0xFF515C4E),
         surfaceContainer = Color(0xFFF0EEE4), surfaceContainerHigh = Color(0xFFE8E8DC),
@@ -40,8 +39,8 @@ internal fun ReadingRoomTheme(appearance: String, content: @Composable () -> Uni
     )
     MaterialTheme(colorScheme = colors, shapes = Shapes(
         extraSmall = RoundedCornerShape(4.dp), small = RoundedCornerShape(8.dp),
-        medium = RoundedCornerShape(14.dp), large = RoundedCornerShape(20.dp),
-        extraLarge = RoundedCornerShape(26.dp)
+        medium = RoundedCornerShape(10.dp), large = RoundedCornerShape(12.dp),
+        extraLarge = RoundedCornerShape(16.dp)
     ), content = content)
 }
 
@@ -55,7 +54,7 @@ internal fun roomTabTitle(index: Int) = when(index) {
 @Composable
 internal fun RoomHeading(title: String, subtitle: String? = null, modifier: Modifier = Modifier) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(title, style = MaterialTheme.typography.headlineSmall.copy(fontFamily = FontFamily.Serif))
+        Text(title, style = MaterialTheme.typography.headlineSmall)
         if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
@@ -63,7 +62,7 @@ internal fun RoomHeading(title: String, subtitle: String? = null, modifier: Modi
 @Composable
 internal fun RoomSection(title: String, action: String? = null, onAction: () -> Unit = {}) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Serif))
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
         if (action != null) TextButton(onClick = onAction) { Text(action) }
     }
 }
@@ -77,7 +76,7 @@ internal fun RoomNavigation(tab: Int, enabled: Boolean, wide: Boolean, select: (
             enabled = enabled, onClick = { select(index) },
             icon = { RoomIcon(index) }, label = { Text(if (index == 0) "Den" else roomTabTitle(index)) }
         )
-    } else NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+    } else NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
         for (index in order) NavigationBarItem(
             modifier = Modifier.testTag("reader-tab-$index"), selected = tab == index,
             enabled = enabled, onClick = { select(index) },
@@ -109,6 +108,6 @@ private fun RoomIcon(index: Int) {
 
 @Composable
 internal fun RoomProgress(progress: Float, modifier: Modifier = Modifier) {
-    LinearProgressIndicator(progress = { progress.coerceIn(0f,1f) }, modifier = modifier.fillMaxWidth().height(4.dp),
+    LinearProgressIndicator(progress = { progress.coerceIn(0f,1f) }, modifier = modifier.fillMaxWidth().height(3.dp),
         trackColor = MaterialTheme.colorScheme.outlineVariant)
 }
