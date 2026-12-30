@@ -101,7 +101,7 @@ internal fun StoryMoodDialog(items: List<LibraryItem>, featuredId: String?,
                                 if (CatalogueClient.open(context, match.catalogue.id)) onDismiss() else openError = true
                             }
                         }, shape = MaterialTheme.shapes.medium,
-                            modifier = Modifier.fillMaxWidth().testTag("spark-mood-book-" + book.id),
+                            modifier = Modifier.fillMaxWidth().testTag("spark-mood-book-" + item.book.id),
                             color = MaterialTheme.colorScheme.surfaceContainerHighest) {
                             Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
