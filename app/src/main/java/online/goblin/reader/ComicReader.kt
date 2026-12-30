@@ -76,8 +76,10 @@ private fun ComicImage(cache: ComicEngine, index: Int, modifier: Modifier, side:
 }
 
 @Composable
-fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> Unit, close: () -> Unit,
-                nextIssueTitle: String? = null, onNextIssue: (() -> Unit)? = null) {
+internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save: (Int) -> Unit, close: () -> Unit,
+                nextIssueTitle: String? = null, onNextIssue: (() -> Unit)? = null,
+                remoteSource: ComicPageSource? = null, onSyncProgress: ((Int) -> Unit)? = null,
+                syncing: Boolean = false) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("reader", 0) }
     val prefix = "comicOptions:" + book.id + ":"
@@ -85,8 +87,8 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
         val manager = context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
         ((manager?.memoryClass ?: 128) / 8).coerceIn(8, 48)
     }
-    val cache = remember(book.id, file, book.spine, budgetMiB) {
-        ComicEngine(file, book.spine, budgetMiB * 1024 * 1024)
+    val cache = remember(book.id, file, book.spine, budgetMiB, remoteSource) {
+        ComicEngine(file, book.spine, budgetMiB * 1024 * 1024, remoteSource)
     }
     var page by rememberSaveable(book.id) { mutableIntStateOf(initialPage.coerceIn(0, book.spine.lastIndex)) }
     var layout by remember(book.id) { mutableStateOf(prefs.getString(prefix + "layout", "Auto")?.takeIf { it in ComicReadingRules.layouts } ?: "Auto") }
@@ -355,6 +357,7 @@ fun ComicReader(file: File, book: Publication, initialPage: Int, save: (Int) -> 
                 onResetZoom = { zoom = 1f; offset = Offset.Zero },
                 nextIssueTitle = nextIssueTitle?.takeIf { if (layout == "Scroll") page == book.spine.lastIndex else pages.last() == book.spine.lastIndex },
                 onNextIssue = onNextIssue?.let { action -> { save(book.spine.lastIndex); action() } },
+                onSyncProgress = onSyncProgress?.let { action -> { action(page) } }, syncing = syncing,
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
         } else if (showHint) {

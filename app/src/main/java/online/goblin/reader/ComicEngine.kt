@@ -16,9 +16,10 @@ import kotlinx.coroutines.yield
 
 /** One session per open comic. All decoding is off the UI thread, one page at a time. */
 internal class ComicEngine(
-    private val file: File,
+    private val file: File?,
     private val pages: List<String>,
-    maxBytes: Int
+    maxBytes: Int,
+    private val remote: ComicPageSource? = null
 ) : Closeable {
     private val lifecycle = Any()
     private var closed = false
@@ -33,8 +34,11 @@ internal class ComicEngine(
 
     private fun zip(): ZipFile = synchronized(lifecycle) {
         check(!closed) { "Comic session closed" }
-        archive ?: ZipFile(file).also { archive = it }
+        archive ?: ZipFile(requireNotNull(file)).also { archive = it }
     }
+
+    private fun decode(index: Int, side: Int): Bitmap =
+        remote?.decode(index, side) ?: ComicArchive.decode(zip(), pages[index], side)
 
     suspend fun load(index: Int, side: Int): Bitmap = load(ComicPageRequest(index, side), false)
         ?: error("Cannot display comic page")
@@ -57,12 +61,12 @@ internal class ComicEngine(
                 // Warming must not evict already cached reading pages or cause repeated OOM retries.
                 if (warming && cache.size() >= cache.maxSize()) return@withLock null
                 val bitmap = try {
-                    ComicArchive.decode(zip(), pages[request.index], request.side)
+                    decode(request.index, request.side)
                 } catch (oom: OutOfMemoryError) {
                     if (warming) return@withLock null
                     synchronized(lifecycle) { reading.evictAll(); thumbnails.evictAll() }
                     try {
-                        ComicArchive.decode(zip(), pages[request.index], (request.side / 2).coerceAtLeast(64))
+                        decode(request.index, (request.side / 2).coerceAtLeast(64))
                     } catch (second: OutOfMemoryError) {
                         throw IllegalStateException("Not enough memory to display this page", second)
                     }
@@ -99,5 +103,6 @@ internal class ComicEngine(
         }
         // Never recycle bitmaps: Compose may still be drawing a previously returned page.
         opened?.let { runCatching { it.close() } }
+        remote?.close()
     }
 }

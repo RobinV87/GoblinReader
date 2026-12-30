@@ -35,9 +35,16 @@ object ComicArchive {
     internal fun decode(zip: ZipFile, page: String, maxSide: Int): Bitmap {
         val entry = zip.getEntry(page) ?: error("Missing comic page")
         require(!entry.isDirectory && entry.size in 1..MAX_PAGE_BYTES) { "Invalid comic page size" }
-        fun stream(): InputStream = BufferedInputStream(
-            ComicBoundedStream(zip.getInputStream(entry), MAX_PAGE_BYTES)
-        )
+        return decodeImage(maxSide) { zip.getInputStream(entry) }
+    }
+
+    internal fun decodePageFile(file: File, maxSide: Int): Bitmap {
+        require(file.length() in 1..MAX_PAGE_BYTES) { "Invalid comic page size" }
+        return decodeImage(maxSide) { file.inputStream() }
+    }
+
+    private fun decodeImage(maxSide: Int, open: () -> InputStream): Bitmap {
+        fun stream(): InputStream = BufferedInputStream(ComicBoundedStream(open(), MAX_PAGE_BYTES))
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         stream().use { BitmapFactory.decodeStream(it, null, opts) }
         require(opts.outWidth > 0 && opts.outHeight > 0) { "Invalid comic image" }
