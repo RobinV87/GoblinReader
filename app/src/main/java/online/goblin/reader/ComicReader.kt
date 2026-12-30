@@ -48,7 +48,7 @@ private fun comicPaperFilter(mode: String, contrast: Float): ColorFilter? {
 }
 
 @Composable
-private fun ComicImage(cache: ComicEngine, index: Int, modifier: Modifier, side: Int = 3072, fit: ContentScale = ContentScale.Fit, natural: Boolean = false, paper: String = "Original", contrast: Float = 1f, reportRatio: ((Float) -> Unit)? = null) {
+private fun ComicImage(cache: ComicEngine, index: Int, modifier: Modifier, side: Int = 3072, fit: ContentScale = ContentScale.Fit, natural: Boolean = false, paper: String = "Original", contrast: Float = 1f, reportRatio: ((Float) -> Unit)? = null, reportBitmap: ((Bitmap) -> Unit)? = null) {
     var retry by remember(cache, index, side) { mutableIntStateOf(0) }
     var failed by remember(cache, index, side, retry) { mutableStateOf(false) }
     // Keep the previous resolution visible while the same page upgrades.
@@ -63,7 +63,7 @@ private fun ComicImage(cache: ComicEngine, index: Int, modifier: Modifier, side:
     val bitmap = image
     if (bitmap != null) {
         val ratio = bitmap.width.toFloat() / bitmap.height
-        LaunchedEffect(bitmap, index) { reportRatio?.invoke(ratio) }
+        LaunchedEffect(bitmap, index, reportBitmap != null) { reportRatio?.invoke(ratio); reportBitmap?.invoke(bitmap) }
         Image(bitmap.asImageBitmap(), "Page " + (index + 1),
             if (natural) modifier.aspectRatio(ratio) else modifier, contentScale = fit, colorFilter = comicPaperFilter(paper, contrast))
     }
@@ -102,6 +102,7 @@ internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save:
     var taps by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "taps", true)) }
     var swipes by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "swipes", true)) }
     var smartNavigation by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "smartNavigation", true)) }
+    var vision by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "vision", false)) }
     var entryDirection by remember(book.id) { mutableIntStateOf(1) }
     var brightness by remember(book.id) { mutableFloatStateOf(prefs.getFloat(prefix + "brightness", -1f).takeIf { it == -1f || it in 0.05f..1f } ?: -1f) }
     var marks by remember(book.id) { mutableStateOf(prefs.getStringSet(prefix + "marks", emptySet()).orEmpty().mapNotNull { it.toIntOrNull()?.takeIf { page -> page in book.spine.indices } }.toSet()) }
@@ -138,12 +139,12 @@ internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save:
             controller.hide(WindowInsetsCompat.Type.systemBars())
         }
     }
-    LaunchedEffect(layout, rtl, fitMode, taps, swipes, brightness, marks, paper, contrast, separateCover, smartNavigation, enhancedDetail) {
+    LaunchedEffect(layout, rtl, fitMode, taps, swipes, brightness, marks, paper, contrast, separateCover, smartNavigation, enhancedDetail, vision) {
         prefs.edit().putString(prefix + "layout", layout).putBoolean(prefix + "rtl", rtl)
             .putString(prefix + "fitMode", fitMode).putBoolean(prefix + "width", fitMode == ComicZoomRules.WIDTH)
             .putBoolean(prefix + "enhancedDetail", enhancedDetail).putBoolean(prefix + "cover", separateCover).putBoolean(prefix + "taps", taps)
             .putString(prefix + "paper", paper).putFloat(prefix + "contrast", contrast)
-            .putBoolean(prefix + "swipes", swipes).putBoolean(prefix + "smartNavigation", smartNavigation).putFloat(prefix + "brightness", brightness)
+            .putBoolean(prefix + "swipes", swipes).putBoolean(prefix + "smartNavigation", smartNavigation).putBoolean(prefix + "vision", vision).putFloat(prefix + "brightness", brightness)
             .putStringSet(prefix + "marks", marks.map { it.toString() }.toSet()).apply()
         window?.let { it.attributes = it.attributes.apply { screenBrightness = brightness } }
     }
@@ -157,13 +158,29 @@ internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save:
     fun exit() { save(page); close() }
     BackHandler { if (dialog.isNotEmpty()) dialog = "" else if (!controls) controls = true else exit() }
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
-        val spread = layout == "Spread" || (layout == "Auto" && maxWidth > maxHeight)
+        val spread = !vision && (layout == "Spread" || (layout == "Auto" && maxWidth > maxHeight))
         val groups = remember(book.id, spread, separateCover) {
             ComicReadingRules.groups(book.spine.size, spread, separateCover, book.comicSinglePages)
         }
         val groupIndex = ComicReadingRules.groupIndex(groups, page)
         val pages = groups[groupIndex]
         val side = if (pages.size > 1) 2048 else 3072
+        val guided = vision && layout != "Scroll"
+        var panelBitmap by remember(cache, page, guided) { mutableStateOf<Bitmap?>(null) }
+        var panels by remember(cache, page, guided, rtl) { mutableStateOf<List<VisionPanel>?>(null) }
+        var panelIndex by remember(cache, page, guided, rtl) { mutableIntStateOf(-1) }
+        var manualPanel by remember(cache, page, guided, rtl) { mutableStateOf(false) }
+        LaunchedEffect(cache, page, guided, rtl, panelBitmap) {
+            val bitmap = panelBitmap ?: return@LaunchedEffect
+            if (!guided || panels != null) return@LaunchedEffect
+            val detected = try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { GoblinVision.scan(bitmap, rtl) }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { emptyList() }
+            catch (_: OutOfMemoryError) { emptyList() }
+            panels = detected
+            panelIndex = if (detected.isEmpty()) -1 else if (entryDirection < 0) detected.lastIndex else 0
+        }
         fun move(direction: Int) {
             if (layout == "Scroll") jump(page + direction)
             else jump(ComicReadingRules.target(groups, page, direction), direction)
@@ -212,7 +229,7 @@ internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save:
             val vw = with(density) { maxWidth.toPx() }
             val vh = with(density) { maxHeight.toPx() }
             val cellWidth = vw / pages.size
-            val fitted = pages.associateWith { ComicZoomRules.fittedSize(cellWidth, vh, ratios[it] ?: 0.67f, fitMode) }
+            val fitted = pages.associateWith { ComicZoomRules.fittedSize(cellWidth, vh, ratios[it] ?: 0.67f, if (guided) ComicZoomRules.PAGE else fitMode) }
             // Use each page's actual fitted dimensions, including unequal spread pages.
             val rawWidth = fitted.values.sumOf { it.first.toDouble() }.toFloat().coerceAtLeast(1f)
             val rawHeight = fitted.values.maxOf { it.second }.coerceAtLeast(1f)
@@ -237,9 +254,9 @@ internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save:
             }
             var needsInitialAnchor by remember(pages, vw, vh, fitMode, smartNavigation, rtl) { mutableStateOf(true) }
             val ready = pages.all { ratios[it] != null }
-            LaunchedEffect(pages, vw, vh, fitMode) { zoom = 1f; offset = Offset.Zero }
+            LaunchedEffect(pages, vw, vh, fitMode, guided) { zoom = 1f; offset = Offset.Zero }
             LaunchedEffect(ready, contentWidth, contentHeight, vw, vh, fitMode, smartNavigation, rtl) {
-                if (ready && needsInitialAnchor && smartNavigation && fitMode != ComicZoomRules.PAGE) {
+                if (!guided && ready && needsInitialAnchor && smartNavigation && fitMode != ComicZoomRules.PAGE) {
                     val limitX = ComicReadingRules.panLimit(contentWidth, vw, 1f)
                     val limitY = ComicReadingRules.panLimit(contentHeight, vh, 1f)
                     val sign = if (entryDirection < 0) -1f else 1f
@@ -248,8 +265,24 @@ internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save:
                 }
             }
             LaunchedEffect(contentWidth, contentHeight, vw, vh, zoom) { offset = clampOffset(offset, zoom) }
+            LaunchedEffect(panels, panelIndex, manualPanel, ready, contentWidth, contentHeight, vw, vh, fitMode) {
+                val panel = panels?.getOrNull(panelIndex)
+                if (guided && !manualPanel && ready && panel != null) {
+                    needsInitialAnchor = false
+                    val focus = GoblinVisionRules.focus(panel, contentWidth, contentHeight, vw, vh)
+                    zoom = focus.zoom
+                    offset = clampOffset(Offset(focus.x, focus.y), zoom)
+                }
+            }
             fun advanceArtwork(direction: Int) {
                 needsInitialAnchor = false
+                val detected = panels
+                if (guided && !manualPanel && detected != null && detected.isNotEmpty() && panelIndex in detected.indices) {
+                    val next = panelIndex + direction
+                    if (next in detected.indices) panelIndex = next
+                    else move(direction)
+                    return
+                }
                 val limitX = ComicReadingRules.panLimit(contentWidth, vw, zoom)
                 val limitY = ComicReadingRules.panLimit(contentHeight, vh, zoom)
                 val next = ComicNavigation.step(offset.x, offset.y, limitX, limitY, vw, vh, direction, rtl)
@@ -267,19 +300,20 @@ internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save:
                 zoom = nextZoom
             }
             Box(Modifier.fillMaxSize().clipToBounds()
-                .pointerInput(page, rtl, taps, smartNavigation, pages, fitMode, contentWidth, contentHeight, vw, vh) {
+                .pointerInput(page, rtl, taps, smartNavigation, guided, pages, fitMode, contentWidth, contentHeight, vw, vh) {
                     detectTapGestures(onDoubleTap = { point ->
                         needsInitialAnchor = false
+                        if (guided) manualPanel = true
                         applyZoom(if (zoom > 1f) 1f else 2.5f, point)
                     }, onTap = { p ->
                         val direction = ComicReadingRules.tapDirection(p.x / size.width, rtl)
                         if (!taps || direction == 0) controls = !controls
-                        else if (smartNavigation) advanceArtwork(direction)
+                        else if (guided || smartNavigation) advanceArtwork(direction)
                         else if (zoom > 1f) controls = !controls
                         else move(direction)
                     })
                 }
-                .pointerInput(page, rtl, swipes, smartNavigation, pages, fitMode, contentWidth, contentHeight, vw, vh) {
+                .pointerInput(page, rtl, swipes, smartNavigation, guided, pages, fitMode, contentWidth, contentHeight, vw, vh) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
                         val startOffset = offset
@@ -295,6 +329,7 @@ internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save:
                             if (multi || drag.getDistance() > viewConfiguration.touchSlop) moved = true
                             if (moved) {
                                 needsInitialAnchor = false
+                                if (guided) manualPanel = true
                                 val centroid = event.calculateCentroid(useCurrent = false)
                                 if (multi && centroid.x.isFinite() && centroid.y.isFinite()) {
                                     applyZoom(zoom * event.calculateZoom(), centroid, pan)
@@ -327,7 +362,8 @@ internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save:
                                 .width(with(density) { (dimensions.first * canvasScale).coerceAtLeast(1f).toDp() })
                                 .height(with(density) { (dimensions.second * canvasScale).coerceAtLeast(1f).toDp() }),
                                 side = renderSide, fit = ContentScale.Fit,
-                                paper = paper, contrast = contrast, reportRatio = { ratios[i] = it })
+                                paper = paper, contrast = contrast, reportRatio = { ratios[i] = it },
+                                reportBitmap = if (guided) { bitmap -> if (panelBitmap == null) panelBitmap = bitmap } else null)
                         }
                     }
                 }
@@ -354,8 +390,18 @@ internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save:
                 onPages = { dialog = "Pages" },
                 onFit = { fitMode = ComicZoomRules.nextFit(fitMode) },
                 onLayout = { dialog = "Settings" },
-                onResetZoom = { zoom = 1f; offset = Offset.Zero },
-                nextIssueTitle = nextIssueTitle?.takeIf { if (layout == "Scroll") page == book.spine.lastIndex else pages.last() == book.spine.lastIndex },
+                onResetZoom = { manualPanel = true; zoom = 1f; offset = Offset.Zero },
+                visionLabel = if (!vision) null else if (!guided) "GoblinVision · unavailable in scroll" else when {
+                    panels == null -> "GoblinVision · detecting panels"
+                    panels.orEmpty().isEmpty() -> "GoblinVision · normal page"
+                    manualPanel -> "GoblinVision · manual view"
+                    else -> "Panel ${panelIndex + 1} / ${panels.orEmpty().size}"
+                },
+                onResumePanels = if (guided && manualPanel && panels.orEmpty().isNotEmpty()) { { manualPanel = false } } else null,
+                nextIssueTitle = nextIssueTitle?.takeIf {
+                    val lastPage = if (layout == "Scroll") page == book.spine.lastIndex else pages.last() == book.spine.lastIndex
+                    lastPage && (!guided || panels.orEmpty().isEmpty() || manualPanel || panelIndex == panels.orEmpty().lastIndex)
+                },
                 onNextIssue = onNextIssue?.let { action -> { save(book.spine.lastIndex); action() } },
                 onSyncProgress = onSyncProgress?.let { action -> { action(page) } }, syncing = syncing,
                 modifier = Modifier.align(Alignment.BottomCenter)
@@ -376,6 +422,7 @@ internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save:
             taps = taps, onTaps = { taps = it },
             swipes = swipes, onSwipes = { swipes = it },
             smartNavigation = smartNavigation, onSmartNavigation = { smartNavigation = it },
+            vision = vision, onVision = { vision = it },
             fit = fitMode, onFit = { fitMode = it },
             enhancedDetail = enhancedDetail, onDetail = { enhancedDetail = it },
             detailAvailable = budgetMiB >= ComicZoomRules.MIN_DETAIL_BUDGET_MIB,
