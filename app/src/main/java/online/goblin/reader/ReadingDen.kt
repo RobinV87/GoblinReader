@@ -92,7 +92,7 @@ internal fun ReadingDen(
                     } else DenFeature(featured, compact, tall = false, busy = busy, cover = cover, open = open, sparkAnchor = sparkAnchor)
                 }
             }
-            if (ready && showMoodDiscovery && items.any { !it.book.comic }) item(key = "spark-mood") {
+            if (ready && showMoodDiscovery) item(key = "spark-mood") {
                 StoryMoodShortcut(busy) { moodOpen = true }
             }
             if (!twoPane && shelves.reading.isNotEmpty()) item(key = "reading") {
