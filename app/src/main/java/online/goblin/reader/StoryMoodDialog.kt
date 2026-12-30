@@ -41,9 +41,14 @@ internal fun StoryMoodDialog(items: List<LibraryItem>, featuredId: String?,
     var includeFinished by remember { mutableStateOf(false) }
     var includeWishlist by remember { mutableStateOf(false) }
     var openError by remember { mutableStateOf(false) }
-    val matches = remember(items, mood, featuredId, catalogue, includeFinished, includeWishlist) {
-        mood?.let { UnifiedMoodRules.suggest(items, catalogue?.books.orEmpty(), it, featuredId,
-            includeFinished, includeWishlist) }.orEmpty()
+    val matches by key(items, mood, featuredId, catalogue, includeFinished, includeWishlist) {
+        produceState<List<UnifiedMoodMatch>?>(null) {
+            val selected = mood
+            value = if (selected == null) emptyList() else withContext(Dispatchers.Default) {
+                UnifiedMoodRules.suggest(items, catalogue?.books.orEmpty(), selected, featuredId,
+                    includeFinished, includeWishlist)
+            }
+        }
     }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -83,13 +88,13 @@ internal fun StoryMoodDialog(items: List<LibraryItem>, featuredId: String?,
                 } else {
                     Text("Based on your local library metadata, not a prediction of how a book will make you feel.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (matches.isEmpty()) {
+                    if (matches == null) Text("Finding books…", style = MaterialTheme.typography.bodyMedium)
+                    if (matches?.isEmpty() == true) {
                         Text("No matching books yet. Try another mood or add genre tags in your library.",
                             style = MaterialTheme.typography.bodyMedium)
                     }
-                    matches.forEach { match ->
+                    matches.orEmpty().forEach { match ->
                         val item = match.item
-                        val book = item.book.copy(title = item.title, author = item.author)
                         Surface(onClick = {
                             if (match.local != null) onOpen(match.local)
                             else if (match.catalogue != null) {

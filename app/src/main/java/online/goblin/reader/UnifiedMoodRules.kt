@@ -23,15 +23,16 @@ internal object UnifiedMoodRules {
         featuredId: String?, includeFinished: Boolean = false, includeWishlist: Boolean = false): List<UnifiedMoodMatch> {
         val epubs = local.filterNot { it.book.comic }.distinctBy { it.book.id }
         val byId = epubs.associateBy { it.book.id }
+        val byIsbn = epubs.flatMap { item ->
+            item.book.identifiers.map(::isbn).filter { it.isNotBlank() }.distinct().map { it to item }
+        }.groupBy({ it.first }, { it.second })
         val linked = mutableMapOf<String, MutableList<CatalogueBook>>()
         val remote = mutableListOf<CatalogueBook>()
         for (entry in catalogue.distinctBy { it.id }) {
             if (entry.wanted && !includeWishlist) continue
             val exact = byId[entry.fileId]
             val code = isbn(entry.isbn)
-            val match = exact ?: if (entry.fileId.isBlank() && code.isNotBlank()) epubs.singleOrNull { localBook ->
-                localBook.book.identifiers.any { isbn(it) == code }
-            } else null
+            val match = exact ?: if (entry.fileId.isBlank() && code.isNotBlank()) byIsbn[code]?.singleOrNull() else null
             if (match != null) linked.getOrPut(match.book.id) { mutableListOf() }.add(entry)
             else remote.add(entry)
         }

@@ -31,13 +31,16 @@ internal object StoryMoodRules {
         val epubs = items.filterNot { it.book.comic }.distinctBy { it.book.id }
         val candidates = epubs.filter { it.book.id !in excludedIds && (includeFinished || it.status != "finished") }
         val familiar = epubs.filter { it.book.id !in excludedIds && (it.status == "finished" || it.status == "reading") }
+        val familiarIds = familiar.mapTo(HashSet()) { it.book.id }
+        val authors = if (mood == StoryMood.FAMILIAR) familiar.groupingBy { normal(it.author) }.eachCount() else emptyMap()
+        val series = if (mood == StoryMood.FAMILIAR) familiar.groupingBy { normal(it.series) }.eachCount() else emptyMap()
         val matches = candidates.mapNotNull { item ->
             val reason = if (mood == StoryMood.FAMILIAR) {
-                val other = familiar.filter { it.book.id != item.book.id }
+                val self = if (item.book.id in familiarIds) 1 else 0
                 when {
-                    item.series.isNotBlank() && other.any { normal(it.series) == normal(item.series) && it.series.isNotBlank() } ->
+                    normal(item.series).isNotBlank() && (series[normal(item.series)] ?: 0) > self ->
                         "A series you have already started: ${item.series}"
-                    item.author.isNotBlank() && other.any { normal(it.author) == normal(item.author) && it.author.isNotBlank() } ->
+                    normal(item.author).isNotBlank() && (authors[normal(item.author)] ?: 0) > self ->
                         "An author you have already read: ${item.author}"
                     else -> null
                 }
