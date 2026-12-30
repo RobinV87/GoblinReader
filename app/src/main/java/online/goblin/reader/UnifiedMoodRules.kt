@@ -1,6 +1,7 @@
 package online.goblin.reader
 
 import java.util.Locale
+import kotlin.random.Random
 
 internal data class UnifiedMoodMatch(val item: LibraryItem, val reason: String, val local: Publication?,
     val catalogue: CatalogueBook?, val availability: String)
@@ -19,8 +20,9 @@ internal object UnifiedMoodRules {
         else -> "Owned · " + book.formats.sorted().joinToString(" · ")
     }
 
-    fun suggest(local: List<LibraryItem>, catalogue: List<CatalogueBook>, mood: StoryMood,
-        featuredId: String?, includeFinished: Boolean = false, includeWishlist: Boolean = false): List<UnifiedMoodMatch> {
+    fun suggest(local: List<LibraryItem>, catalogue: List<CatalogueBook>, mood: StoryMood?,
+        featuredId: String?, includeFinished: Boolean = false, includeWishlist: Boolean = false,
+        surpriseSeed: Int = 0): List<UnifiedMoodMatch> {
         val epubs = local.filterNot { it.book.comic }.distinctBy { it.book.id }
         val byId = epubs.associateBy { it.book.id }
         val byIsbn = epubs.flatMap { item ->
@@ -54,7 +56,16 @@ internal object UnifiedMoodRules {
                 genres = listOf(entry.genre).filter { it.isNotBlank() }, series = entry.series),
                 LibraryBookData(id, status = if (entry.wanted) "unread" else status(entry)), null, 0L, 0L)
         }
-        return StoryMoodRules.suggest(combined, mood, featuredId, includeFinished).map { match ->
+        // A surprise is deliberately independent of genre tags and only selects unread books.
+        // Shuffle once per explicit request; the seed keeps the result stable across recomposition.
+        val suggestions = if (mood == null) {
+            combined.filter { it.status == "unread" }
+                .shuffled(Random(surpriseSeed))
+                .sortedBy { it.book.id == featuredId }
+                .take(3)
+                .map { StoryMoodMatch(it, "An unread pick from your collection") }
+        } else StoryMoodRules.suggest(combined, mood, featuredId, includeFinished)
+        return suggestions.map { match ->
             val original = byId[match.item.book.id]
             val remoteBook = remoteById[match.item.book.id]
             val ready = original?.let { it.book.copy(title = it.title, author = it.author) }
