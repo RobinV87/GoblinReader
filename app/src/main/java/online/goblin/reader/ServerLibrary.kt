@@ -2,6 +2,9 @@ package online.goblin.reader
 
 import android.content.Context
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -122,13 +125,14 @@ private fun JSONArray.rows(kind: String): List<KavitaRow> = (0 until length()).m
 @Composable
 internal fun ServerLibrary(context: Context, directory: File, imported: suspend () -> Unit, open: (Publication) -> Unit,
                            openStream: (KavitaStream) -> Unit) {
-    var mode by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Kavita") }
+    val sourcePrefs = remember { context.getSharedPreferences("source_display", Context.MODE_PRIVATE) }
+    var mode by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(sourcePrefs.getString("last_source", "Kavita")?.takeIf { it == "Kavita" || it == "SMB" } ?: "Kavita") }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Connect to a library", style = MaterialTheme.typography.titleMedium)
         Text("Stream from Kavita or import from a network share.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("Kavita" to "Media server", "SMB" to "Network share").forEach { (label, detail) ->
-                FilterChip(selected = mode == label, onClick = { mode = label }, modifier = Modifier.weight(1f),
+                FilterChip(selected = mode == label, onClick = { mode = label; sourcePrefs.edit().putString("last_source", label).apply() }, modifier = Modifier.weight(1f),
                     label = { Column(Modifier.padding(vertical = 2.dp)) {
                         Text(label, style = MaterialTheme.typography.titleSmall)
                         Text(detail, style = MaterialTheme.typography.labelSmall)
@@ -216,10 +220,10 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
             if (client == null) {
                 OutlinedTextField(url, { url = it }, enabled = !busy, label = { Text("Server URL") }, placeholder = { Text("http://192.168.1.10:5000") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row { TextButton(enabled = !busy, onClick = { useKey = true }) { Text(if (useKey) "• Auth key" else "Auth key") }; TextButton(enabled = !busy, onClick = { useKey = false }) { Text(if (!useKey) "• Password" else "Password") } }
-                if (useKey) OutlinedTextField(key, { key = it }, enabled = !busy, label = { Text("Kavita auth key") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (useKey) OutlinedTextField(key, { key = it }, enabled = !busy, label = { Text("Kavita auth key") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
                 else {
                 OutlinedTextField(user, { user = it }, enabled = !busy, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(password, { password = it }, enabled = !busy, label = { Text("Password") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(password, { password = it }, enabled = !busy, label = { Text("Password") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
                 Text("HTTP is allowed for private IPv4 servers only. Credentials travel unencrypted; use a trusted network or HTTPS.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
                 SettingsToggle("Remember login", "Encrypted on this device · reconnect when opening Sources", rememberLogin, enabled = !busy) { rememberLogin = it }
