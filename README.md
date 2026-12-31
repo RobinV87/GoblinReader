@@ -1,49 +1,59 @@
 # GoblinReader
 
-Offline-first Android reader for DRM-free EPUB books, CBZ and CBR comics. Designed for phones and tablets, independent of BookGoblin with optional GoblinEngine integration.
+**Your books. Your pace. Your reading sanctuary.**
 
-## Current status
+GoblinReader is a privacy-first Android reader for DRM-free EPUB books and CBZ/CBR comics. Bring your own library, customize the reading experience, and keep your notes and progress under your control. Built for phones and tablets, including offline use.
 
-Beta 6 candidate (0.1.0-beta.6, Android build 71). Refined Reading Room settings and an optional external PayPal support link are included; publication and physical-device acceptance remain separate from implementation.
+## Download for Android
 
-- Local EPUB and comic library, optional SMB and Kavita libraries.
-- Custom typography, reading themes, focus mode and adaptive layouts.
-- Living Codex: personal wiki, permanent entities, descriptions, attributes, relationships and spoiler-scoped source passages.
-- GoblinSense: opt-in, device-local habit learning, approved adaptive appearance and Midnight profiles, reading pace estimates, ambient-light adaptation, and spoiler-safe return-to-book refreshers. See [GoblinSense documentation](docs/GOBLINSENSE.md).
-- Goblin Lexicon: optional downloadable English dictionary and on-device translation.
-- Local, SMB, HTTPS WebDAV, Google Drive and self-hosted metadata backups in the Engine-enabled build, plus manual portable metadata/full-library ZIPs.
-- Signed updates with checksum, package identity and signing certificate verification.
+**[Download beta APK](https://github.com/RobinV87/GoblinReader/releases/download/v0.1.0-beta.13/GoblinReader.apk)** · [Release notes and all beta.13 assets](https://github.com/RobinV87/GoblinReader/releases/tag/v0.1.0-beta.13) · [All releases](https://github.com/RobinV87/GoblinReader/releases)
 
-See [BETA_ACCEPTANCE.md](BETA_ACCEPTANCE.md) for the release gates. Beta builds are not stable releases. Keep an independent backup and use a disposable library for recovery testing.
+**Android 8.0+ · Beta software · No account required for local reading**
 
-**First beta upgrade:** alpha.65's updater cannot discover GitHub prereleases reliably. Download the signed beta APK from the Releases page once published and install it over the existing signed installation; do not uninstall or clear app data. The beta includes corrected update discovery.
+The published beta linked above is 0.1.0-beta.13 (build 78). There is not yet a stable 1.0 release. Newer pre-releases appear on **All releases**; GitHub's "latest" stable-release link does not include prereleases. Beta software can contain bugs.
 
-## Principles
+## Make reading yours
 
-No mandatory accounts, tracking or mandatory network access for local reading. User-owned files. Android Storage Access Framework. Readium Kotlin for EPUB rendering; separate comic rendering and shared reading-state abstractions. Optional downloads and network integrations remain user-controlled. Never execute untrusted publication scripts or allow unsolicited network requests.
+| | What you can do |
+| --- | --- |
+| **Reading Sanctuary** | Make reading the focus with an optional book-first home, configurable typography, margins, themes, focus mode and Midnight Mode. Resume with the One Tap home-screen widget. |
+| **Your library** | Import your DRM-free EPUBs and CBZ/CBR comics, organize and browse your own collection, and optionally connect to SMB or Kavita libraries. |
+| **Living Codex & Lexicon** | Keep highlights, notes, bookmarks, character and world entries in a personal wiki, with spoiler-aware source passages. Lookup words using the optional offline dictionary and on-device translation. |
+| **GoblinSpark & GoblinSense** | Discover possible next reads by mood, optionally using your BookGoblin catalogue. Enable local habit learning, reading-pace estimates and approved adaptive appearance if you want them. |
+| **Comic Engine** | A dedicated comic-reading experience with streaming page loading, zoom and fit modes, shelf and series navigation, and guided panel features. |
+| **Protect the hoard** | Export portable metadata or full-library ZIP backups. Engine-enabled builds offer optional metadata backups to a local folder, NAS, Google Drive or a compatible self-hosted vault. |
 
-## Releases
+GoblinSense learning is opt-in and device-local. Reading is usable without BookGoblin or an online account.
 
-### Beta 6 — Reading Room polish
+## Install or update
 
-- Grouped settings with compact themed action rows, adaptive appearance controls and readable tablet width.
-- Discreet, voluntary PayPal coffee tip in the Den footer, using the existing SheetGoblin recipient. No payment SDK, account, prompts, tracking integration or feature restrictions. Opens PayPal only when tapped.
-- Existing GoblinSense consent, library recovery and signed update flows are retained.
+1. Download `GoblinReader.apk` from the linked [beta release](https://github.com/RobinV87/GoblinReader/releases/tag/v0.1.0-beta.13), or choose a newer published beta from [all releases](https://github.com/RobinV87/GoblinReader/releases). Do not choose a source-code ZIP.
+2. On Android, open the downloaded APK and review the install prompt. Android may ask permission for your browser or file manager to install apps. Permit it only for this trusted source; you can turn it off afterwards.
+3. Launch GoblinReader and import books from your own files.
+4. Existing users: export a backup before updating, and install the new signed APK **over** the existing installation. Do not uninstall or clear app data. If Android refuses an update, stop and investigate rather than removing the old app.
 
-### Beta 5 — GoblinSense Awakening
+The release also contains a ZIP and an APK SHA-256 checksum for integrity verification. The in-app updater verifies download integrity, package identity and signing certificate. Older alpha builds may not discover beta prereleases reliably; use the manual APK upgrade above.
 
-- Optional Home shortcut and width-aware reader toolbar shortcut, both off by default.
-- App Settings overview with current learning status and explicit access to the existing reader controls.
-- No automatic onboarding or learning consent; no new dependencies, permissions, or background work.
+## Privacy and ownership
 
-### Beta 4 — GoblinSense
+- No ads, mandatory accounts or tracking in local reading.
+- Local reading works offline; optional server connections, online downloads and backups are user-controlled.
+- Your publication files and reading data are yours. Portable ZIP export is available, even without GoblinEngine integration.
+- Optional automated GoblinSync archives contain reading metadata, not copies of your whole ebook library. Keep an independent copy of the original publication files as well.
+- Use only publications you are entitled to read. DRM-protected books are not supported.
 
-- Phase 1: offline habit learning and appearance suggestions.
-- Phase 2: Observe, Suggest and Adapt modes with explicit approvals and manual overrides.
-- Phase 3: personalized reading pace and time estimates.
-- Phase 4: optional ambient-light learning and gradual approved brightness adaptation.
-- Phase 5: optional spoiler-safe memory refreshers based on already-read passages.
+## The Goblin ecosystem
 
-Learning is opt-in and device-local. No cross-device learning sync or generated plot summaries. Test sensor behavior, battery use, reading position and spoiler boundaries on real devices; keep a backup before upgrading. Existing signing and release gates remain unchanged.
+| Project | Role |
+| --- | --- |
+| **GoblinReader** | Read and explore your books and comics. |
+| [BookGoblin](https://github.com/RobinV87/BookGoblin) | Catalogue your collection, reading history and wishlist. |
+| [GoblinEngine](https://github.com/RobinV87/GoblinEngine) | Shared infrastructure for local-first data, backups and app integration. |
 
-See [GitHub Releases](https://github.com/RobinV87/GoblinReader/releases) for signed app packages. Alpha releases may contain defects; consult release notes and keep backups.
+## Feedback and development
+
+GoblinReader is publicly developed and currently in beta. If you find a problem, [open an issue](https://github.com/RobinV87/GoblinReader/issues) with your Android version, app version and steps to reproduce it. Please leave private book excerpts, personal library data and credentials out of reports.
+
+The Android app is built with Kotlin, Jetpack Compose and Readium for EPUB rendering. See [beta acceptance and known release gates](BETA_ACCEPTANCE.md), [GoblinSense](docs/GOBLINSENSE.md), [Comic Reader](COMIC_READER.md), [backup and recovery](GOBLINSYNC.md) and [data integrity](DATA_INTEGRITY.md) for technical details. Physical-device acceptance and independent backups remain important during beta.
+
+If you enjoy the app, an optional support link is available in the app. Donations are voluntary and never unlock features.
