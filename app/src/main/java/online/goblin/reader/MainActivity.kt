@@ -18,6 +18,7 @@ import java.io.ByteArrayOutputStream
 import org.json.JSONObject
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -70,6 +71,7 @@ class MainActivity : ComponentActivity() {
             val showSenseHome = remember(senseUiRevision) { senseDiscovery.homeShortcut }
             val senseHomeStatus = remember(senseUiRevision) { if (showSenseHome) senseStatus(sense) else "" }
             var tab by rememberSaveable { mutableIntStateOf(0) }
+            var sanctuaryBypass by rememberSaveable { mutableStateOf(false) }
             var query by rememberSaveable { mutableStateOf("") }
             var revision by remember { mutableIntStateOf(0) }
             DisposableEffect(Unit) {
@@ -335,6 +337,8 @@ class MainActivity : ComponentActivity() {
             val last = remember(revision, displayBooks) { displayBooks.firstOrNull { it.id == prefs.getString("last", null) } }
             val sparkEnabled = remember(revision) { prefs.getBoolean(StorySparkRules.PREFERENCE, false) }
             val moodEnabled = remember(revision) { prefs.getBoolean(StoryMoodRules.PREFERENCE, false) }
+            val sanctuaryEnabled = remember(revision) { prefs.getBoolean(SanctuaryRules.PREFERENCE, false) }
+            val sanctuaryBook = remember(libraryItems, last?.id) { SanctuaryRules.select(libraryItems, last?.id) }
             val sparkAnchor = remember(revision, libraryItems, last?.id, sparkEnabled) {
                 val featured = denShelves(libraryItems, last?.id).featured
                 if (sparkEnabled && featured != null && !featured.book.comic && featured.status != "finished") {
@@ -390,16 +394,23 @@ class MainActivity : ComponentActivity() {
                             })
                     }
                 } else if (comicId != null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                else BoxWithConstraints(Modifier.fillMaxSize()) {
+                else if (tab == 0 && sanctuaryEnabled && !sanctuaryBypass && !busy && error.isEmpty()) {
+                    BackHandler { sanctuaryBypass = true }
+                    ReadingSanctuary(sanctuaryBook, libraryReady, busy,
+                        cover = { book, modifier -> Cover(book, modifier) }, open = { open(it) },
+                        library = { query = ""; tab = 1 }, den = { sanctuaryBypass = true },
+                        importBook = { picker.launch(arrayOf("*/*")) })
+                } else BoxWithConstraints(Modifier.fillMaxSize()) {
                     val wide = maxWidth >= 720.dp
                     Scaffold(bottomBar = {
-                        if (!wide) RoomNavigation(tab, !busy, false) { tab = it }
+                        if (!wide) RoomNavigation(tab, !busy, false) { if (it == 0) sanctuaryBypass = false; tab = it }
                     }) { padding ->
                     Row(Modifier.fillMaxSize().padding(padding)) {
-                    if (wide) RoomNavigation(tab, !busy, true) { tab = it }
+                    if (wide) RoomNavigation(tab, !busy, true) { if (it == 0) sanctuaryBypass = false; tab = it }
                     Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = if (wide) 28.dp else 16.dp, vertical = 12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             RoomHeading(roomTabTitle(tab), modifier = Modifier.weight(1f))
+                            if (tab == 0 && sanctuaryEnabled) TextButton(enabled = !busy, onClick = { sanctuaryBypass = false }) { Text("Sanctuary") }
                             if (tab == 0 || tab == 1) TextButton(enabled = !busy, onClick = { picker.launch(arrayOf("*/*")) }) { Text("+ Import") }
                         }
                         if (update != null && tab != 2) TextButton(enabled = !busy, onClick = { tab = 2 }) { Text("Update available") }
@@ -433,6 +444,14 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                                 SettingsGroup("Reading tools") {
+                                     SettingsAction(if (sanctuaryEnabled) "Disable Reading Sanctuary" else "Enable Reading Sanctuary",
+                                         if (sanctuaryEnabled) "On · open Home to your current book" else "Off · use a quiet, book-first Home screen",
+                                         modifier = Modifier.testTag("sanctuary-toggle"), enabled = !busy) {
+                                         prefs.edit().putBoolean(SanctuaryRules.PREFERENCE, !sanctuaryEnabled).apply()
+                                         sanctuaryBypass = false
+                                         if (!sanctuaryEnabled) tab = 0
+                                     }
+                                     SettingsRule()
                                     if (ReadingWidget.canPin(this@MainActivity)) {
                                         SettingsAction("Add reading widget", "Resume your current book from your home screen", enabled = !busy) {
                                             ReadingWidget.pin(this@MainActivity)
