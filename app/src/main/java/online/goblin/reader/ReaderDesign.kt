@@ -68,22 +68,26 @@ internal fun RoomSection(title: String, action: String? = null, onAction: () -> 
 }
 
 @Composable
-internal fun RoomNavigation(tab: Int, enabled: Boolean, wide: Boolean, select: (Int) -> Unit) {
+internal fun RoomNavigation(tab: Int, enabled: Boolean, wide: Boolean, updateAvailable: Boolean = false, select: (Int) -> Unit) {
     val order = listOf(0, 1, 3, 2)
     if (wide) NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
         for (index in order) NavigationRailItem(
             modifier = Modifier.testTag("reader-tab-$index"), selected = tab == index,
             enabled = enabled, onClick = { select(index) },
-            icon = { RoomIcon(index) }, label = { Text(if (index == 0) "Den" else roomTabTitle(index)) }
+            icon = { if (index == 2 && updateAvailable) BadgedBox(badge = { Badge(containerColor = RoomUpdateAccent) }) { RoomIcon(index) } else RoomIcon(index) },
+            label = { Text(if (index == 2 && updateAvailable) "Update" else if (index == 0) "Den" else roomTabTitle(index)) }
         )
     } else NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
         for (index in order) NavigationBarItem(
             modifier = Modifier.testTag("reader-tab-$index"), selected = tab == index,
             enabled = enabled, onClick = { select(index) },
-            icon = { RoomIcon(index) }, label = { Text(if (index == 0) "Den" else roomTabTitle(index)) }
+            icon = { if (index == 2 && updateAvailable) BadgedBox(badge = { Badge(containerColor = RoomUpdateAccent) }) { RoomIcon(index) } else RoomIcon(index) },
+            label = { Text(if (index == 2 && updateAvailable) "Update" else if (index == 0) "Den" else roomTabTitle(index)) }
         )
     }
 }
+
+internal val RoomUpdateAccent = Color(0xFFE6A456)
 
 @Composable
 private fun RoomIcon(index: Int) {
