@@ -37,9 +37,17 @@ class SyncSettingsNavigationTest {
 
     @Test fun groupedSettingsKeepCoreActionsDiscoverable() {
         compose.onNodeWithTag("reader-tab-2").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("settings-reading").performScrollTo().performClick()
+        compose.onNodeWithTag("sanctuary-toggle").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("open-sense-settings").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("settings-back").performClick()
+        compose.onNodeWithTag("settings-language").performScrollTo().performClick()
         compose.onNodeWithText("My vocabulary").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("settings-back").performClick()
+        compose.onNodeWithTag("settings-storage").performScrollTo().performClick()
         compose.onNodeWithText("Restore ZIP backup").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("settings-back").performClick()
+        compose.onNodeWithTag("settings-updates").performScrollTo().performClick()
         compose.onNodeWithText("Check for updates").performScrollTo().assertIsDisplayed()
     }
 
@@ -47,6 +55,7 @@ class SyncSettingsNavigationTest {
         // Compose semantics are the authoritative selectors for the library
         // screen; accessibility text can be merged with icon/selection state.
         compose.onNodeWithTag("reader-tab-2").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("settings-storage").performScrollTo().performClick()
         if (readerSyncAvailable()) {
             compose.onNodeWithTag("open-goblinsync").performScrollTo().assertIsDisplayed().performClick()
             // The engine renders native views. Inspect the actual resumed activity,
