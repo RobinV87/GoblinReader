@@ -5,12 +5,17 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import java.io.ByteArrayOutputStream
 import org.json.JSONArray
 import java.security.MessageDigest
 
 /** Wire-compatible mirror of GoblinEngine LibraryCatalogueBridge v1. */
 internal object CatalogueWire {
     const val URI = "content://com.bookgoblin.catalogue/v1/books"
+    const val COVER_URI = "content://com.bookgoblin.catalogue/v1/covers"
+    const val MAX_COVER_BYTES = 5 * 1024 * 1024
     const val ACTION_OPEN = "com.goblinengine.bridge.OPEN_CATALOGUE_BOOK"
     const val EXTRA_ID = "com.goblinengine.bridge.CATALOGUE_ID"
     const val MAX_ROWS = 50000
@@ -72,6 +77,32 @@ internal object CatalogueClient {
             } ?: return CatalogueResult(false)
         if (trusted(context)) CatalogueResult(true, rows) else CatalogueResult(false)
     }.getOrDefault(CatalogueResult(false))
+
+    /** Read a bounded thumbnail from the signed companion; never contacts the network. */
+    fun cover(context: Context, id: String): Bitmap? = runCatching {
+        if (!CatalogueWire.validId(id) || !trusted(context) ||
+            context.packageManager.resolveContentProvider("com.bookgoblin.catalogue", 0)?.packageName != PACKAGE)
+            return null
+        val uri = Uri.parse(CatalogueWire.COVER_URI).buildUpon().appendPath(id).build()
+        val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                if (output.size() + count > CatalogueWire.MAX_COVER_BYTES) return null
+                output.write(buffer, 0, count)
+            }
+            output.toByteArray()
+        } ?: return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth !in 2..20000 || bounds.outHeight !in 2..20000) return null
+        var sample = 1
+        while (bounds.outWidth / sample > 512 || bounds.outHeight / sample > 768) sample *= 2
+        if (!trusted(context)) return null
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+    }.getOrNull()
 
     fun open(context: Context, id: String): Boolean = runCatching {
         if (!trusted(context) || !CatalogueWire.validId(id)) return false
