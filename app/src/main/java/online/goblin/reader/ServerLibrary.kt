@@ -2,6 +2,9 @@ package online.goblin.reader
 
 import android.content.Context
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -122,13 +125,14 @@ private fun JSONArray.rows(kind: String): List<KavitaRow> = (0 until length()).m
 @Composable
 internal fun ServerLibrary(context: Context, directory: File, imported: suspend () -> Unit, open: (Publication) -> Unit,
                            openStream: (KavitaStream) -> Unit) {
-    var mode by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Kavita") }
+    val sourcePrefs = remember { context.getSharedPreferences("source_display", Context.MODE_PRIVATE) }
+    var mode by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(sourcePrefs.getString("last_source", "Kavita")?.takeIf { it == "Kavita" || it == "SMB" } ?: "Kavita") }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Connect to a library", style = MaterialTheme.typography.titleMedium)
         Text("Stream from Kavita or import from a network share.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("Kavita" to "Media server", "SMB" to "Network share").forEach { (label, detail) ->
-                FilterChip(selected = mode == label, onClick = { mode = label }, modifier = Modifier.weight(1f),
+                FilterChip(selected = mode == label, onClick = { mode = label; sourcePrefs.edit().putString("last_source", label).apply() }, modifier = Modifier.weight(1f),
                     label = { Column(Modifier.padding(vertical = 2.dp)) {
                         Text(label, style = MaterialTheme.typography.titleSmall)
                         Text(detail, style = MaterialTheme.typography.labelSmall)
@@ -151,6 +155,9 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
     var user by remember { mutableStateOf(prefs.getString("user", "").orEmpty()) }
     var password by remember { mutableStateOf("") }
     var useKey by remember { mutableStateOf(true) }
+    val credentials = remember { SourceCredentialStore(context) }
+    var rememberLogin by remember { mutableStateOf(false) }
+    var savedLogin by remember { mutableStateOf(false) }
     var key by remember { mutableStateOf("") }
     var client by remember { mutableStateOf<KavitaClient?>(null) }
     var rows by remember { mutableStateOf(emptyList<KavitaRow>()) }
@@ -160,6 +167,7 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
     var status by remember { mutableStateOf("Connect to your Kavita server") }
     val scope = rememberCoroutineScope()
     fun run(block: suspend () -> Unit) {
+        if (busy) return
         busy = true
         scope.launch {
             try { block() }
@@ -168,24 +176,67 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
             finally { busy = false }
         }
     }
+    suspend fun connect(profile: SourceLogin, persist: Boolean?) {
+        val (connected, result) = withContext(Dispatchers.IO) {
+            val api = KavitaClient(profile.endpoint).also {
+                if (profile.useKey) it.loginKey(profile.secret) else it.login(profile.user, profile.secret)
+            }
+            api to api.libraries().rows("Library")
+        }
+        client = connected; rows = result; history = emptyList(); password = ""; key = ""; query = ""
+        prefs.edit().putString("url", profile.endpoint).putString("user", profile.user).apply()
+        status = "Connected · " + rows.size + " libraries"
+        if (persist != null) {
+            try {
+                withContext(Dispatchers.IO) {
+                    if (persist) credentials.save(SourceKind.KAVITA, profile)
+                    else credentials.forget(SourceKind.KAVITA)
+                }
+                savedLogin = persist
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { status += " · Could not change saved login" }
+        }
+    }
+    LaunchedEffect(Unit) {
+        busy = true
+        try {
+            val profile = withContext(Dispatchers.IO) {
+                credentials.read(SourceKind.KAVITA)
+            }
+            if (profile != null) {
+                savedLogin = true; rememberLogin = true
+                url = profile.endpoint; user = profile.user; useKey = profile.useKey
+                status = "Connecting to saved server…"
+                connect(profile, null)
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) {
+            savedLogin = withContext(Dispatchers.IO) { credentials.exists(SourceKind.KAVITA) }
+            status = "Saved login unavailable. Enter credentials again or forget saved login."
+        } finally { busy = false }
+    }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             if (client == null) {
-                OutlinedTextField(url, { url = it }, label = { Text("Server URL") }, placeholder = { Text("http://192.168.1.10:5000") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Row { TextButton(onClick = { useKey = true }) { Text(if (useKey) "• Auth key" else "Auth key") }; TextButton(onClick = { useKey = false }) { Text(if (!useKey) "• Password" else "Password") } }
-                if (useKey) OutlinedTextField(key, { key = it }, label = { Text("Kavita auth key (not saved)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(url, { url = it }, enabled = !busy, label = { Text("Server URL") }, placeholder = { Text("http://192.168.1.10:5000") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row { TextButton(enabled = !busy, onClick = { useKey = true }) { Text(if (useKey) "• Auth key" else "Auth key") }; TextButton(enabled = !busy, onClick = { useKey = false }) { Text(if (!useKey) "• Password" else "Password") } }
+                if (useKey) OutlinedTextField(key, { key = it }, enabled = !busy, label = { Text("Kavita auth key") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
                 else {
-                OutlinedTextField(user, { user = it }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(password, { password = it }, label = { Text("Password (not saved)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(user, { user = it }, enabled = !busy, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(password, { password = it }, enabled = !busy, label = { Text("Password") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
                 Text("HTTP is allowed for private IPv4 servers only. Credentials travel unencrypted; use a trusted network or HTTPS.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
-                Button(enabled = !busy, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, onClick = { run {
-                    val connected = withContext(Dispatchers.IO) { KavitaClient(url).also { if (useKey) it.loginKey(key) else it.login(user.trim(), password) } }
-                    val result = withContext(Dispatchers.IO) { connected.libraries().rows("Library") }
-                    client = connected; rows = result; history = emptyList(); password = ""; key = ""
-                    prefs.edit().putString("url", url).putString("user", user).apply()
-                    status = "Connected · " + rows.size + " libraries"
-                } }) { Text("Connect") }
+                SettingsToggle("Remember login", "Encrypted on this device · reconnect when opening Sources", rememberLogin, enabled = !busy) { rememberLogin = it }
+                Button(enabled = !busy, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, onClick = {
+                    val profile = SourceLogin(url.trim().trimEnd('/'), "", user.trim(), "", useKey, if (useKey) key.trim() else password)
+                    val persist = rememberLogin
+                    run { connect(profile, persist) }
+                }) { Text("Connect") }
+                if (savedLogin) TextButton(enabled = !busy, onClick = { run {
+                    val profile = withContext(Dispatchers.IO) { credentials.read(SourceKind.KAVITA) } ?: error("No saved login")
+                    url = profile.endpoint; user = profile.user; useKey = profile.useKey
+                    connect(profile, null)
+                } }) { Text("Reconnect to saved server") }
             } else {
                 Row {
                     TextButton(enabled = !busy, onClick = { client = null; rows = emptyList(); history = emptyList(); status = "Disconnected" }) { Text("Disconnect") }
@@ -193,6 +244,11 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
                 }
                 OutlinedTextField(query, { query = it }, label = { Text("Filter current list") }, modifier = Modifier.fillMaxWidth())
             }
+            if (savedLogin) TextButton(enabled = !busy, onClick = { run {
+                withContext(Dispatchers.IO) { credentials.forget(SourceKind.KAVITA) }
+                savedLogin = false; rememberLogin = false; client = null; rows = emptyList(); history = emptyList(); password = ""; key = ""
+                status = "Saved login removed"
+            } }) { Text("Forget saved login") }
             Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         }

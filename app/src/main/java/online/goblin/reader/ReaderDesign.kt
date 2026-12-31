@@ -17,8 +17,8 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 internal fun ReadingRoomTheme(appearance: String, content: @Composable () -> Unit) {
-    val dark = appearance == "night" || (appearance == "system" && isSystemInDarkTheme())
-    val colors = if (dark) darkColorScheme(
+    val dark = appearance in setOf("night", "midnight", "slate") || (appearance == "system" && isSystemInDarkTheme())
+    val base = if (dark) darkColorScheme(
         primary = Color(0xFFA8BF92), onPrimary = Color(0xFF182117),
         primaryContainer = Color(0xFF30442B), onPrimaryContainer = Color(0xFFD8EAC6),
         secondaryContainer = Color(0xFF303C2E), onSecondaryContainer = Color(0xFFE0EBD5),
@@ -37,6 +37,25 @@ internal fun ReadingRoomTheme(appearance: String, content: @Composable () -> Uni
         surfaceContainer = Color(0xFFF0EEE4), surfaceContainerHigh = Color(0xFFE8E8DC),
         outline = Color(0xFF717D6C), outlineVariant = Color(0xFFC9D0C2)
     )
+    val colors = when (appearance) {
+        "midnight" -> base.copy(primary = Color(0xFFBBC8F0), onPrimary = Color(0xFF1B294A),
+            primaryContainer = Color(0xFF303C60), onPrimaryContainer = Color(0xFFE0E7FF),
+            secondaryContainer = Color(0xFF30384E), onSecondaryContainer = Color(0xFFE0E7FF),
+            background = Color(0xFF10131D), onBackground = Color(0xFFE6E8F0),
+            surface = Color(0xFF191E2B), onSurface = Color(0xFFE6E8F0),
+            surfaceVariant = Color(0xFF2C3448), onSurfaceVariant = Color(0xFFBFC6DA),
+            surfaceContainer = Color(0xFF1D2333), surfaceContainerHigh = Color(0xFF282E40),
+            outline = Color(0xFF8C96B0), outlineVariant = Color(0xFF3B455B))
+        "slate" -> base.copy(primary = Color(0xFFC9CED3), onPrimary = Color(0xFF23282D),
+            primaryContainer = Color(0xFF3B424A), onPrimaryContainer = Color(0xFFE7EAED),
+            secondaryContainer = Color(0xFF373D43), onSecondaryContainer = Color(0xFFE3E7EB),
+            background = Color(0xFF16191C), onBackground = Color(0xFFEDEEF0),
+            surface = Color(0xFF22262A), onSurface = Color(0xFFEDEEF0),
+            surfaceVariant = Color(0xFF363D43), onSurfaceVariant = Color(0xFFC3C8CC),
+            surfaceContainer = Color(0xFF272B30), surfaceContainerHigh = Color(0xFF30353A),
+            outline = Color(0xFF929AA2), outlineVariant = Color(0xFF454D54))
+        else -> base
+    }
     MaterialTheme(colorScheme = colors, shapes = Shapes(
         extraSmall = RoundedCornerShape(4.dp), small = RoundedCornerShape(8.dp),
         medium = RoundedCornerShape(10.dp), large = RoundedCornerShape(12.dp),
