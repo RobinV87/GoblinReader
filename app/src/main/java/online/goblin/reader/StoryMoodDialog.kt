@@ -1,5 +1,6 @@
 package online.goblin.reader
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -7,6 +8,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -277,6 +281,15 @@ private fun MoodBookCard(match: UnifiedMoodMatch, cover: @Composable (Publicatio
     featured: Boolean, onOpen: () -> Unit) {
     val item = match.item
     val local = match.local
+    val context = LocalContext.current
+    val catalogueId = match.catalogue?.id
+    val sharedCover by key(catalogueId) {
+        produceState<android.graphics.Bitmap?>(null, context, catalogueId) {
+            if (local == null && catalogueId != null) {
+                value = withContext(Dispatchers.IO) { CatalogueClient.cover(context, catalogueId) }
+            }
+        }
+    }
     val action = when {
         local != null && item.status == "reading" -> "Continue reading"
         local != null && item.status == "finished" -> "Read again"
@@ -296,6 +309,12 @@ private fun MoodBookCard(match: UnifiedMoodMatch, cover: @Composable (Publicatio
             horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.Top) {
             val width = if (featured) 104.dp else 76.dp
             if (local != null) cover(local, Modifier.width(width))
+            else if (sharedCover != null) Image(
+                bitmap = sharedCover!!.asImageBitmap(),
+                contentDescription = null,
+                modifier = Modifier.width(width).aspectRatio(2f / 3f).clip(MaterialTheme.shapes.small),
+                contentScale = ContentScale.Fit
+            )
             else Surface(Modifier.width(width).aspectRatio(2f / 3f),
                 shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.secondaryContainer) {
                 Row(Modifier.fillMaxSize()) {
