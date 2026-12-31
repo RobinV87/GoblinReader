@@ -35,6 +35,9 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
     var connectedDomain by remember { mutableStateOf("WORKGROUP") }
     var revealPassword by remember { mutableStateOf(false) }
     var password by remember { mutableStateOf("") }
+    val credentials = remember { SourceCredentialStore(context) }
+    var rememberLogin by remember { mutableStateOf(false) }
+    var savedLogin by remember { mutableStateOf(false) }
     var entries by remember { mutableStateOf(emptyList<RemoteEntry>()) }
     var stack by remember { mutableStateOf(emptyList<String>()) }
     var status by remember { mutableStateOf("Enter your SMB server and share path") }
@@ -70,10 +73,7 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
             }
         }
     }
-    fun browse(url: String, nextStack: List<String>, username: String, secret: String, workgroup: String) {
-        busy = true
-        scope.launch {
-            try {
+    suspend fun browseNow(url: String, nextStack: List<String>, username: String, secret: String, workgroup: String, profile: SourceLogin? = null, persist: Boolean? = null) {
                 val result = withContext(Dispatchers.IO) {
                     SmbBackend.list(url, workgroup, username, secret)
                 }
@@ -87,10 +87,50 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
                 connectedUser = username
                 connectedPassword = secret
                 status = "${result.size} items"
-            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                if (profile != null) {
+                    password = ""; revealPassword = false
+                    prefs.edit().putString("host", profile.endpoint).putString("path", profile.path)
+                        .putString("user", profile.user).putString("domain", profile.domain).apply()
+                    if (persist != null) {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                if (persist) credentials.save(SourceKind.SMB, profile)
+                                else credentials.forget(SourceKind.SMB)
+                            }
+                            savedLogin = persist
+                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (_: Exception) { status += " · Could not change saved login" }
+                    }
+                }
+    }
+    fun browse(url: String, nextStack: List<String>, username: String, secret: String, workgroup: String,
+        profile: SourceLogin? = null, persist: Boolean? = null) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try { browseNow(url, nextStack, username, secret, workgroup, profile, persist) }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { status = "Connection failed: " + SmbBackend.diagnostic(e) }
             finally { busy = false }
         }
+    }
+    suspend fun reconnectSaved() {
+        val profile = withContext(Dispatchers.IO) { credentials.read(SourceKind.SMB) } ?: return
+        savedLogin = true; rememberLogin = true
+        host = profile.endpoint; path = profile.path; user = profile.user; domain = profile.domain
+        val target = SmbBackend.root(profile.endpoint, profile.path)
+        status = "Connecting to saved share…"
+        browseNow(target, listOf(target), profile.user, profile.secret, profile.domain, profile)
+    }
+    LaunchedEffect(Unit) {
+        busy = true
+        try { reconnectSaved() }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) {
+            savedLogin = withContext(Dispatchers.IO) { credentials.exists(SourceKind.SMB) }
+            showConnection = true
+            status = "Saved login unavailable. Enter credentials again or forget saved login."
+        } finally { busy = false }
     }
     fun downloadBatch(batch: List<RemoteEntry>) {
         busy = true
@@ -128,17 +168,45 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
             OutlinedTextField(path, { path = it }, label = { Text("Share/folder path") }, placeholder = { Text("Books/EPUB") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(domain, { domain = it }, label = { Text("Domain / Workgroup") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(user, { user = it }, label = { Text("Username (optional)") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(password, { password = it }, label = { Text("Password (not saved)") }, visualTransformation = if (revealPassword) VisualTransformation.None else PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false), trailingIcon = { TextButton(onClick = { revealPassword = !revealPassword }) { Text(if (revealPassword) "Hide" else "Show") } }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(password, { password = it }, label = { Text("Password") }, visualTransformation = if (revealPassword) VisualTransformation.None else PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false), trailingIcon = { TextButton(onClick = { revealPassword = !revealPassword }) { Text(if (revealPassword) "Hide" else "Show") } }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
+            SettingsToggle("Remember login", "Encrypted on this device · reconnect when opening Sources", rememberLogin, enabled = !busy) { rememberLogin = it }
             Button(enabled = !busy, onClick = {
                 try {
                     val url = SmbBackend.root(host.trim(), path)
-                    prefs.edit().putString("host", host.trim()).putString("path", path).putString("user", user).putString("domain", domain.trim()).apply()
                     require(password.isNotEmpty()) { "Enter your SMB password" }
-                    browse(url, listOf(url), user.trim(), password, domain.trim())
+                    val profile = SourceLogin(host.trim(), path.trim(), user.trim(), domain.trim(), false, password)
+                    browse(url, listOf(url), profile.user, profile.secret, profile.domain, profile, rememberLogin)
                 } catch (e: Exception) { status = e.message ?: "Invalid server path" }
             }) { Text("Connect") }
             OutlinedButton(enabled = !busy, onClick = { systemPicker.launch(arrayOf("application/epub+zip", "application/octet-stream")) }) { Text("Import via Android storage") }
             }
+            if (savedLogin && showConnection) TextButton(enabled = !busy, onClick = {
+                busy = true
+                scope.launch {
+                    try { reconnectSaved() }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: Exception) { status = "Saved login unavailable" }
+                    finally { busy = false }
+                }
+            }) { Text("Reconnect to saved share") }
+            if (savedLogin) TextButton(enabled = !busy, onClick = {
+                busy = true
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) { credentials.forget(SourceKind.SMB) }
+                        savedLogin = false; rememberLogin = false; connectedPassword = ""; connectedUser = ""
+                        password = ""; revealPassword = false; entries = emptyList(); stack = emptyList(); selected = emptySet()
+                        showConnection = true; status = "Saved login removed"
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: Exception) { status = "Could not remove saved login" }
+                    finally { busy = false }
+                }
+            }) { Text("Forget saved login") }
+            if (stack.isNotEmpty()) TextButton(enabled = !busy, onClick = {
+                connectedPassword = ""; connectedUser = ""; password = ""; revealPassword = false
+                entries = emptyList(); stack = emptyList(); selected = emptySet(); showConnection = true
+                status = "Disconnected"
+            }) { Text("Disconnect") }
             Text(status, style = MaterialTheme.typography.bodyMedium)
             if (busy && total > 0) { LinearProgressIndicator(progress = { completed.toFloat() / total }, modifier = Modifier.fillMaxWidth()); Text("$completed / $total books") }
             else if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
