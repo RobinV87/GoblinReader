@@ -4,9 +4,9 @@
 
 GoblinReader is a privacy-first Android reader for DRM-free EPUB books and CBZ/CBR comics. Bring your own library, customize the reading experience, and keep your notes and progress under your control. Built for phones and tablets, including offline use.
 
-[![Download Android beta](https://img.shields.io/badge/Download_Android_beta-0.1.0--beta.13-2e7356?style=for-the-badge)](https://github.com/RobinV87/GoblinReader/releases/download/v0.1.0-beta.13/GoblinReader.apk)
+## Download for Android
 
-[Download beta APK](https://github.com/RobinV87/GoblinReader/releases/download/v0.1.0-beta.13/GoblinReader.apk) · [Release notes and all beta.13 assets](https://github.com/RobinV87/GoblinReader/releases/tag/v0.1.0-beta.13) · [All releases](https://github.com/RobinV87/GoblinReader/releases)
+**[Download beta APK](https://github.com/RobinV87/GoblinReader/releases/download/v0.1.0-beta.13/GoblinReader.apk)** · [Release notes and all beta.13 assets](https://github.com/RobinV87/GoblinReader/releases/tag/v0.1.0-beta.13) · [All releases](https://github.com/RobinV87/GoblinReader/releases)
 
 **Android 8.0+ · Beta software · No account required for local reading**
 
