@@ -1,6 +1,10 @@
 package online.goblin.reader
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.testTag
@@ -64,25 +68,83 @@ internal fun SettingsAction(title: String, subtitle: String? = null, modifier: M
     }
 }
 
+private data class AppThemeChoice(val value: String, val label: String, val description: String)
+private val appThemes = listOf(
+    AppThemeChoice("night", "Night", "Forest green · original"),
+    AppThemeChoice("paper", "Paper", "Warm cream · light"),
+    AppThemeChoice("midnight", "Midnight", "Deep indigo · dark"),
+    AppThemeChoice("slate", "Slate", "Soft monochrome · dark"),
+    AppThemeChoice("system", "System", "Follow your device")
+)
+
 @Composable
 internal fun SettingsAppearance(appearance: String, enabled: Boolean, onSelect: (String) -> Unit) {
-    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("App theme", style = MaterialTheme.typography.bodyLarge)
-        Text("Does not change book page colors.", style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        val choices = listOf("night" to "Night", "paper" to "Paper", "system" to "System")
+    Column(Modifier.padding(12.dp).selectableGroup(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Choose your reading room", style = MaterialTheme.typography.titleMedium)
+        Text("Preview each app theme. Tap to apply immediately. Book page colors are independent.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val selected = appThemes.firstOrNull { it.value == appearance } ?: appThemes.first()
+        ReadingRoomTheme(selected.value) { ThemeSample(large = true) }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val fontScale = LocalDensity.current.fontScale
-            if (maxWidth < 260.dp || fontScale > 1.3f) Column {
-                choices.forEach { (value, label) ->
-                    FilterChip(selected = appearance == value, enabled = enabled, onClick = { onSelect(value) },
-                        label = { Text(label) }, modifier = Modifier.fillMaxWidth())
+            val columns = if (maxWidth >= 500.dp) 2 else 1
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                appThemes.chunked(columns).forEach { choices ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        choices.forEach { choice ->
+                            Surface(Modifier.weight(1f).selectable(selected = appearance == choice.value,
+                                enabled = enabled, role = Role.RadioButton, onClick = { onSelect(choice.value) })
+                                .testTag("app-theme-" + choice.value), shape = MaterialTheme.shapes.medium,
+                                border = BorderStroke(if (appearance == choice.value) 2.dp else 1.dp,
+                                    if (appearance == choice.value) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                                color = MaterialTheme.colorScheme.surfaceContainer) {
+                                Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Box(Modifier.width(90.dp)) {
+                                        ReadingRoomTheme(choice.value) { ThemeSample(large = false) }
+                                    }
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(choice.label, style = MaterialTheme.typography.titleSmall)
+                                        Text(choice.description, style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    RadioButton(selected = appearance == choice.value, onClick = null, enabled = enabled)
+                                }
+                            }
+                        }
+                        repeat(columns - choices.size) { Spacer(Modifier.weight(1f)) }
+                    }
                 }
-            } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                choices.forEach { (value, label) ->
-                    FilterChip(selected = appearance == value, enabled = enabled, onClick = { onSelect(value) },
-                        label = { Text(label) }, modifier = Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemeSample(large: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    Surface(color = colors.background, contentColor = colors.onBackground, shape = MaterialTheme.shapes.small,
+        modifier = Modifier.fillMaxWidth(), border = BorderStroke(1.dp, colors.outlineVariant)) {
+        Column(Modifier.padding(if (large) 14.dp else 6.dp), verticalArrangement = Arrangement.spacedBy(if (large) 10.dp else 4.dp)) {
+            if (large) Text("The Den", style = MaterialTheme.typography.titleMedium)
+            Surface(color = colors.surfaceContainer, contentColor = colors.onSurface, shape = MaterialTheme.shapes.small) {
+                Row(Modifier.fillMaxWidth().padding(if (large) 10.dp else 5.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Surface(color = colors.primaryContainer, shape = MaterialTheme.shapes.extraSmall, modifier = Modifier.width(if (large) 38.dp else 16.dp).aspectRatio(0.66f)) {}
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (large) {
+                            Text("Your next chapter", style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Serif))
+                            Text("Your current read", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                        } else {
+                            Surface(color = colors.onSurfaceVariant, modifier = Modifier.fillMaxWidth().height(3.dp)) {}
+                            Surface(color = colors.outline, modifier = Modifier.fillMaxWidth(.65f).height(2.dp)) {}
+                        }
+                        RoomProgress(.45f)
+                    }
                 }
+            }
+            Surface(color = colors.primary, contentColor = colors.onPrimary, shape = MaterialTheme.shapes.small,
+                modifier = Modifier.fillMaxWidth().height(if (large) 34.dp else 9.dp)) {
+                if (large) Box(contentAlignment = Alignment.Center) { Text("Continue reading", style = MaterialTheme.typography.labelMedium) }
             }
         }
     }
