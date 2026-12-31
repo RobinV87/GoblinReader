@@ -32,7 +32,7 @@ internal fun ReadingSanctuary(
     item: LibraryItem?, ready: Boolean, busy: Boolean,
     cover: @Composable (Publication, Modifier) -> Unit,
     open: (Publication) -> Unit, library: () -> Unit, den: () -> Unit,
-    importBook: () -> Unit
+    importBook: () -> Unit, updateTag: String? = null, onUpdate: () -> Unit = {}
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(Modifier.fillMaxSize().testTag("reading-sanctuary"), color = colors.background) {
@@ -47,6 +47,9 @@ internal fun ReadingSanctuary(
                     }
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = library, enabled = !busy) { Text("Library") }
+                }
+                if (updateTag != null) Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    RoomUpdateNotice(updateTag, !busy, onUpdate)
                 }
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Column(Modifier.widthIn(max = 720.dp).fillMaxWidth()

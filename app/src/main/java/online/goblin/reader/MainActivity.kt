@@ -71,6 +71,9 @@ class MainActivity : ComponentActivity() {
             val showSenseHome = remember(senseUiRevision) { senseDiscovery.homeShortcut }
             val senseHomeStatus = remember(senseUiRevision) { if (showSenseHome) senseStatus(sense) else "" }
             var tab by rememberSaveable { mutableIntStateOf(0) }
+            var settingsPage by rememberSaveable { mutableStateOf(SettingsPage.HOME) }
+            fun openUpdates() { settingsPage = SettingsPage.UPDATES; tab = 2 }
+            BackHandler(enabled = tab == 2 && settingsPage != SettingsPage.HOME && comicId == null && streamedComic == null && !busy) { settingsPage = SettingsPage.HOME }
             var sanctuaryBypass by rememberSaveable { mutableStateOf(false) }
             var query by rememberSaveable { mutableStateOf("") }
             var revision by remember { mutableIntStateOf(0) }
@@ -129,8 +132,12 @@ class MainActivity : ComponentActivity() {
             }
             var update by remember { mutableStateOf<JSONObject?>(null) }
             var updateStatus by remember { mutableStateOf("Checking for updates…") }
+            var checkingUpdate by remember { mutableStateOf(false) }
+            var lastUpdateCheck by remember { mutableLongStateOf(-1L) }
             suspend fun checkUpdate() {
-                update = null
+                if (checkingUpdate) return
+                checkingUpdate = true
+                lastUpdateCheck = android.os.SystemClock.elapsedRealtime()
                 updateStatus = "Checking for updates…"
                 try {
                     val installed = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
@@ -157,14 +164,18 @@ class MainActivity : ComponentActivity() {
                     }
                     update = release
                     updateStatus = if (release != null) "Update available" else "Up to date"
-                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                } catch (e: kotlinx.coroutines.CancellationException) { lastUpdateCheck = -1L; throw e }
                 catch (e: Exception) { updateStatus = "Could not check for updates" }
+                finally { checkingUpdate = false }
             }
             LaunchedEffect(Unit) {
                 refresh()
                 withContext(Dispatchers.IO) { queueReaderSync(applicationContext) }
-                checkUpdate()
-
+            }
+            LaunchedEffect(senseUiRevision) {
+                if (!busy && (lastUpdateCheck < 0 || android.os.SystemClock.elapsedRealtime() - lastUpdateCheck >= 15 * 60 * 1000L)) {
+                    checkUpdate()
+                }
             }
             fun backupManifest(): JSONObject = synchronized(ReadingSessions::class.java) {
                 JSONObject().apply {
@@ -399,21 +410,25 @@ class MainActivity : ComponentActivity() {
                     ReadingSanctuary(sanctuaryBook, libraryReady, busy,
                         cover = { book, modifier -> Cover(book, modifier) }, open = { open(it) },
                         library = { query = ""; tab = 1 }, den = { sanctuaryBypass = true },
-                        importBook = { picker.launch(arrayOf("*/*")) })
+                        importBook = { picker.launch(arrayOf("*/*")) },
+                        updateTag = update?.optString("tag_name"), onUpdate = { openUpdates() })
                 } else BoxWithConstraints(Modifier.fillMaxSize()) {
                     val wide = maxWidth >= 720.dp
                     Scaffold(bottomBar = {
-                        if (!wide) RoomNavigation(tab, !busy, false) { if (it == 0) sanctuaryBypass = false; tab = it }
+                        if (!wide) RoomNavigation(tab, !busy, false, update != null) { if (it == 0) sanctuaryBypass = false; if (it == 2) settingsPage = SettingsPage.HOME; tab = it }
                     }) { padding ->
                     Row(Modifier.fillMaxSize().padding(padding)) {
-                    if (wide) RoomNavigation(tab, !busy, true) { if (it == 0) sanctuaryBypass = false; tab = it }
+                    if (wide) RoomNavigation(tab, !busy, true, update != null) { if (it == 0) sanctuaryBypass = false; if (it == 2) settingsPage = SettingsPage.HOME; tab = it }
                     Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = if (wide) 28.dp else 16.dp, vertical = 12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            RoomHeading(roomTabTitle(tab), modifier = Modifier.weight(1f))
+                            if (tab == 2 && settingsPage != SettingsPage.HOME) {
+                                TextButton(enabled = !busy, onClick = { settingsPage = SettingsPage.HOME }, modifier = Modifier.testTag("settings-back")) { Text("‹ Back") }
+                            }
+                            RoomHeading(if (tab == 2) settingsPage.title else roomTabTitle(tab), modifier = Modifier.weight(1f))
                             if (tab == 0 && sanctuaryEnabled) TextButton(enabled = !busy, onClick = { sanctuaryBypass = false }) { Text("Sanctuary") }
                             if (tab == 0 || tab == 1) TextButton(enabled = !busy, onClick = { picker.launch(arrayOf("*/*")) }) { Text("+ Import") }
                         }
-                        if (update != null && tab != 2) TextButton(enabled = !busy, onClick = { tab = 2 }) { Text("Update available") }
+                        if (update != null && tab != 2) RoomUpdateNotice(update!!.optString("tag_name"), !busy) { openUpdates() }
                         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                         if (error.isNotEmpty()) Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.medium) {
                             Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -436,50 +451,50 @@ class MainActivity : ComponentActivity() {
                                 cover = { book, modifier -> Cover(book, modifier) }, open = { open(it) }, remove = { removeBook = it },
                                 modifier = Modifier.weight(1f))
                             3 -> ServerLibrary(this@MainActivity, directory, { refresh() }, { open(it) }, { streamedComic = it })
-                            else -> RoomSettingsPage(Modifier.weight(1f)) {
-                                SettingsGroup("Appearance") {
+                            else -> key(settingsPage) { RoomSettingsPage(Modifier.weight(1f)) {
+                                when (settingsPage) {
+                                SettingsPage.HOME -> SettingsIndex(appearance, packageManager.getPackageInfo(packageName, 0).versionName.orEmpty(),
+                                    update?.optString("tag_name"), !busy) { settingsPage = it }
+                                SettingsPage.APPEARANCE -> SettingsGroup("App theme") {
                                     SettingsAppearance(appearance, !busy) { value ->
                                         appearance = value
                                         prefs.edit().putString("roomAppearance", value).apply()
                                     }
                                 }
-                                SettingsGroup("Reading tools") {
-                                     SettingsAction(if (sanctuaryEnabled) "Disable Reading Sanctuary" else "Enable Reading Sanctuary",
-                                         if (sanctuaryEnabled) "On · open Home to your current book" else "Off · use a quiet, book-first Home screen",
-                                         modifier = Modifier.testTag("sanctuary-toggle"), enabled = !busy) {
-                                         prefs.edit().putBoolean(SanctuaryRules.PREFERENCE, !sanctuaryEnabled).apply()
-                                         sanctuaryBypass = false
-                                         if (!sanctuaryEnabled) tab = 0
-                                     }
-                                     SettingsRule()
+                                SettingsPage.READING -> SettingsGroup("Reading preferences") {
+                                    SettingsToggle("Reading Sanctuary", "Open Home to your current book", sanctuaryEnabled,
+                                        modifier = Modifier.testTag("sanctuary-toggle"), enabled = !busy) { enabled ->
+                                        prefs.edit().putBoolean(SanctuaryRules.PREFERENCE, enabled).apply()
+                                        sanctuaryBypass = false
+                                    }
+                                    SettingsRule()
+                                    SettingsToggle("Story reminders", "Passages before your saved position", sparkEnabled,
+                                        modifier = Modifier.testTag("spark-toggle"), enabled = !busy) { enabled ->
+                                        prefs.edit().putBoolean(StorySparkRules.PREFERENCE, enabled).apply()
+                                    }
+                                    SettingsRule()
+                                    SettingsToggle("Mood discovery", "Choose a story by mood", moodEnabled,
+                                        modifier = Modifier.testTag("spark-mood-toggle"), enabled = !busy) { enabled ->
+                                        prefs.edit().putBoolean(StoryMoodRules.PREFERENCE, enabled).apply()
+                                    }
+                                    SettingsRule()
+                                    SettingsAction("GoblinSense", "Reading preferences and shortcuts",
+                                        modifier = Modifier.testTag("open-sense-settings"), enabled = !busy) { showSenseDialog = true }
+                                }
+                                SettingsPage.WIDGET -> SettingsGroup("Widget & privacy") {
                                     if (ReadingWidget.canPin(this@MainActivity)) {
-                                        SettingsAction("Add reading widget", "Resume your current book from your home screen", enabled = !busy) {
+                                        SettingsAction("Add reading widget", "Resume from your home screen", enabled = !busy) {
                                             ReadingWidget.pin(this@MainActivity)
                                         }
                                         SettingsRule()
                                     }
                                     val privateWidget = remember(revision) { prefs.getBoolean(ReadingWidget.PRIVATE_KEY, false) }
-                                    SettingsAction(if (privateWidget) "Show book on widget" else "Hide book on widget",
-                                        if (privateWidget) "Privacy mode is on" else "Hide title, cover and progress on your home screen", enabled = !busy) {
-                                        prefs.edit().putBoolean(ReadingWidget.PRIVATE_KEY, !privateWidget).apply()
+                                    SettingsToggle("Private widget", "Hide title, cover and progress", privateWidget, enabled = !busy) { enabled ->
+                                        prefs.edit().putBoolean(ReadingWidget.PRIVATE_KEY, enabled).apply()
                                         ReadingWidget.refresh(this@MainActivity)
                                     }
-                                    SettingsRule()
-                                    SettingsAction(if (sparkEnabled) "Hide story reminders" else "Show story reminders",
-                                        if (sparkEnabled) "GoblinSpark · On · passages before your saved position" else "GoblinSpark · Off · reconnect with your current story",
-                                        modifier = Modifier.testTag("spark-toggle"), enabled = !busy) {
-                                        prefs.edit().putBoolean(StorySparkRules.PREFERENCE, !sparkEnabled).apply()
-                                    }
-                                    SettingsRule()
-                                    SettingsAction(if (moodEnabled) "Hide mood discovery" else "Show mood discovery",
-                                        if (moodEnabled) "GoblinSpark · On · choose a story by mood" else "GoblinSpark · Off · discover books in your own library",
-                                        modifier = Modifier.testTag("spark-mood-toggle"), enabled = !busy) {
-                                        prefs.edit().putBoolean(StoryMoodRules.PREFERENCE, !moodEnabled).apply()
-                                    }
-                                    SettingsRule()
-                                    SettingsAction("GoblinSense", "Optional reading preferences and shortcuts",
-                                        modifier = Modifier.testTag("open-sense-settings"), enabled = !busy) { showSenseDialog = true }
-                                    SettingsRule()
+                                }
+                                SettingsPage.LANGUAGE -> SettingsGroup("Words & dictionaries") {
                                     SettingsAction("My vocabulary", "Your saved words", enabled = !busy) {
                                         startActivity(Intent(this@MainActivity, VocabularyActivity::class.java))
                                     }
@@ -488,7 +503,7 @@ class MainActivity : ComponentActivity() {
                                         startActivity(Intent(this@MainActivity, CustomDictionaryActivity::class.java))
                                     }
                                 }
-                                SettingsGroup("Storage & backup") {
+                                SettingsPage.STORAGE -> SettingsGroup("Storage & backup") {
                                     SettingsNote("Local library · ${library.size} publications")
                                     SettingsRule()
                                     if (readerSyncAvailable()) {
@@ -514,10 +529,10 @@ class MainActivity : ComponentActivity() {
                                     }
                                     SettingsNote("Portable ZIP archives are not encrypted. No account is required; keep an independent copy off-device.")
                                 }
-                                SettingsGroup("About & updates") {
+                                SettingsPage.UPDATES -> SettingsGroup("Software updates") {
                                     SettingsNote("Installed version: " + packageManager.getPackageInfo(packageName, 0).versionName.orEmpty() + "\n" + updateStatus)
                                     SettingsRule()
-                                    SettingsAction("Check for updates", enabled = !busy) { scope.launch { checkUpdate() } }
+                                    SettingsAction("Check for updates", enabled = !busy && !checkingUpdate) { scope.launch { checkUpdate() } }
                                     update?.let { release ->
                                         SettingsRule()
                                         SettingsNote(release.optString("tag_name"))
@@ -541,14 +556,17 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
                                         }
-                                        SettingsNote(release.optString("body").take(4000))
+                                        var releaseNotesExpanded by rememberSaveable(release.optString("tag_name")) { mutableStateOf(false) }
+                                        SettingsAction(if (releaseNotesExpanded) "Hide release notes" else "Show release notes", enabled = !busy) { releaseNotesExpanded = !releaseNotesExpanded }
+                                        if (releaseNotesExpanded) SettingsNote(release.optString("body").take(4000))
                                         SettingsRule()
                                         SettingsAction("Open release page", enabled = !busy) {
                                             startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/RobinV87/GoblinReader/releases/latest")))
                                         }
                                     }
                                 }
-                            }
+                                }
+                            } }
                         }
                     }
                     }
