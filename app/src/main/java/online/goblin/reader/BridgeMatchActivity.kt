@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.os.Bundle
+import com.goblinengine.security.AndroidPeerGuard
 import java.io.File
 import java.text.Normalizer
 import java.util.Locale
@@ -34,10 +35,12 @@ class BridgeMatchActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!AndroidPeerGuard.isActivityCaller(this, callingPackage, "com.bookgoblin",
+                getString(R.string.bookgoblin_peer_pin))) { finish(); return }
         val title = intent.getStringExtra("title").orEmpty().take(512)
         val author = intent.getStringExtra("author").orEmpty().take(512)
         val isbn = intent.getStringExtra("isbn").orEmpty().take(128)
-        if (intent.action != "com.goblinengine.bridge.MATCH_BOOK" || intent.getIntExtra("com.goblinengine.bridge.VERSION", -1) != 1 || callingPackage != "com.bookgoblin") { finish(); return }
+        if (intent.action != "com.goblinengine.bridge.MATCH_BOOK" || intent.getIntExtra("com.goblinengine.bridge.VERSION", -1) != 1) { finish(); return }
         AlertDialog.Builder(this).setTitle("Find a linked book?")
             .setMessage("BookGoblin requests a local match for $title. Only the book you approve will be linked.")
             .setPositiveButton("Find") { _, _ -> find(title, author, isbn) }
@@ -57,6 +60,8 @@ class BridgeMatchActivity : Activity() {
                     .setPositiveButton("OK") { _, _ -> finish() }.setOnCancelListener { finish() }.show()
                 else AlertDialog.Builder(this).setTitle("Choose the matching EPUB")
                     .setItems(matches.map { (book, rank) -> book.title.take(150) + " / " + book.author.take(100) + " (" + (if(rank==2) "ISBN" else "title and author") + ") " + book.id.take(8) }.toTypedArray()) { _, index ->
+                        if (!AndroidPeerGuard.isActivityCaller(this, callingPackage, "com.bookgoblin",
+                                getString(R.string.bookgoblin_peer_pin))) { finish(); return@setItems }
                         setResult(RESULT_OK, Intent().putExtra("com.goblinengine.bridge.FILE_ID", matches[index].first.id))
                         finish()
                     }.setNegativeButton("Cancel") { _, _ -> finish() }.setOnCancelListener { finish() }.show()

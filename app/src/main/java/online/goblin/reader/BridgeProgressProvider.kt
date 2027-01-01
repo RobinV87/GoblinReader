@@ -5,14 +5,17 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
+import android.os.Binder
+import com.goblinengine.security.AndroidPeerGuard
 import org.json.JSONObject
 import java.io.File
 
 class BridgeProgressProvider : ContentProvider() {
     override fun onCreate() = true
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
-        if (callingPackage != "com.bookgoblin") throw SecurityException("Untrusted caller")
-        val ctx = context ?: return Bundle()
+        val ctx = context ?: throw SecurityException("Untrusted caller")
+        if (!AndroidPeerGuard.isBinderCaller(ctx, callingPackage, Binder.getCallingUid(),
+                "com.bookgoblin", ctx.getString(R.string.bookgoblin_peer_pin))) throw SecurityException("Untrusted caller")
         val id = arg.orEmpty()
         if (!id.matches(Regex("[a-f0-9]{64}")) ||
             !File(ctx.filesDir, "books/$id.epub").isFile) return Bundle()
