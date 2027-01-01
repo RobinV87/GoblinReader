@@ -111,7 +111,7 @@ internal object BackupArchive {
             zip.getInputStream(meta).use { input ->
                 require(copy(CheckedInputStream(input, crc), bytes, MAX_METADATA, checkActive) == meta.size && crc.value == meta.crc) { "Backup metadata checksum mismatch" }
             }
-            val manifest = JSONObject(bytes.toString("UTF-8"))
+            val manifest = JSONObject(ReaderParserGuard.backup(bytes.toByteArray()))
             val version = exactLong(manifest.get("version"))
             require(version == 1L || version == VERSION.toLong()) { "Unsupported backup version" }
             require(manifest.optJSONObject("preferences") != null) { "Missing backup preferences" }
