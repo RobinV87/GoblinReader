@@ -3,32 +3,20 @@ package online.goblin.reader
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
+import com.goblinengine.security.AndroidPeerGuard
 import com.goblinengine.codex.CodexBridge
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.security.MessageDigest
 import java.util.concurrent.Executors
 
 /** Read-only, user-approved view of the canonical Reader cache. No raw book or graph leaves Reader. */
 class BridgeCodexPreviewActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
 
-    @Suppress("DEPRECATION")
-    private fun trustedCaller(): Boolean = runCatching {
-        if (callingPackage != "com.bookgoblin") return false
-        val pin = getString(R.string.bookgoblin_peer_pin)
-        if (!CodexBridge.validFileId(pin)) return false
-        val signatures = if (Build.VERSION.SDK_INT >= 28) {
-            packageManager.getPackageInfo("com.bookgoblin", PackageManager.GET_SIGNING_CERTIFICATES)
-                .signingInfo?.apkContentsSigners.orEmpty()
-        } else packageManager.getPackageInfo("com.bookgoblin", PackageManager.GET_SIGNATURES).signatures.orEmpty()
-        signatures.size == 1 && MessageDigest.getInstance("SHA-256").digest(signatures.single().toByteArray())
-            .joinToString("") { "%02x".format(it.toInt() and 255) } == pin
-    }.getOrDefault(false)
+    private fun trustedCaller(): Boolean = AndroidPeerGuard.isActivityCaller(
+        this, callingPackage, "com.bookgoblin", getString(R.string.bookgoblin_peer_pin))
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
