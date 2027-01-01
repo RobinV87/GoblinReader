@@ -266,6 +266,16 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
                 if (currentHttpOrigin != null) {
                     SettingsToggle("Allow unencrypted HTTP", "Credentials and reading data can be intercepted. Only approve on a trusted LAN or VPN.", cleartextApproval == currentHttpOrigin, enabled = !busy) {
                         cleartextApproval = if (it) currentHttpOrigin else null
+                        if (!it && savedLogin) run {
+                            withContext(Dispatchers.IO) {
+                                val saved = credentials.read(SourceKind.KAVITA)
+                                if (saved != null && saved.cleartextApproval == currentHttpOrigin) {
+                                    credentials.save(SourceKind.KAVITA, SourceLogin(saved.endpoint, saved.path,
+                                        saved.user, saved.domain, saved.useKey, saved.secret, null))
+                                }
+                            }
+                            status = "Local HTTP approval revoked"
+                        }
                     }
                 }
                 SettingsToggle("Remember login", "Encrypted on this device · reconnect when opening Sources", rememberLogin, enabled = !busy) { rememberLogin = it }
