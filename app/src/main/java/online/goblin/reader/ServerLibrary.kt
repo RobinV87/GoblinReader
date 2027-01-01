@@ -18,6 +18,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import com.goblinengine.security.EndpointPolicy
 
 internal fun isPrivateIpv4(host: String): Boolean {
     val parts = host.split('.')
@@ -27,18 +28,41 @@ internal fun isPrivateIpv4(host: String): Boolean {
     return octets[0] == 10 || (octets[0] == 172 && octets[1] in 16..31) || (octets[0] == 192 && octets[1] == 168)
 }
 
-internal class KavitaClient(raw: String) {
-    private val base = raw.trim().trimEnd('/')
+internal object KavitaSecurity {
+    fun base(raw: String): String = raw.trim().trimEnd('/')
+
+    fun privateHttpOrigin(raw: String): String? {
+        val origin = EndpointPolicy.approvedCleartextOrigin(base(raw)) ?: return null
+        return if (isPrivateIpv4(origin.host)) "http://${origin.host}:${origin.port}" else null
+    }
+
+    fun approvedOrigin(raw: String, approval: String?): EndpointPolicy.Origin? =
+        privateHttpOrigin(raw)?.takeIf { it == approval }
+            ?.let { EndpointPolicy.approvedCleartextOrigin(it) }
+
+    fun validate(raw: String, approval: String?): String {
+        val base = base(raw)
+        val origin = EndpointPolicy.origin(base) ?: throw IllegalArgumentException("Invalid HTTP or HTTPS server URL")
+        val uri = java.net.URI(base)
+        require(uri.rawQuery == null) { "Invalid server URL" }
+        if (origin.scheme == "http") {
+            require(privateHttpOrigin(base) != null) { "HTTP requires a private IPv4 address; use HTTPS for other servers" }
+            require(approvedOrigin(base, approval) != null) { "Approve unencrypted local HTTP before connecting" }
+        }
+        require(EndpointPolicy.allows(base, approvedOrigin(base, approval))) { "Server connection is not approved" }
+        return base
+    }
+}
+
+internal class KavitaClient(raw: String, cleartextApproval: String? = null) {
+    private val base = KavitaSecurity.validate(raw, cleartextApproval)
+    private val approvedOrigin = KavitaSecurity.approvedOrigin(base, cleartextApproval)
     private var token = ""
     private var authKey = ""
-    init {
-        val uri = java.net.URI(base)
-        require(uri.scheme == "https" || uri.scheme == "http") { "Use an HTTP or HTTPS server URL" }
-        require(uri.host != null && uri.userInfo == null && uri.query == null && uri.fragment == null) { "Invalid server URL" }
-        require(uri.scheme != "http" || isPrivateIpv4(uri.host)) { "HTTP requires a private IPv4 address; use HTTPS for other servers" }
-    }
     private fun <T> request(path: String, body: JSONObject? = null, read: (java.io.InputStream) -> T): T {
-        val c = URL(base + "/api/" + path).openConnection() as HttpURLConnection
+        val target = base + "/api/" + path
+        check(EndpointPolicy.allowsRedirect(base, target, approvedOrigin)) { "Unapproved server destination" }
+        val c = URL(target).openConnection() as HttpURLConnection
         c.instanceFollowRedirects = false
         c.connectTimeout = 10000
         c.readTimeout = 30000
@@ -53,6 +77,9 @@ internal class KavitaClient(raw: String) {
             }
             check(c.responseCode in 200..299) { "Kavita " + path.substringBefore('?') + ": HTTP " + c.responseCode }
             return c.inputStream.use(read)
+        } catch (_: java.io.IOException) {
+            // Some Kavita APIs require a key in the query. Never surface the full URL.
+            throw java.io.IOException("Kavita network request failed")
         } finally { c.disconnect() }
     }
     private fun json(path: String, body: JSONObject? = null): String = request(path, body) {
@@ -152,6 +179,8 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
                           openStream: (KavitaStream) -> Unit) {
     val prefs = remember { context.getSharedPreferences("kavita_connection", Context.MODE_PRIVATE) }
     var url by remember { mutableStateOf(prefs.getString("url", "").orEmpty()) }
+    var cleartextApproval by remember { mutableStateOf<String?>(null) }
+    val currentHttpOrigin = KavitaSecurity.privateHttpOrigin(url)
     var user by remember { mutableStateOf(prefs.getString("user", "").orEmpty()) }
     var password by remember { mutableStateOf("") }
     var useKey by remember { mutableStateOf(true) }
@@ -178,7 +207,7 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
     }
     suspend fun connect(profile: SourceLogin, persist: Boolean?) {
         val (connected, result) = withContext(Dispatchers.IO) {
-            val api = KavitaClient(profile.endpoint).also {
+            val api = KavitaClient(profile.endpoint, profile.cleartextApproval).also {
                 if (profile.useKey) it.loginKey(profile.secret) else it.login(profile.user, profile.secret)
             }
             api to api.libraries().rows("Library")
@@ -206,8 +235,13 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
             if (profile != null) {
                 savedLogin = true; rememberLogin = true
                 url = profile.endpoint; user = profile.user; useKey = profile.useKey
-                status = "Connecting to saved server…"
-                connect(profile, null)
+                cleartextApproval = profile.cleartextApproval?.takeIf { it == KavitaSecurity.privateHttpOrigin(profile.endpoint) }
+                if (KavitaSecurity.privateHttpOrigin(profile.endpoint) != null && cleartextApproval == null) {
+                    status = "Saved local HTTP login needs approval. Enable the HTTP option and reconnect; no credentials have been sent."
+                } else {
+                    status = "Connecting to saved server…"
+                    connect(profile, null)
+                }
             }
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) {
@@ -218,24 +252,38 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             if (client == null) {
-                OutlinedTextField(url, { url = it }, enabled = !busy, label = { Text("Server URL") }, placeholder = { Text("http://192.168.1.10:5000") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(url, { newUrl ->
+                    if (KavitaSecurity.privateHttpOrigin(newUrl) != KavitaSecurity.privateHttpOrigin(url)) cleartextApproval = null
+                    url = newUrl
+                }, enabled = !busy, label = { Text("Server URL") }, placeholder = { Text("https://kavita.example.com") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row { TextButton(enabled = !busy, onClick = { useKey = true }) { Text(if (useKey) "• Auth key" else "Auth key") }; TextButton(enabled = !busy, onClick = { useKey = false }) { Text(if (!useKey) "• Password" else "Password") } }
                 if (useKey) OutlinedTextField(key, { key = it }, enabled = !busy, label = { Text("Kavita auth key") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
                 else {
                 OutlinedTextField(user, { user = it }, enabled = !busy, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(password, { password = it }, enabled = !busy, label = { Text("Password") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
-                Text("HTTP is allowed for private IPv4 servers only. Credentials travel unencrypted; use a trusted network or HTTPS.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
+                Text("HTTPS is recommended. HTTP is only available for explicitly approved private IPv4 servers.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
+                if (currentHttpOrigin != null) {
+                    SettingsToggle("Allow unencrypted HTTP", "Credentials and reading data can be intercepted. Only approve on a trusted LAN or VPN.", cleartextApproval == currentHttpOrigin, enabled = !busy) {
+                        cleartextApproval = if (it) currentHttpOrigin else null
+                    }
+                }
                 SettingsToggle("Remember login", "Encrypted on this device · reconnect when opening Sources", rememberLogin, enabled = !busy) { rememberLogin = it }
                 Button(enabled = !busy, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, onClick = {
-                    val profile = SourceLogin(url.trim().trimEnd('/'), "", user.trim(), "", useKey, if (useKey) key.trim() else password)
+                    val profile = SourceLogin(url.trim().trimEnd('/'), "", user.trim(), "", useKey, if (useKey) key.trim() else password,
+                        cleartextApproval?.takeIf { it == currentHttpOrigin })
                     val persist = rememberLogin
                     run { connect(profile, persist) }
                 }) { Text("Connect") }
                 if (savedLogin) TextButton(enabled = !busy, onClick = { run {
                     val profile = withContext(Dispatchers.IO) { credentials.read(SourceKind.KAVITA) } ?: error("No saved login")
+                    val approval = cleartextApproval?.takeIf { it == KavitaSecurity.privateHttpOrigin(profile.endpoint) }
                     url = profile.endpoint; user = profile.user; useKey = profile.useKey
-                    connect(profile, null)
+                    cleartextApproval = approval
+                    // Use the current explicit choice, not a stale saved approval.
+                    val confirmed = SourceLogin(profile.endpoint, profile.path, profile.user, profile.domain,
+                        profile.useKey, profile.secret, approval)
+                    connect(confirmed, true)
                 } }) { Text("Reconnect to saved server") }
             } else {
                 Row {
@@ -246,7 +294,7 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
             }
             if (savedLogin) TextButton(enabled = !busy, onClick = { run {
                 withContext(Dispatchers.IO) { credentials.forget(SourceKind.KAVITA) }
-                savedLogin = false; rememberLogin = false; client = null; rows = emptyList(); history = emptyList(); password = ""; key = ""
+                savedLogin = false; rememberLogin = false; client = null; rows = emptyList(); history = emptyList(); password = ""; key = ""; cleartextApproval = null
                 status = "Saved login removed"
             } }) { Text("Forget saved login") }
             Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
