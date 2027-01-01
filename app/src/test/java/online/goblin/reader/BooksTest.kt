@@ -51,4 +51,35 @@ class BooksTest {
          assertTrue(result.comic)
      } finally { file.delete() }
  }
+
+ @Test fun hostileComicImportNeverCommitsPublication() {
+     val source = fixture("cbz", linkedMapOf("001.png" to "fixture", "../escape.txt" to "bad"))
+     val directory = java.nio.file.Files.createTempDirectory("guard-import").toFile()
+     try {
+         val result = runCatching { Books.import(source.inputStream(), directory, allowComic = true) }
+         assertTrue(result.isFailure)
+         assertTrue(directory.listFiles().orEmpty().isEmpty())
+     } finally { source.delete(); directory.deleteRecursively() }
+ }
+
+ @Test fun validComicImportPreservesContentIdentity() {
+     val source = fixture("cbz", linkedMapOf("001.png" to "fixture", "002.png" to "fixture"))
+     val directory = java.nio.file.Files.createTempDirectory("guard-valid").toFile()
+     try {
+         val result = Books.import(source.inputStream(), directory, allowComic = true)
+         assertTrue(result.comic)
+         assertEquals(listOf("001.png", "002.png"), result.spine)
+         val expected = java.security.MessageDigest.getInstance("SHA-256").digest(source.readBytes())
+             .joinToString("") { "%02x".format(it.toInt() and 255) }
+         assertEquals(expected, result.id)
+         assertTrue(File(directory, "$expected.cbz").readBytes().contentEquals(source.readBytes()))
+     } finally { source.delete(); directory.deleteRecursively() }
+ }
+
+ @Test fun stagedRestoreRejectsUnsafeUnusedEntry() {
+     val source = fixture("cbz", linkedMapOf("001.png" to "fixture", "../escape.txt" to "bad"))
+     try {
+         assertTrue(runCatching { Books.inspectStaged(source, "test") }.isFailure)
+     } finally { source.delete() }
+ }
 }
