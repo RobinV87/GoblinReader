@@ -1,6 +1,8 @@
 package online.goblin.reader
 
 import java.io.*
+import com.goblinengine.security.ArchiveGuard
+import com.goblinengine.security.ArchiveLimits
 import java.net.URI
 import java.security.MessageDigest
 import java.util.zip.ZipFile
@@ -65,6 +67,14 @@ object Books {
             )) { "Unsupported encrypted EPUB resource: $path" }
         }
     }
+    // Only staged inputs are scanned in full; existing library refreshes remain cheap.
+    private val publicationLimits = ArchiveLimits(maxCompressedBytes = BackupArchive.MAX_BOOK)
+
+    fun inspectStaged(file: File, id: String): Publication {
+        ArchiveGuard.inspect(file.toPath(), publicationLimits)
+        return inspect(file, id)
+    }
+
     fun inspect(file: File, id: String): Publication {
         if (file.extension == "cbz") return inspectComic(file, id)
         return inspectEpub(file, id)
@@ -134,6 +144,9 @@ object Books {
                 try { RarComic.convert(tmp, converted); tmp.delete(); tmp = converted }
                 catch (e: Exception) { converted.delete(); throw e }
             }
+            // RAR conversion is independently bounded; validate its resulting ZIP too.
+            // Validate before opening a ZipFile for format detection or parsing metadata.
+            ArchiveGuard.inspect(tmp.toPath(), publicationLimits)
             val digest = MessageDigest.getInstance("SHA-256")
             tmp.inputStream().use { stream ->
                 val buffer = ByteArray(16384)
