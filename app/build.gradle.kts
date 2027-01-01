@@ -13,6 +13,8 @@ android {
  }
  buildTypes { release { signingConfigs.findByName("distribution")?.let { signingConfig = it } } }
  buildFeatures { compose = true }
+ // JVM OSGi metadata is not used by Android; both bcprov and jspecify ship this path.
+ packaging { resources { excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF" } }
  compileOptions { isCoreLibraryDesugaringEnabled = true; sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
  kotlinOptions { jvmTarget = "17" }
 }
@@ -20,8 +22,10 @@ dependencies {
  implementation("com.google.mlkit:translate:17.0.3")
  implementation("com.github.junrar:junrar:7.5.5")
  implementation("com.hierynomus:smbj:0.13.0")
- if (providers.gradleProperty("goblinEnginePilot").orNull == "true") implementation("com.goblinengine:goblinengine-android:0.4.0-alpha.12")
- else implementation("com.fasterxml.jackson.core:jackson-core:2.18.6")
+ // Match the patched provider in GoblinEngine, including standalone builds.
+ implementation("org.bouncycastle:bcprov-jdk18on:1.85")
+ if (providers.gradleProperty("goblinEnginePilot").orNull == "true") implementation("com.goblinengine:goblinengine-android:0.4.0-alpha.13")
+ else implementation("com.fasterxml.jackson.core:jackson-core:2.18.11")
  coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
  implementation("androidx.activity:activity-compose:1.9.3")
  implementation("androidx.compose.material3:material3:1.3.1")
