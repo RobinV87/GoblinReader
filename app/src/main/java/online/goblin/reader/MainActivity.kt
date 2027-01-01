@@ -234,7 +234,7 @@ class MainActivity : ComponentActivity() {
                                         BackupArchive.copy(source, out, BackupArchive.MAX_ARCHIVE) { job.ensureActive() }
                                     } }
                                     val staged = BackupArchive.stage(archive, staging, { file ->
-                                        Books.inspect(file, file.nameWithoutExtension)
+                                        Books.inspectStaged(file, file.nameWithoutExtension)
                                     }) { job.ensureActive() }
                                     archive.delete()
                                     val manifest = staged.manifest
