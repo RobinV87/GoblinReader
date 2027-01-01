@@ -85,7 +85,7 @@ internal class KavitaClient(raw: String, cleartextApproval: String? = null) {
     private fun json(path: String, body: JSONObject? = null): String = request(path, body) {
         val out = java.io.ByteArrayOutputStream()
         Books.copyBounded(it, out, 16L * 1024 * 1024)
-        out.toString("UTF-8")
+        ReaderParserGuard.server(out.toByteArray())
     }
     fun login(user: String, password: String) {
         token = JSONObject(json("Account/login", JSONObject().put("username", user).put("password", password))).getString("token")

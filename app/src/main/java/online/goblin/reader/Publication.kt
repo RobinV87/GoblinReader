@@ -6,7 +6,7 @@ import com.goblinengine.security.ArchiveLimits
 import java.net.URI
 import java.security.MessageDigest
 import java.util.zip.ZipFile
-import javax.xml.parsers.DocumentBuilderFactory
+import com.goblinengine.security.XmlGuard
 import org.w3c.dom.Element
 
 data class Publication(val id: String, val title: String, val spine: List<String>, val author: String = "", val coverPath: String? = null, val identifiers: List<String> = emptyList(), val comic: Boolean = false, val genres: List<String> = emptyList(), val series: String = "", val seriesNumber: Double? = null, val comicRtl: Boolean = false, val comicSinglePages: Set<Int> = emptySet(), val comicVolume: Int? = null)
@@ -34,16 +34,7 @@ object Books {
         val entry = zip.getEntry(path) ?: error("Missing EPUB metadata")
         val bytes = ByteArrayOutputStream()
         zip.getInputStream(entry).use { copyBounded(it, bytes, 2L * 1024 * 1024) }
-        val factory = DocumentBuilderFactory.newInstance()
-        factory.isNamespaceAware = true
-        // EPUB metadata does not require DTDs. Reject declarations before parsing,
-        // including UTF-16/32 encodings, without relying on Xerces-only features.
-        val raw = bytes.toByteArray()
-        val declarationScan = raw.toString(Charsets.ISO_8859_1).replace("\u0000", "")
-        require(!declarationScan.contains("<!DOCTYPE", ignoreCase = true)) { "DTD declarations are not supported in EPUB metadata" }
-        val builder = factory.newDocumentBuilder()
-        builder.setEntityResolver { _, _ -> throw org.xml.sax.SAXException("External XML entities are not allowed") }
-        return builder.parse(ByteArrayInputStream(raw)).documentElement
+        return XmlGuard.parseMetadata(bytes.toByteArray())
     }
     private fun Element.elements(name: String): List<Element> {
         val nodes = getElementsByTagNameNS("*", name)
