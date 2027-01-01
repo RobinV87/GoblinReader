@@ -17,7 +17,7 @@ internal enum class SourceKind { KAVITA, SMB }
 /** Credentials and their exact destination are encrypted together.
  * No generated toString containing credentials, no backup or cross-app access. */
 internal class SourceLogin(val endpoint: String, val path: String, val user: String,
-    val domain: String, val useKey: Boolean, val secret: String)
+    val domain: String, val useKey: Boolean, val secret: String, val cleartextApproval: String? = null)
 
 internal class SourceCredentialStore(context: Context) {
     private val directory = context.applicationContext.noBackupFilesDir
@@ -55,14 +55,16 @@ internal class SourceCredentialStore(context: Context) {
         try {
             val obj = JSONObject(String(clear, Charsets.UTF_8))
             SourceLogin(obj.getString("endpoint"), obj.getString("path"), obj.getString("user"),
-                obj.getString("domain"), obj.getBoolean("useKey"), obj.getString("secret"))
+                obj.getString("domain"), obj.getBoolean("useKey"), obj.getString("secret"),
+                obj.optString("cleartextApproval", "").takeIf { it.isNotBlank() })
         } finally { clear.fill(0) }
     }
 
     fun save(kind: SourceKind, profile: SourceLogin) = synchronized(lock) {
         val clear = JSONObject().put("endpoint", profile.endpoint).put("path", profile.path)
             .put("user", profile.user).put("domain", profile.domain).put("useKey", profile.useKey)
-            .put("secret", profile.secret).toString().toByteArray(Charsets.UTF_8)
+            .put("secret", profile.secret).put("cleartextApproval", profile.cleartextApproval ?: "")
+            .toString().toByteArray(Charsets.UTF_8)
         try {
             require(clear.size <= MAX_BYTES - 64) { "Saved login too large" }
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
