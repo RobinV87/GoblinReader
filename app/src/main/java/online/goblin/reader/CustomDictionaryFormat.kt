@@ -57,7 +57,7 @@ internal object CustomDictionaryFormat {
     }
 
     fun json(text: String, emit: (CustomWord) -> Unit): Int {
-        val clean = text.removePrefix("\uFEFF").trim()
+        val clean = ReaderParserGuard.dictionary(text)
         val rows = if (clean.startsWith("[")) JSONArray(clean) else JSONObject(clean).getJSONArray("entries")
         require(rows.length() in 1..MAX_ENTRIES) { "Invalid dictionary entry count" }
         for (i in 0 until rows.length()) {
