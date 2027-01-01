@@ -13,6 +13,8 @@ android {
  }
  buildTypes { release { signingConfigs.findByName("distribution")?.let { signingConfig = it } } }
  buildFeatures { compose = true }
+ // JVM OSGi metadata is not used by Android; both bcprov and jspecify ship this path.
+ packaging { resources { excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF" } }
  compileOptions { isCoreLibraryDesugaringEnabled = true; sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
  kotlinOptions { jvmTarget = "17" }
 }
