@@ -304,7 +304,9 @@ internal fun ComicSettingsDialog(
     vision: Boolean, onVision: (Boolean) -> Unit,
     fit: String, onFit: (String) -> Unit, enhancedDetail: Boolean, onDetail: (Boolean) -> Unit,
     detailAvailable: Boolean, paper: String, onPaper: (String) -> Unit, contrast: Float, onContrast: (Float) -> Unit,
-    brightness: Float, onBrightness: (Float) -> Unit, onBookmarks: () -> Unit, onClose: () -> Unit
+    brightness: Float, onBrightness: (Float) -> Unit, onBookmarks: () -> Unit, onClose: () -> Unit,
+    smoothTurns: Boolean = true, onSmoothTurns: (Boolean) -> Unit = {},
+    turnHaptics: Boolean = false, onTurnHaptics: (Boolean) -> Unit = {}
 ) {
     ComicDialog("Comic settings", onClose) {
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(16.dp),
@@ -323,6 +325,10 @@ internal fun ComicSettingsDialog(
                 ComicToggle("Tap zones", "Tap the page edges to move; center opens controls.", taps, onTaps)
                 SettingsRule()
                 ComicToggle("Swipe navigation", "Swipe horizontally in paged modes.", swipes, onSwipes)
+                SettingsRule()
+                ComicToggle("Smooth page turns", "A short directional slide in paged reading. Scroll and panel modes stay unchanged.", smoothTurns, onSmoothTurns)
+                SettingsRule()
+                ComicToggle("Page-turn vibration", "A gentle tactile tick when a page actually changes.", turnHaptics, onTurnHaptics)
                 SettingsRule()
                 ComicToggle("Smart navigation", "Move through zoomed artwork before turning the page.", smartNavigation, onSmartNavigation)
                 SettingsRule()

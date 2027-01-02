@@ -3,6 +3,10 @@ package online.goblin.reader
 import android.app.Activity
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
@@ -81,6 +85,7 @@ internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save:
                 remoteSource: ComicPageSource? = null, onSyncProgress: ((Int) -> Unit)? = null,
                 syncing: Boolean = false) {
     val context = LocalContext.current
+    val view = LocalView.current
     val prefs = remember { context.getSharedPreferences("reader", 0) }
     val prefix = "comicOptions:" + book.id + ":"
     val budgetMiB = remember(context) {
@@ -104,6 +109,9 @@ internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save:
     var smartNavigation by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "smartNavigation", true)) }
     var vision by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "vision", false)) }
     var entryDirection by remember(book.id) { mutableIntStateOf(1) }
+    var smoothTurns by remember { mutableStateOf(prefs.getBoolean("comicPageTurnMotion", true)) }
+    var turnHaptics by remember { mutableStateOf(prefs.getBoolean("comicPageTurnHaptics", false)) }
+    var pendingTurn by remember(book.id) { mutableStateOf<ComicPageTurn?>(null) }
     var brightness by remember(book.id) { mutableFloatStateOf(prefs.getFloat(prefix + "brightness", -1f).takeIf { it == -1f || it in 0.05f..1f } ?: -1f) }
     var marks by remember(book.id) { mutableStateOf(prefs.getStringSet(prefix + "marks", emptySet()).orEmpty().mapNotNull { it.toIntOrNull()?.takeIf { page -> page in book.spine.indices } }.toSet()) }
     var separateCover by remember(book.id) { mutableStateOf(prefs.getBoolean(prefix + "cover", true)) }
@@ -148,9 +156,16 @@ internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save:
             .putStringSet(prefix + "marks", marks.map { it.toString() }.toSet()).apply()
         window?.let { it.attributes = it.attributes.apply { screenBrightness = brightness } }
     }
-    fun jump(index: Int, direction: Int = 1) {
+    fun jump(index: Int, direction: Int = 1, pageTurn: Boolean = false) {
         val target = index.coerceIn(0, book.spine.lastIndex)
-        if (target != page) entryDirection = direction
+        if (target != page) {
+            entryDirection = direction
+            pendingTurn = if (pageTurn && smoothTurns && layout != "Scroll" && !vision &&
+                android.animation.ValueAnimator.areAnimatorsEnabled()) ComicPageTurn(target, direction) else null
+            if (pageTurn && turnHaptics && layout != "Scroll") {
+                view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+            }
+        }
         page = target
         if (layout == "Scroll") scrollTarget = page
         save(page)
@@ -183,7 +198,7 @@ internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save:
         }
         fun move(direction: Int) {
             if (layout == "Scroll") jump(page + direction)
-            else jump(ComicReadingRules.target(groups, page, direction), direction)
+            else jump(ComicReadingRules.target(groups, page, direction), direction, pageTurn = true)
         }
         LaunchedEffect(cache, groupIndex, groups, layout, side) {
             if (layout != "Scroll") {
@@ -228,6 +243,20 @@ internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save:
             val density = LocalDensity.current
             val vw = with(density) { maxWidth.toPx() }
             val vh = with(density) { maxHeight.toPx() }
+            val turn = pendingTurn?.takeIf { it.page == page && smoothTurns && !guided &&
+                android.animation.ValueAnimator.areAnimatorsEnabled() }
+            val turnProgress = remember(cache, pages, turn) { Animatable(if (turn == null) 1f else 0f) }
+            val decoded = remember(cache, pages) { mutableStateMapOf<Int, Boolean>() }
+            val spreadReady = pages.all { decoded[it] == true }
+            LaunchedEffect(turn, spreadReady, turnProgress) {
+                if (turn != null && spreadReady) {
+                    turnProgress.animateTo(1f, tween(PageTurnRules.COMIC_DURATION_MS, easing = FastOutSlowInEasing))
+                    if (pendingTurn == turn) pendingTurn = null
+                }
+            }
+            val turnDistance = turn?.let {
+                PageTurnRules.comicOffset(it.direction, rtl, vw, with(density) { 56.dp.toPx() })
+            } ?: 0f
             val cellWidth = vw / pages.size
             val fitted = pages.associateWith { ComicZoomRules.fittedSize(cellWidth, vh, ratios[it] ?: 0.67f, if (guided) ComicZoomRules.PAGE else fitMode) }
             // Use each page's actual fitted dimensions, including unequal spread pages.
@@ -316,6 +345,8 @@ internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save:
                 .pointerInput(page, rtl, swipes, smartNavigation, guided, pages, fitMode, contentWidth, contentHeight, vw, vh) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
+                        // A new gesture must always take control of the artwork immediately.
+                        pendingTurn = null
                         val startOffset = offset
                         val startZoom = zoom
                         var drag = Offset.Zero
@@ -353,7 +384,11 @@ internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save:
                     }
                 }, contentAlignment = Alignment.Center) {
                 Row(Modifier.requiredSize(rowWidth, rowHeight)
-                    .graphicsLayer(scaleX = zoom, scaleY = zoom, translationX = offset.x, translationY = offset.y),
+                    .graphicsLayer {
+                        scaleX = zoom; scaleY = zoom
+                        translationX = offset.x + turnDistance * (1f - turnProgress.value)
+                        translationY = offset.y
+                    },
                     verticalAlignment = Alignment.CenterVertically) {
                     ComicReadingRules.visualPages(pages, rtl).forEach { i ->
                         key(i) {
@@ -362,7 +397,7 @@ internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save:
                                 .width(with(density) { (dimensions.first * canvasScale).coerceAtLeast(1f).toDp() })
                                 .height(with(density) { (dimensions.second * canvasScale).coerceAtLeast(1f).toDp() }),
                                 side = renderSide, fit = ContentScale.Fit,
-                                paper = paper, contrast = contrast, reportRatio = { ratios[i] = it },
+                                paper = paper, contrast = contrast, reportRatio = { ratios[i] = it; decoded[i] = true },
                                 reportBitmap = if (guided) { bitmap -> if (panelBitmap == null) panelBitmap = bitmap } else null)
                         }
                     }
@@ -421,6 +456,13 @@ internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save:
             separateCover = separateCover, onCover = { separateCover = it },
             taps = taps, onTaps = { taps = it },
             swipes = swipes, onSwipes = { swipes = it },
+            smoothTurns = smoothTurns, onSmoothTurns = {
+                smoothTurns = it; pendingTurn = null
+                prefs.edit().putBoolean("comicPageTurnMotion", it).apply()
+            },
+            turnHaptics = turnHaptics, onTurnHaptics = {
+                turnHaptics = it; prefs.edit().putBoolean("comicPageTurnHaptics", it).apply()
+            },
             smartNavigation = smartNavigation, onSmartNavigation = { smartNavigation = it },
             vision = vision, onVision = { vision = it },
             fit = fitMode, onFit = { fitMode = it },
