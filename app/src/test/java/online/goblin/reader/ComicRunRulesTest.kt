@@ -36,7 +36,7 @@ class ComicRunRulesTest {
         assertTrue(runCatching { ComicRunRules.appendLocal(state, id, listOf(a to "Duplicate")) }.isFailure)
         assertTrue(runCatching { ComicRunRules.appendLocal(state, id, listOf("../bad" to "Invalid")) }.isFailure)
         assertTrue(runCatching { ComicRunRules.rename(state, id, " ") }.isFailure)
-        assertTrue(runCatching { ComicRunRules.decode(ComicRunRules.encode(state).replace("\"version\":2", "\"version\":99")) }.isFailure)
+        assertTrue(runCatching { ComicRunRules.decode(ComicRunRules.encode(state).replace("\"version\":3", "\"version\":99")) }.isFailure)
         assertTrue(runCatching { ComicRunRules.decode("""{"version":1,"version":1,"runs":[]}""") }.isFailure)
         assertEquals(a, state.runs.single().slots.single().localId)
     }
