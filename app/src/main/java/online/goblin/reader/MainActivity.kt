@@ -73,6 +73,12 @@ class MainActivity : ComponentActivity() {
             var showSenseDialog by rememberSaveable { mutableStateOf(false) }
             var showComicStats by rememberSaveable { mutableStateOf(false) }
             var showComicRuns by rememberSaveable { mutableStateOf(false) }
+            var comicHome by rememberSaveable { mutableStateOf(prefs.getBoolean("comicHome", false)) }
+            var denRefresh by remember { mutableIntStateOf(0) }
+            fun selectHome(comics: Boolean) {
+                comicHome = comics
+                prefs.edit().putBoolean("comicHome", comics).apply()
+            }
             var returnRunId by rememberSaveable { mutableStateOf<String?>(null) }
             var activeRunId by rememberSaveable { mutableStateOf<String?>(null) }
             var activeRunSlotId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -96,7 +102,9 @@ class MainActivity : ComponentActivity() {
                 setRun(null)
                 if (id != null) {
                     returnRunId = id
+                    selectHome(true)
                     showComicRuns = true
+                    denRefresh++
                     sanctuaryBypass = true
                     tab = 0
                 }
@@ -409,8 +417,9 @@ class MainActivity : ComponentActivity() {
             val moodEnabled = remember(revision) { prefs.getBoolean(StoryMoodRules.PREFERENCE, false) }
             val sanctuaryEnabled = remember(revision) { prefs.getBoolean(SanctuaryRules.PREFERENCE, false) }
             val sanctuaryBook = remember(libraryItems, last?.id) { SanctuaryRules.select(libraryItems, last?.id) }
-            val sparkAnchor = remember(revision, libraryItems, last?.id, sparkEnabled) {
-                val featured = denShelves(libraryItems, last?.id).featured
+            val bookItems = remember(libraryItems) { libraryItems.filterNot { it.book.comic } }
+            val sparkAnchor = remember(revision, bookItems, last?.id, sparkEnabled) {
+                val featured = denShelves(bookItems, last?.id).featured
                 if (sparkEnabled && featured != null && !featured.book.comic && featured.status != "finished") {
                     prefs.getString("locator:${featured.book.id}", null)?.let { StorySparkAnchor(featured.book.id, it) }
                 } else null
@@ -464,11 +473,40 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            fun continueFromDen(cursor: ComicRunCursor) {
+                if (busy) return
+                val slot = cursor.slot
+                val local = displayBooks.firstOrNull { it.comic && it.id == slot.localId }
+                if (local != null && File(directory, "${local.id}.cbz").isFile) {
+                    open(local, cursor = cursor)
+                    return
+                }
+                val remote = slot.remote
+                val api = kavitaSession.client.value
+                if (remote == null || api == null || !ComicRunKavita.matches(api, remote)) {
+                    returnRunId = cursor.run.id
+                    showComicRuns = true
+                    return
+                }
+                busy = true
+                error = ""
+                scope.launch {
+                    try {
+                        val stream = withContext(Dispatchers.IO) { ComicRunKavita.open(this@MainActivity, api, remote, slot.label) }
+                        if (tab == 0 && comicHome && kavitaSession.client.value === api && comicId == null && streamedComic == null) {
+                            setRun(cursor)
+                            streamedComic = stream
+                        } else stream.source.close()
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: Exception) { error = "Could not stream the next issue. Reconnect in Sources or assign a local copy." }
+                    finally { busy = false }
+                }
+            }
             ReadingRoomTheme(appearance) {
                 if (showComicStats) ComicStatisticsScreen { showComicStats = false }
                 if (showComicRuns) ComicRunBuilder(libraryItems, onOpen = { book, cursor ->
                     if (!busy) { showComicRuns = false; open(book, cursor = cursor) }
-                }, onClose = { showComicRuns = false; returnRunId = null }, kavita = kavitaSession.client.value,
+                }, onClose = { showComicRuns = false; returnRunId = null; denRefresh++ }, kavita = kavitaSession.client.value,
                     initialRunId = returnRunId,
                     onOpenStream = { stream, cursor ->
                         if (!busy) {
@@ -538,7 +576,7 @@ class MainActivity : ComponentActivity() {
                             })
                     }
                 } else if (comicId != null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                else if (tab == 0 && sanctuaryEnabled && !sanctuaryBypass && !busy && error.isEmpty()) {
+                else if (tab == 0 && !comicHome && sanctuaryEnabled && !sanctuaryBypass && !busy && error.isEmpty()) {
                     BackHandler { sanctuaryBypass = true }
                     ReadingSanctuary(sanctuaryBook, libraryReady, busy,
                         cover = { book, modifier -> Cover(book, modifier) }, open = { open(it) },
@@ -558,7 +596,7 @@ class MainActivity : ComponentActivity() {
                                 TextButton(enabled = !busy, onClick = { settingsPage = SettingsPage.HOME }, modifier = Modifier.testTag("settings-back")) { Text("‹ Back") }
                             }
                             RoomHeading(if (tab == 2) settingsPage.title else roomTabTitle(tab), modifier = Modifier.weight(1f))
-                            if (tab == 0 && sanctuaryEnabled) TextButton(enabled = !busy, onClick = { sanctuaryBypass = false }) { Text("Sanctuary") }
+                            if (tab == 0 && !comicHome && sanctuaryEnabled) TextButton(enabled = !busy, onClick = { sanctuaryBypass = false }) { Text("Sanctuary") }
                             if (tab == 0 || tab == 1) TextButton(enabled = !busy, onClick = { picker.launch(arrayOf("*/*")) }) { Text("+ Import") }
                         }
                         if (update != null && tab != 2) RoomUpdateNotice(update!!.optString("tag_name"), !busy) { openUpdates() }
@@ -572,15 +610,26 @@ class MainActivity : ComponentActivity() {
                         if (tab == 1) OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), singleLine = true,
                             shape = MaterialTheme.shapes.medium, label = { Text("Search library") }, placeholder = { Text("Title, author, genre or series") },
                             trailingIcon = { if (query.isNotBlank()) TextButton(onClick = { query = "" }) { Text("Clear") } })
+                        if (tab == 0) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(selected = !comicHome, onClick = { selectHome(false) }, enabled = !busy,
+                                label = { Text("Books") }, modifier = Modifier.weight(1f).testTag("den-mode-books"))
+                            FilterChip(selected = comicHome, onClick = { selectHome(true) }, enabled = !busy,
+                                label = { Text("Comics") }, modifier = Modifier.weight(1f).testTag("den-mode-comics"))
+                        }
                         when (tab) {
-                            0 -> ReadingDen(libraryItems, last?.id, libraryReady, busy,
+                            0 -> if (comicHome) ComicDen(libraryItems, libraryReady, busy, denRefresh,
+                                kavita = kavitaSession.client.value, cover = { book, modifier -> Cover(book, modifier) },
+                                onOpen = { open(it) }, onContinue = { continueFromDen(it) },
+                                onRuns = { id -> returnRunId = id; showComicRuns = true },
+                                onStats = { showComicStats = true }, onSources = { tab = 3 },
+                                onImport = { picker.launch(arrayOf("*/*")) })
+                            else ReadingDen(bookItems, last?.takeUnless { it.comic }?.id, libraryReady, busy,
                                 cover = { book, modifier -> Cover(book, modifier) }, open = { open(it) },
                                 library = { query = ""; tab = 1 }, importBook = { picker.launch(arrayOf("*/*")) },
                                 sources = { tab = 3 }, vocabulary = { startActivity(Intent(this@MainActivity, VocabularyActivity::class.java)) },
                                  showSenseShortcut = showSenseHome, senseStatus = senseHomeStatus, onSense = { showSenseDialog = true },
                                  onSupport = { openReaderSupport(this@MainActivity) }, sparkAnchor = sparkAnchor,
-                                 showMoodDiscovery = moodEnabled, onComicStats = { showComicStats = true },
-                                 onComicRuns = { returnRunId = null; showComicRuns = true })
+                                 showMoodDiscovery = moodEnabled)
                             1 -> LibraryBrowser(libraryItems, organisation, prefs, query, busy, ::changeOrganisation,
                                 cover = { book, modifier -> Cover(book, modifier) }, open = { open(it) }, remove = { removeBook = it },
                                 modifier = Modifier.weight(1f))
