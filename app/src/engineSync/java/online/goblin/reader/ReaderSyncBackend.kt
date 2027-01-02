@@ -11,6 +11,8 @@ import com.goblinengine.sync.SnapshotEnvelope
 import com.goblinengine.sync.SyncAdapter
 import com.goblinengine.sync.ArchiveSnapshotInspector
 import com.goblinengine.sync.ArchiveSnapshotInspection
+import com.goblinengine.security.JsonGuard
+import com.goblinengine.security.JsonLimits
 import org.json.JSONObject
 import org.json.JSONArray
 import java.io.File
@@ -60,15 +62,19 @@ internal class ReaderSyncAdapter(private val context: Context) : SyncAdapter, Ar
         val history = SessionBackup.export(context)
         SessionBackup.validate(history)
         val overrides = BookBrainStore(context).use { it.exportUserOverrides() }
-        return JSONObject().put("format", "GoblinReader sync metadata").put("version", 1)
+        return JSONObject().put("format", "GoblinReader sync metadata").put("version", 2)
             .put("preferences", values).put("readingSessions", ReaderSyncRules.sortedObject(history))
             .put("codexOverrides", ReaderSyncRules.sortedObject(overrides))
+            .put(ComicHistoryRecovery.KEY, ComicHistoryRecovery.export(context))
     }
 
     override fun exportSnapshot(): ByteArray = synchronized(ReaderSyncFence) {
         synchronized(ReadingSessions::class.java) {
             metadata().toString().toByteArray(Charsets.UTF_8).also {
-                require(it.size in 1..SnapshotEnvelope.MAX_PLAINTEXT) { "Reader metadata exceeds sync limit" }
+                // The same metadata must fit in the verified portable safety ZIP.
+                require(it.size.toLong() in 1..BackupArchive.MAX_METADATA &&
+                    it.size <= SnapshotEnvelope.MAX_PLAINTEXT) { "Reader metadata exceeds sync or safety backup limit" }
+                ReaderParserGuard.backup(it)
             }
         }
     }
@@ -77,6 +83,7 @@ internal class ReaderSyncAdapter(private val context: Context) : SyncAdapter, Ar
         val preferences: Map<String, Any>,
         val sessions: Map<String, String>,
         val overrides: Map<String, List<BrainOverride>>,
+        val comicHistory: ComicHistorySnapshot?,
         val description: String,
     )
 
@@ -89,6 +96,8 @@ internal class ReaderSyncAdapter(private val context: Context) : SyncAdapter, Ar
         val rows = SessionBackup.validate(root.getJSONObject("readingSessions"))
         val mergedSessions = SessionBackup.plan(sessions.all, rows)
         val overrides = OverrideBackup.validate(root.getJSONObject("codexOverrides"))
+        val comicHistory = ComicHistoryRecovery.decode(root)
+        ComicHistoryRecovery.preflight(context, comicHistory)
         val localOverrides = OverrideBackup.validate(store.exportUserOverrides())
         for ((id, edits) in overrides) {
             require(localOverrides[id] == null || localOverrides[id] == edits) {
@@ -101,8 +110,10 @@ internal class ReaderSyncAdapter(private val context: Context) : SyncAdapter, Ar
         require(before.toString().toByteArray(Charsets.UTF_8).size.toLong() <= BackupArchive.MAX_METADATA) {
             "Local safety backup exceeds portable metadata limit"
         }
-        val description = ReaderSyncRules.previewDescription(incoming, changes, rows.values.sumOf { it.size }, overrides.size)
-        return RecoveryPlan(changes, mergedSessions, overrides, description)
+        val description = ReaderSyncRules.previewDescription(incoming, changes, rows.values.sumOf { it.size }, overrides.size) +
+            "\n" + ComicHistoryRecovery.description(comicHistory) +
+            "\nComic history recovery merges events and links; no source files or server credentials are transferred."
+        return RecoveryPlan(changes, mergedSessions, overrides, comicHistory, description)
     }
 
     override fun inspectSnapshot(snapshot: ByteArray): ArchiveSnapshotInspection = synchronized(ReaderSyncFence) {
@@ -149,7 +160,9 @@ internal class ReaderSyncAdapter(private val context: Context) : SyncAdapter, Ar
                     finally { staging.deleteRecursively() }
                 } catch (e: Exception) { safety.delete(); throw e }
                 RestoreCommit.apply(File(context.filesDir, "books"), emptyList(), prefs, plan.preferences, sessions, plan.sessions) {
-                    store.restoreUserOverrides(plan.overrides)
+                    ComicHistoryRecovery.apply(context, plan.comicHistory) {
+                        store.restoreUserOverrides(plan.overrides)
+                    }
                 }
                 folder.listFiles().orEmpty().filter { it.name.startsWith("reader-") && it.extension == "zip" }
                     .sortedByDescending { it.lastModified() }.drop(3).forEach { it.delete() }
@@ -163,9 +176,18 @@ internal object ReaderSyncRules {
         require(snapshot.size in 1..SnapshotEnvelope.MAX_PLAINTEXT)
         val raw = String(snapshot, Charsets.UTF_8)
         require(raw.toByteArray(Charsets.UTF_8).contentEquals(snapshot)) { "Invalid snapshot encoding" }
+        JsonGuard.inspect(raw, JsonLimits(maxChars = SnapshotEnvelope.MAX_PLAINTEXT,
+            maxStringChars = SnapshotEnvelope.MAX_PLAINTEXT, maxTokens = 4_000_000, maxNameChars = 4096))
         val root = JSONObject(raw)
         val version = root.get("version")
-        require(root.getString("format") == "GoblinReader sync metadata" && version is Number && version.toDouble() == 1.0)
+        require(root.getString("format") == "GoblinReader sync metadata" &&
+            (version == 1 || version == 2)) { "Unsupported Reader sync version" }
+        if (version == 2) require(root.optJSONObject(ComicHistoryRecovery.KEY) != null) {
+            "Missing comic history in Reader sync snapshot"
+        }
+        // Validate the optional field even on older snapshots; never ignore a
+        // malformed comic payload or duplicate JSON key.
+        ComicHistoryRecovery.decode(root)
         return root
     }
 
