@@ -32,7 +32,8 @@ internal data class KavitaRow(
     }
 }
 
-internal data class KavitaFolder(val title: String, val rows: List<KavitaRow>)
+internal data class KavitaFolder(val title: String, val rows: List<KavitaRow>,
+                                val query: String = "", val scrollIndex: Int = 0, val scrollOffset: Int = 0)
 
 /** In-memory only; the existing encrypted credential store remains the sole saved login. */
 internal class KavitaBrowserSession {
@@ -48,6 +49,7 @@ internal class KavitaBrowserSession {
         history.value = emptyList()
         query.value = ""
         status.value = "Disconnected"
+        listState.requestScrollToItem(0)
     }
 }
 
