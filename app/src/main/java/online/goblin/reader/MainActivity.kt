@@ -383,6 +383,7 @@ class MainActivity : ComponentActivity() {
                     ReadingRoomTheme("night") {
                         ComicReader(null, stream.book, stream.initialPage, stream::saveLocal, { streamedComic = null },
                             remoteSource = stream.source, syncing = syncing,
+                            localComics = displayBooks.filter { it.comic },
                             onSyncProgress = { page ->
                                 if (!syncing) {
                                     syncing = true
