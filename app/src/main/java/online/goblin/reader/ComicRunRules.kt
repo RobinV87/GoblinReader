@@ -16,6 +16,11 @@ internal data class ComicRunSlot(val id: String, val label: String, val localId:
                                  val remote: ComicRunRemote? = null) {
     val assigned get() = localId != null || remote != null
     val sourceKey get() = localId?.let { "local:$it" } ?: remote?.let { "remote:${it.sourceId}" }
+    /** Both references were explicitly attached to this slot. This does not
+     * merge global edition identity or transfer page indexes. */
+    fun isComplete(completed: Set<String>): Boolean =
+        localId?.let { "local:$it" in completed } == true ||
+            remote?.let { "remote:${it.sourceId}" in completed } == true
 }
 internal data class ComicRun(val id: String, val title: String, val slots: List<ComicRunSlot> = emptyList(),
                              val modified: Long = 0, val deleted: Boolean = false)
@@ -164,14 +169,21 @@ internal object ComicRunRules {
                         .put("remote", slot.remote?.let { JSONObject().put("chapter", it.chapterId)
                             .put("source", it.sourceId) } ?: JSONObject.NULL))
                 }))
-        }).toString().also { require(it.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) }
+        }).toString().also { inspect(it) }
     }
 
-    fun decode(raw: String): ComicRunState {
+    private fun inspect(raw: String) {
         require(raw.toByteArray(Charsets.UTF_8).size <= MAX_BYTES)
         JsonGuard.inspect(raw, JsonLimits(maxChars = MAX_BYTES, maxDepth = 8,
-            maxTokens = 100_000, maxStringChars = 512, maxNameChars = 32, maxNumberChars = 32))
+            maxTokens = 120_000, maxStringChars = 512, maxNameChars = 32, maxNumberChars = 32))
+    }
+    private fun fields(row: JSONObject, vararg names: String) {
+        require(row.keys().asSequence().toSet() == names.toSet()) { "Unexpected reading-order fields" }
+    }
+    fun decode(raw: String): ComicRunState {
+        inspect(raw)
         val root = JSONObject(raw)
+        fields(root, "version", "runs")
         val version = root.get("version")
         require(version == 1 || version == 2 || version == 3)
         val rows = root.getJSONArray("runs")
@@ -180,6 +192,7 @@ internal object ComicRunRules {
         fun string(row: JSONObject, key: String): String = row.get(key).let { require(it is String); it }
         return validate(ComicRunState((0 until rows.length()).map { i ->
             val run = rows.getJSONObject(i)
+            fields(run, "id", "title", "modified", "deleted", "slots")
             val slots = run.getJSONArray("slots")
             require(slots.length() <= MAX_SLOTS)
             total += slots.length()
@@ -190,11 +203,14 @@ internal object ComicRunRules {
             require(deleted is Boolean)
             ComicRun(string(run, "id"), string(run, "title"), (0 until slots.length()).map { j ->
                 val slot = slots.getJSONObject(j)
+                if (version == 1) fields(slot, "id", "label", "local")
+                else fields(slot, "id", "label", "local", "remote")
                 require(slot.has("local"))
                 val remote = if (version == 2 || version == 3) {
                     require(slot.has("remote"))
                     if (slot.isNull("remote")) null else {
                         val row = slot.getJSONObject("remote")
+                        fields(row, "chapter", "source")
                         val chapter = row.get("chapter")
                         require(chapter is Int && chapter > 0)
                         ComicRunRemote(chapter, string(row, "source"))
@@ -241,8 +257,7 @@ internal class ComicRunStore(context: Context) {
     }
     fun save(expected: ComicRunState, next: ComicRunState): ComicRunState = synchronized(lock) {
         check(read() == expected) { "Runs changed; reopen the editor" }
-        val encoded = ComicRunRules.encode(next)
-        check(prefs.edit().putString("state", encoded).commit()) { "Could not save reading order" }
+        recover(expected, next) {}
         next
     }
     /** Hold the run-store lock across the existing recovery callback. Ordinary
