@@ -26,7 +26,8 @@ private data class RunPickerRequest(val runId: String, val slotId: String?)
 /** The editor does not mark issues read or modify library files.
  * Reopening it reloads the persistent order and recorded completion. */
 @Composable
-internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication) -> Unit, onClose: () -> Unit) {
+internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication) -> Unit, onClose: () -> Unit,
+                             kavita: KavitaClient? = null, onOpenStream: (KavitaStream) -> Unit = { it.source.close() }) {
     val context = LocalContext.current
     val store = remember(context) { ComicRunStore(context) }
     val scope = rememberCoroutineScope()
@@ -38,6 +39,7 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication) -
     var namePrompt by remember { mutableStateOf<RunNamePrompt?>(null) }
     var confirm by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     var picker by remember { mutableStateOf<RunPickerRequest?>(null) }
+    var remotePicker by remember { mutableStateOf<RunPickerRequest?>(null) }
     var reorderRun by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     val comics = remember(library) { library.filter { it.book.comic }.associateBy { it.book.id } }
@@ -50,7 +52,7 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication) -
             state = withContext(Dispatchers.IO) { store.read() }
             completed = withContext(Dispatchers.IO) {
                 val events = ComicEventStore(context)
-                try { ComicRunRules.completedLocalIds(events.historySnapshot()) } finally { events.close() }
+                try { ComicRunRules.completedSourceKeys(events.historySnapshot()) } finally { events.close() }
             }
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { error = if (state == null) "Reading orders could not be loaded. Existing data was not changed." else "Completion history unavailable. Reading orders are unchanged." }
@@ -74,6 +76,24 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication) -
     }
     fun open(item: LibraryItem) {
         if (!busy) onOpen(item.book.copy(title = item.title, author = item.author))
+    }
+    fun available(slot: ComicRunSlot): Boolean =
+        slot.localId in comics || slot.remote?.let { ComicRunKavita.matches(kavita, it) } == true
+
+    fun openRemote(slot: ComicRunSlot) {
+        val remote = slot.remote ?: return
+        val api = kavita ?: return
+        if (busy || !ComicRunKavita.matches(api, remote)) return
+        busy = true
+        error = ""
+        scope.launch {
+            try {
+                val stream = withContext(Dispatchers.IO) { ComicRunKavita.open(context, api, remote, slot.label) }
+                onOpenStream(stream)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { error = "Could not open online comic. Reconnect in Sources or assign a local copy." }
+            finally { busy = false }
+        }
     }
     val current = state?.let { ComicRunRules.active(it).firstOrNull { run -> run.id == selected } }
 
@@ -109,8 +129,8 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication) -
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         items(runs, key = { it.id }) { run ->
-                            val available = run.slots.count { it.localId in comics }
-                            val done = completed?.let { ids -> run.slots.count { it.localId in ids } }
+                            val available = run.slots.count { available(it) }
+                            val done = completed?.let { ids -> run.slots.count { it.sourceKey in ids } }
                             Surface(onClick = { selected = run.id }, enabled = !busy,
                                 modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
                                 color = MaterialTheme.colorScheme.surfaceContainer) {
@@ -128,8 +148,8 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication) -
                     }
                 } else if (current != null) {
                     val run = current
-                    val done = completed?.let { ids -> run.slots.count { it.localId in ids } }
-                    val missing = run.slots.count { it.localId !in comics }
+                    val done = completed?.let { ids -> run.slots.count { it.sourceKey in ids } }
+                    val missing = run.slots.count { !available(it) }
                     Text("${run.slots.size} slots · $missing missing" +
                         (done?.let { " · $it recorded complete" } ?: ""), style = MaterialTheme.typography.bodyMedium)
                     if (done != null && run.slots.isNotEmpty()) {
@@ -145,6 +165,7 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication) -
                             modifier = Modifier.weight(1f)) { Text("Add comics") }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { remotePicker = RunPickerRequest(run.id, null) }, enabled = !busy) { Text("Add online") }
                         TextButton(onClick = { reorderRun = run.id }, enabled = !busy && run.slots.size > 1) { Text("Reorder") }
                         TextButton(onClick = {
                             namePrompt = RunNamePrompt("Rename run", run.title, 150) { title ->
@@ -162,7 +183,7 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication) -
                         if (run.slots.isEmpty()) item { Text("Add your first slot or select comics from the library.") }
                         itemsIndexed(run.slots, key = { _, slot -> slot.id }) { index, slot ->
                             val item = comics[slot.localId]
-                            val finished = completed?.contains(slot.localId) == true
+                            val finished = completed?.contains(slot.sourceKey) == true
                             Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
                                 color = MaterialTheme.colorScheme.surfaceContainer) {
                                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -173,8 +194,10 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication) -
                                         Column(Modifier.weight(1f)) {
                                             Text(slot.label, style = MaterialTheme.typography.titleMedium)
                                             Text(when {
+                                                slot.remote != null -> (if (available(slot)) "Online · matching Kavita login" else "Online · reconnect required") +
+                                                    if (finished) " · recorded complete" else ""
                                                 item == null && finished -> "Missing local copy · recorded complete"
-                                                slot.localId == null -> "Missing · unassigned"
+                                                !slot.assigned -> "Missing · unassigned"
                                                 item == null -> "Missing · assigned file unavailable"
                                                 finished -> "Available · recorded complete"
                                                 completed == null -> "Available · completion unknown"
@@ -193,6 +216,7 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication) -
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         if (item != null) TextButton(onClick = { open(item) }, enabled = !busy) { Text("Read") }
+                                        else if (slot.remote != null) TextButton(onClick = { openRemote(slot) }, enabled = !busy && available(slot)) { Text("Stream") }
                                         TextButton(onClick = { picker = RunPickerRequest(run.id, slot.id) }, enabled = !busy) {
                                             Text(if (item == null) "Find copy" else "Change copy")
                                         }
@@ -206,7 +230,11 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication) -
                                                         change({ ComicRunRules.label(it, run.id, slot.id, label) })
                                                     }
                                                 })
-                                                if (slot.localId != null) DropdownMenuItem(text = { Text("Clear assignment") }, onClick = {
+                                                DropdownMenuItem(text = { Text("Assign online comic") }, onClick = {
+                                                    more = false
+                                                    remotePicker = RunPickerRequest(run.id, slot.id)
+                                                })
+                                                if (slot.assigned) DropdownMenuItem(text = { Text("Clear assignment") }, onClick = {
                                                     more = false
                                                     change({ ComicRunRules.assign(it, run.id, slot.id, null) })
                                                 })
@@ -241,6 +269,18 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication) -
             text = { Text(prompt.first) },
             confirmButton = { Button(onClick = { confirm = null; prompt.second() }, enabled = !busy) { Text("Confirm") } },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } })
+    }
+    remotePicker?.let { request ->
+        val run = state?.let { ComicRunRules.active(it).firstOrNull { row -> row.id == request.runId } }
+        if (run != null) ComicRunRemotePicker(kavita,
+            run.slots.filter { it.id != request.slotId }.mapNotNull { it.remote?.sourceId }.toSet(),
+            onClose = { remotePicker = null }) { remote, label ->
+            remotePicker = null
+            change({ old ->
+                if (request.slotId == null) ComicRunRules.appendRemote(old, run.id, remote, label)
+                else ComicRunRules.assignRemote(old, run.id, request.slotId, remote)
+            })
+        }
     }
     reorderRun?.let { id ->
         val run = state?.let { ComicRunRules.active(it).firstOrNull { row -> row.id == id } }
