@@ -47,6 +47,7 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication, C
     var picker by remember { mutableStateOf<RunPickerRequest?>(null) }
     var remotePicker by remember { mutableStateOf<RunPickerRequest?>(null) }
     var reorderRun by remember { mutableStateOf<String?>(null) }
+    var discover by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
     val comics = remember(library) { library.filter { it.book.comic }.associateBy { it.book.id } }
     fun localAvailable(id: String): Boolean =
@@ -181,6 +182,8 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication, C
                             change({ ComicRunRules.create(it, title) }) { next -> selected = next.runs.last().id }
                         }
                     }, enabled = !busy, modifier = Modifier.fillMaxWidth().testTag("comic-run-create")) { Text("Create run") }
+                    OutlinedButton(onClick = { discover = true }, enabled = !busy,
+                        modifier = Modifier.fillMaxWidth().testTag("comic-run-discover")) { Text("Discover runs · heroes & events") }
                     val runs = ComicRunRules.active(requireNotNull(state))
                     LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp),
                         contentPadding = PaddingValues(bottom = 20.dp)) {
@@ -343,6 +346,12 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication, C
                 }
             }
         }
+    }
+    if (discover && state != null) ComicRunDiscoveryScreen(
+        comics.values.filter { localAvailable(it.book.id) }, ComicRunRules.active(requireNotNull(state)),
+        onClose = { discover = false }) { guide, assignments ->
+        discover = false
+        change({ ComicRunDiscovery.importGuide(it, guide, assignments) }) { next -> selected = next.runs.last().id }
     }
     namePrompt?.let { prompt ->
         var text by remember(prompt) { mutableStateOf(prompt.initial) }
