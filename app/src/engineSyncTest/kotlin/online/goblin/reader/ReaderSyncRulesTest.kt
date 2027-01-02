@@ -73,6 +73,24 @@ class ReaderSyncRulesTest {
         assertTrue(runCatching { ReaderSyncRules.parseSnapshot(duplicate.toByteArray()) }.isFailure)
     }
 
+    @Test fun versionThreeRequiresRunDataAndOlderSnapshotsPreserveAbsence() {
+        val root = JSONObject().put("format", "GoblinReader sync metadata").put("version", 2)
+            .put(ComicHistoryRecovery.KEY, JSONObject(ComicHistoryBackup.encode(
+                ComicHistorySnapshot(emptyList(), emptyList(), emptyList()))))
+        assertNull(ComicRunRecovery.decode(ReaderSyncRules.parseSnapshot(root.toString().toByteArray())))
+        root.put("version", 3)
+        assertThrows(IllegalArgumentException::class.java) {
+            ReaderSyncRules.parseSnapshot(root.toString().toByteArray())
+        }
+        val runs = ComicRunRules.create(ComicRunState(), "Event")
+        root.put(ComicRunRecovery.KEY, JSONObject(ComicRunRules.encode(runs)))
+        assertEquals(runs, ComicRunRecovery.decode(ReaderSyncRules.parseSnapshot(root.toString().toByteArray())))
+        root.put(ComicRunRecovery.KEY, JSONObject().put("version", 99))
+        assertTrue(runCatching { ReaderSyncRules.parseSnapshot(root.toString().toByteArray()) }.isFailure)
+        root.put("version", 1)
+        assertTrue(runCatching { ReaderSyncRules.parseSnapshot(root.toString().toByteArray()) }.isFailure)
+    }
+
     @Test fun onlyWhitelistedPreferencesAndSortedBookmarkSetsAreExported() {
         val marks = "comicOptions:$id:marks"
         val values = BackupPreferences.export(mapOf("theme" to 1, "privateServerToken" to "secret", marks to setOf("7", "3")))
