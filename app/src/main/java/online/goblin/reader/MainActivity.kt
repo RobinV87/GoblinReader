@@ -71,6 +71,7 @@ class MainActivity : ComponentActivity() {
             val sense by remember { lazy { GoblinSense(this@MainActivity) } }
             val senseDiscovery = remember { SenseDiscovery(this@MainActivity) }
             var showSenseDialog by rememberSaveable { mutableStateOf(false) }
+            var showComicStats by rememberSaveable { mutableStateOf(false) }
             val showSenseHome = remember(senseUiRevision) { senseDiscovery.homeShortcut }
             val senseHomeStatus = remember(senseUiRevision) { if (showSenseHome) senseStatus(sense) else "" }
             var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -368,6 +369,7 @@ class MainActivity : ComponentActivity() {
             }
             var appearance by remember { mutableStateOf(prefs.getString("roomAppearance", "night") ?: "night") }
             ReadingRoomTheme(appearance) {
+                if (showComicStats) ComicStatisticsScreen { showComicStats = false }
                 if (showSenseDialog) {
                     val epub = last?.takeUnless { it.comic } ?: libraryItems.filterNot { it.book.comic }
                         .maxByOrNull { it.recent }?.book
@@ -457,7 +459,7 @@ class MainActivity : ComponentActivity() {
                                 sources = { tab = 3 }, vocabulary = { startActivity(Intent(this@MainActivity, VocabularyActivity::class.java)) },
                                  showSenseShortcut = showSenseHome, senseStatus = senseHomeStatus, onSense = { showSenseDialog = true },
                                  onSupport = { openReaderSupport(this@MainActivity) }, sparkAnchor = sparkAnchor,
-                                 showMoodDiscovery = moodEnabled)
+                                 showMoodDiscovery = moodEnabled, onComicStats = { showComicStats = true })
                             1 -> LibraryBrowser(libraryItems, organisation, prefs, query, busy, ::changeOrganisation,
                                 cover = { book, modifier -> Cover(book, modifier) }, open = { open(it) }, remove = { removeBook = it },
                                 modifier = Modifier.weight(1f))
