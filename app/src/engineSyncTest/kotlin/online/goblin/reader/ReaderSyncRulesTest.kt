@@ -55,6 +55,24 @@ class ReaderSyncRulesTest {
         }
     }
 
+    @Test fun versionTwoRequiresValidatedComicHistoryAndVersionOnePreservesAbsence() {
+        val root = JSONObject().put("format", "GoblinReader sync metadata").put("version", 1)
+        assertNull(ComicHistoryRecovery.decode(ReaderSyncRules.parseSnapshot(root.toString().toByteArray())))
+        root.put("version", 2)
+        assertThrows(IllegalArgumentException::class.java) {
+            ReaderSyncRules.parseSnapshot(root.toString().toByteArray())
+        }
+        val empty = ComicHistorySnapshot(emptyList(), emptyList(), emptyList())
+        root.put(ComicHistoryRecovery.KEY, JSONObject(ComicHistoryBackup.encode(empty)))
+        assertEquals(empty, ComicHistoryRecovery.decode(ReaderSyncRules.parseSnapshot(root.toString().toByteArray())))
+        root.put(ComicHistoryRecovery.KEY, JSONObject().put("version", 99))
+        assertThrows(IllegalArgumentException::class.java) {
+            ReaderSyncRules.parseSnapshot(root.toString().toByteArray())
+        }
+        val duplicate = """{"format":"GoblinReader sync metadata","version":1,"version":2}"""
+        assertTrue(runCatching { ReaderSyncRules.parseSnapshot(duplicate.toByteArray()) }.isFailure)
+    }
+
     @Test fun onlyWhitelistedPreferencesAndSortedBookmarkSetsAreExported() {
         val marks = "comicOptions:$id:marks"
         val values = BackupPreferences.export(mapOf("theme" to 1, "privateServerToken" to "secret", marks to setOf("7", "3")))

@@ -290,7 +290,7 @@ internal class ComicEventStore(context: Context, databaseName: String = "comic-e
 
     /** Validate and merge under one write transaction. No existing events are
      * removed, and any ordinary error rolls back all comic history writes. */
-    fun restoreHistory(incoming: ComicHistorySnapshot) {
+    fun restoreHistory(incoming: ComicHistorySnapshot, finish: () -> Unit = {}) {
         val db = writableDatabase
         db.beginTransaction()
         try {
@@ -324,6 +324,7 @@ internal class ComicEventStore(context: Context, databaseName: String = "comic-e
                     put("modified", row.modified)
                 }, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
             }
+            finish()
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
     }
