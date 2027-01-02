@@ -245,5 +245,31 @@ internal class ComicRunStore(context: Context) {
         check(prefs.edit().putString("state", encoded).commit()) { "Could not save reading order" }
         next
     }
+    /** Hold the run-store lock across the existing recovery callback. Ordinary
+     * callback failure restores the previous raw preference, including absence.
+     * This is not a distributed transaction across preferences and SQLite. */
+    fun recover(expected: ComicRunState, next: ComicRunState, finish: () -> Unit) = synchronized(lock) {
+        check(read() == expected) { "Runs changed; review the backup again" }
+        if (next == expected) {
+            finish()
+            return@synchronized
+        }
+        val original = prefs.getString("state", null)
+        val encoded = ComicRunRules.encode(next)
+        try {
+            check(prefs.edit().putString("state", encoded).commit()) { "Could not save recovered runs" }
+            finish()
+        } catch (failure: Exception) {
+            val restored = runCatching {
+                val edit = prefs.edit()
+                if (original == null) edit.remove("state") else edit.putString("state", original)
+                edit.commit()
+            }.getOrDefault(false)
+            if (!restored) throw IllegalStateException(
+                "Run recovery interrupted; use the verified safety ZIP to reconcile local state.", failure)
+            throw failure
+        }
+    }
+
     companion object { private val lock = Any() }
 }
