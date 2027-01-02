@@ -104,7 +104,7 @@ private fun ComicIconButton(glyph: ComicGlyph, label: String, onClick: () -> Uni
 @Composable
 internal fun ComicTopBar(title: String, bookmarked: Boolean, onBack: () -> Unit,
                          onBookmark: () -> Unit, onSettings: () -> Unit, onHide: () -> Unit,
-                         modifier: Modifier = Modifier) {
+                         modifier: Modifier = Modifier, runLabel: String? = null) {
     ComicTheme {
         Surface(modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface.copy(alpha = .96f),
             contentColor = MaterialTheme.colorScheme.onSurface) {
@@ -113,7 +113,7 @@ internal fun ComicTopBar(title: String, bookmarked: Boolean, onBack: () -> Unit,
                     verticalAlignment = Alignment.CenterVertically) {
                     ComicIconButton(ComicGlyph.BACK, "Back to library", onBack)
                     Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
-                        Text("COMIC READER", style = MaterialTheme.typography.labelSmall,
+                        Text(runLabel ?: "COMIC READER", style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -135,7 +135,8 @@ internal fun ComicBottomBar(page: Int, count: Int, visiblePages: List<Int>, layo
                             onResetZoom: () -> Unit, modifier: Modifier = Modifier,
                             nextIssueTitle: String? = null, onNextIssue: (() -> Unit)? = null,
                             onSyncProgress: (() -> Unit)? = null, syncing: Boolean = false,
-                            visionLabel: String? = null, onResumePanels: (() -> Unit)? = null) {
+                            visionLabel: String? = null, onResumePanels: (() -> Unit)? = null,
+                            nextIssuePrefix: String = "Next available issue") {
     ComicTheme {
         // Preview only while dragging; do not decode or persist intermediate pages.
         var scrub by remember(page, count) { mutableStateOf<Float?>(null) }
@@ -176,7 +177,7 @@ internal fun ComicBottomBar(page: Int, count: Int, visiblePages: List<Int>, layo
                         Text(if (syncing) "Syncing to Kavita…" else "Sync position to Kavita")
                     }
                     if (nextIssueTitle != null && onNextIssue != null) FilledTonalButton(onClick = onNextIssue, modifier = Modifier.fillMaxWidth()) {
-                        Text("Next available issue · $nextIssueTitle", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("$nextIssuePrefix · $nextIssueTitle", maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     if (zoom > 1.01f && layout != "Scroll") TextButton(onClick = onResetZoom,
                         modifier = Modifier.align(Alignment.CenterHorizontally)) {
