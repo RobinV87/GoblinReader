@@ -150,6 +150,9 @@ internal fun ComicReadingHistory(library: List<LibraryItem>, onOpen: (Publicatio
                                 }
                             }
                         }
+                        item(key = "edition-review:" + issue.id) {
+                            ComicEditionReviewPanel(issue, rows.orEmpty(), library, onHistory = { selected = it }, onOpen = onOpen)
+                        }
                         if (runError) item { Text("Run lookup unavailable. History is still readable.", style = MaterialTheme.typography.bodySmall) }
                         item {
                             Text("Coverage is not a reading-position estimate. Fast page turns may not be recorded. Explicitly linked editions share issue completion, but their page sequences remain separate.",
