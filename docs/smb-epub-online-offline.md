@@ -1,0 +1,9 @@
+# SMB EPUB online and offline reading
+
+From Sources > SMB, connect to a trusted LAN or VPN share. Browse the physical folders and tap an EPUB to open it. If an explicit offline copy is present, the app opens that copy without a network request. Otherwise the app fetches the complete EPUB on demand into a private, temporary reading session and validates it using the existing bounded Books.import pipeline. This is not byte-range or chapter streaming; it avoids a permanent library import and preserves the existing Readium/Codex reader.
+
+Use Download or Download selected while connected to keep books in the normal library. Offline books shows only SMB downloads whose local files still exist, regardless of server availability. Saved-login connection failure opens that view when copies exist. The network folder view can be selected again to reconnect. Online and offline copies of identical bytes share the existing content SHA-256 identity and reading position. A temporary book is removed when its reader closes, except across configuration changes. Abandoned session directories are cleaned on the next network open. No credentials enter temporary file paths or reader intents.
+
+The existing encrypted remembered-login flow, mandatory SMB signing, archive and parser limits, offline import workflow and local library remain intact. SMB signing is not encryption; use a trusted network or VPN. SMB file listing remains EPUB-only. Kavita comics are unaffected.
+
+Acceptance checks: open a network EPUB without adding a permanent library entry, turn pages and close, reopen to resume, download the same book, disconnect from the LAN and read it from Offline books with the same position, remove the local copy and confirm it disappears from the offline list, reconnect and navigate nested folders. Check a hostile ZIP is rejected and leaves no session file. Verify real-device lifecycle and cache cleanup before release.
