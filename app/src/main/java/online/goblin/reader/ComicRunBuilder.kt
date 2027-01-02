@@ -35,7 +35,8 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication, C
     val scope = rememberCoroutineScope()
     var state by remember { mutableStateOf<ComicRunState?>(null) }
     var selected by remember(initialRunId) { mutableStateOf(initialRunId) }
-    var completed by remember { mutableStateOf<Set<String>?>(null) }
+    var estimateIndex by remember { mutableStateOf<ComicRunEstimateIndex?>(null) }
+    val completed = estimateIndex?.completed
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var namePrompt by remember { mutableStateOf<RunNamePrompt?>(null) }
@@ -45,16 +46,17 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication, C
     var reorderRun by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     val comics = remember(library) { library.filter { it.book.comic }.associateBy { it.book.id } }
+    val localPages = remember(comics) { comics.mapValues { it.value.book.spine.size } }
 
     LaunchedEffect(reload) {
         busy = true
         error = ""
-        completed = null
+        estimateIndex = null
         try {
             state = withContext(Dispatchers.IO) { store.read() }
-            completed = withContext(Dispatchers.IO) {
+            estimateIndex = withContext(Dispatchers.IO) {
                 val events = ComicEventStore(context)
-                try { ComicRunRules.completedSourceKeys(events.historySnapshot()) } finally { events.close() }
+                try { ComicRunEstimateIndex.build(events.historySnapshot()) } finally { events.close() }
             }
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { error = if (state == null) "Reading orders could not be loaded. Existing data was not changed." else "Completion history unavailable. Reading orders are unchanged." }
@@ -156,6 +158,12 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication, C
                         (done?.let { " · $it recorded complete" } ?: ""), style = MaterialTheme.typography.bodyMedium)
                     if (done != null && run.slots.isNotEmpty()) {
                         LinearProgressIndicator(progress = { done.toFloat() / run.slots.size }, modifier = Modifier.fillMaxWidth())
+                    }
+                    if (run.slots.isNotEmpty()) estimateIndex?.estimate(run, localPages)?.let { estimate ->
+                        Text(estimate.description(), style = MaterialTheme.typography.bodyMedium)
+                        if (estimate.historicalCountSlots > 0) Text(
+                            "${estimate.historicalCountSlots} slots use recorded edition lengths",
+                            style = MaterialTheme.typography.bodySmall)
                     }
                     val resume = completed?.let { ComicRunNavigation.resume(run, it) }
                     if (resume != null) {
