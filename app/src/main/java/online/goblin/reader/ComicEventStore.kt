@@ -5,7 +5,6 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.os.SystemClock
-import com.goblinengine.comic.ComicCore
 import com.goblinengine.comic.ComicEdition
 import com.goblinengine.comic.ComicInfoMetadata
 import com.goblinengine.comic.ComicMetadata
@@ -37,8 +36,8 @@ internal object ComicEventIdentity {
 
 /** App-private, append-only comic history. Existing EPUB and comic resume
  * preferences are not rewritten. Future sync must export these stable IDs. */
-internal class ComicEventStore(context: Context) : SQLiteOpenHelper(
-    context.applicationContext, "comic-events-v1.db", null, 1
+internal class ComicEventStore(context: Context, databaseName: String = "comic-events-v1.db") : SQLiteOpenHelper(
+    context.applicationContext, databaseName, null, 1
 ) {
     override fun onConfigure(db: SQLiteDatabase) { db.setForeignKeyConstraintsEnabled(true) }
     override fun onCreate(db: SQLiteDatabase) {
