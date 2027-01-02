@@ -36,6 +36,16 @@ internal fun ComicRunDiscoveryScreen(comics: List<LibraryItem>, existing: List<C
     val guide = selected
     val context = LocalContext.current
     val cache = remember(context) { KavitaAtlasCache(context) }
+    val feed = remember(context) { ComicRunGuideFeed(context) }
+    var extraGuides by remember { mutableStateOf<List<ComicRunGuide>>(emptyList()) }
+    var feedBusy by remember { mutableStateOf(true) }
+    var feedMessage by remember { mutableStateOf("") }
+    LaunchedEffect(feed) {
+        try { extraGuides = withContext(Dispatchers.IO) { feed.cached() } }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { feedMessage = "Cached online guides unavailable; refresh to retry." }
+        finally { feedBusy = false }
+    }
     var snapshot by remember(kavita) { mutableStateOf<AtlasSnapshot?>(null) }
     var routes by remember(kavita) { mutableStateOf<Map<AtlasRef, KavitaIndexRoute>>(emptyMap()) }
     var atlasBusy by remember(kavita) { mutableStateOf(true) }
@@ -102,7 +112,7 @@ internal fun ComicRunDiscoveryScreen(comics: List<LibraryItem>, existing: List<C
                 if (guide == null) {
                     OutlinedTextField(query, { query = it.take(100) }, Modifier.fillMaxWidth(),
                         singleLine = true, label = { Text("Hero, villain, team or run") })
-                    Text("Offline starter collection · editorial picks, not live rankings",
+                    Text("Curated reading orders · built-in and cached online · not live rankings",
                         style = MaterialTheme.typography.bodySmall)
                     if (atlasBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
                     Text(if (snapshot == null) "No cached Kavita catalogue"
@@ -112,7 +122,7 @@ internal fun ComicRunDiscoveryScreen(comics: List<LibraryItem>, existing: List<C
                         Text("Refresh Kavita catalogue")
                     }
                     if (atlasMessage.isNotBlank()) Text(atlasMessage, style = MaterialTheme.typography.bodySmall)
-                    val matches = ComicRunDiscovery.search(query)
+                    val matches = ComicRunDiscovery.search(query, extraGuides)
                     LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(matches, key = { it.title }) { entry ->
                             Surface(onClick = { selected = entry }, shape = MaterialTheme.shapes.large,
@@ -124,10 +134,25 @@ internal fun ComicRunDiscoveryScreen(comics: List<LibraryItem>, existing: List<C
                                 }
                             }
                         }
-                        if (matches.isEmpty()) item { Text("No curated order matches. Try online references below.") }
+                        if (matches.isEmpty()) item { Text("No curated order matches. Refresh online orders or search references below.") }
                         item {
                             HorizontalDivider()
                             Text("Online discovery", style = MaterialTheme.typography.titleMedium)
+                            Text("Refresh the public GoblinReader reading-order catalogue. Downloaded guides remain searchable offline.",
+                                style = MaterialTheme.typography.bodySmall)
+                            OutlinedButton(onClick = {
+                                feedBusy = true
+                                feedMessage = ""
+                                scope.launch {
+                                    try {
+                                        extraGuides = withContext(Dispatchers.IO) { feed.refresh() }
+                                        feedMessage = "Catalogue updated · ${extraGuides.size} online guides"
+                                    } catch (e: CancellationException) { throw e }
+                                    catch (_: Exception) { feedMessage = "Refresh unavailable; last cached guides retained." }
+                                    finally { feedBusy = false }
+                                }
+                            }, enabled = !feedBusy) { Text(if (feedBusy) "Loading guides…" else "Refresh online reading orders") }
+                            if (feedMessage.isNotBlank()) Text(feedMessage, style = MaterialTheme.typography.bodySmall)
                             Text("Optional Wikipedia search sends only your search text. Results are references, not verified reading orders.",
                                 style = MaterialTheme.typography.bodySmall)
                             OutlinedButton(onClick = {
