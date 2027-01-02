@@ -31,7 +31,7 @@ dependencies {
  implementation("com.hierynomus:smbj:0.13.0")
  // Match the patched provider in GoblinEngine, including standalone builds.
  implementation("org.bouncycastle:bcprov-jdk18on:1.85")
- if (providers.gradleProperty("goblinEnginePilot").orNull == "true") implementation("com.goblinengine:goblinengine-android:0.4.0-alpha.13")
+ if (providers.gradleProperty("goblinEnginePilot").orNull == "true") implementation("com.goblinengine:goblinengine-android:0.4.0-alpha.14")
  else implementation("com.fasterxml.jackson.core:jackson-core:2.18.11")
  coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
  implementation("androidx.activity:activity-compose:1.9.3")

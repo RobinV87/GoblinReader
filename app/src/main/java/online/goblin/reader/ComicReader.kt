@@ -3,6 +3,9 @@ package online.goblin.reader
 import android.app.Activity
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -52,7 +55,7 @@ private fun comicPaperFilter(mode: String, contrast: Float): ColorFilter? {
 }
 
 @Composable
-private fun ComicImage(cache: ComicEngine, index: Int, modifier: Modifier, side: Int = 3072, fit: ContentScale = ContentScale.Fit, natural: Boolean = false, paper: String = "Original", contrast: Float = 1f, reportRatio: ((Float) -> Unit)? = null, reportBitmap: ((Bitmap) -> Unit)? = null) {
+private fun ComicImage(cache: ComicEngine, index: Int, modifier: Modifier, side: Int = 3072, fit: ContentScale = ContentScale.Fit, natural: Boolean = false, paper: String = "Original", contrast: Float = 1f, reportRatio: ((Float) -> Unit)? = null, reportBitmap: ((Bitmap) -> Unit)? = null, reportReady: ((Boolean) -> Unit)? = null) {
     var retry by remember(cache, index, side) { mutableIntStateOf(0) }
     var failed by remember(cache, index, side, retry) { mutableStateOf(false) }
     // Keep the previous resolution visible while the same page upgrades.
@@ -65,6 +68,11 @@ private fun ComicImage(cache: ComicEngine, index: Int, modifier: Modifier, side:
         catch (e: Exception) { failed = image == null }
     }
     val bitmap = image
+    val currentReportReady by rememberUpdatedState(reportReady)
+    DisposableEffect(cache, index, bitmap != null) {
+        currentReportReady?.invoke(bitmap != null)
+        onDispose { currentReportReady?.invoke(false) }
+    }
     if (bitmap != null) {
         val ratio = bitmap.width.toFloat() / bitmap.height
         LaunchedEffect(bitmap, index, reportBitmap != null) { reportRatio?.invoke(ratio); reportBitmap?.invoke(bitmap) }
@@ -128,6 +136,30 @@ internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save:
     val ratios = remember(book.id) { mutableStateMapOf<Int, Float>() }
     DisposableEffect(cache) { onDispose { cache.close() } }
     var dialog by remember { mutableStateOf("") }
+    val tracker = remember(book.id, book.spine.size, file, remoteSource) {
+        ComicEventTracker(ComicEventIdentity.edition(book.id, remoteSource != null, book.spine.size), persist = { event ->
+            ComicEventStore.enqueue(context, book, file, remoteSource != null, event)
+        })
+    }
+    val lifecycle = (context as? LifecycleOwner)?.lifecycle
+    var foreground by remember(lifecycle) {
+        mutableStateOf(lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) == true)
+    }
+    DisposableEffect(lifecycle, tracker) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> foreground = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> {
+                    foreground = false; tracker.finish()
+                }
+                else -> Unit
+            }
+        }
+        lifecycle?.addObserver(observer)
+        onDispose { lifecycle?.removeObserver(observer); tracker.finish() }
+    }
+    val tracking = foreground && dialog.isEmpty()
+    LaunchedEffect(tracking) { if (!tracking) tracker.finish() }
     var zoom by remember(page, layout, fitMode, separateCover) { mutableFloatStateOf(1f) }
     var offset by remember(page, layout, fitMode, separateCover) { mutableStateOf(Offset.Zero) }
     val window = (context as? Activity)?.window
@@ -208,6 +240,19 @@ internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save:
         }
         if (layout == "Scroll") {
             val state = rememberLazyListState(page)
+            val decodedScroll = remember(cache) { mutableStateMapOf<Int, Boolean>() }
+            val visiblePages = if (!tracking || state.isScrollInProgress) emptyList() else state.layoutInfo.let { info ->
+                info.visibleItemsInfo.filter { item ->
+                    decodedScroll[item.index] == true && ComicVisibilityRules.visible(
+                        item.offset, item.size, info.viewportStartOffset, info.viewportEndOffset)
+                }.map { it.index }
+            }
+            LaunchedEffect(tracking, visiblePages) {
+                if (tracking && visiblePages.isNotEmpty()) {
+                    kotlinx.coroutines.delay(ComicVisibilityRules.DWELL_MS)
+                    tracker.viewed(visiblePages)
+                }
+            }
             // Observing scroll must never issue another programmatic scroll.
             LaunchedEffect(state) {
                 var wasScrolling = false
@@ -235,7 +280,8 @@ internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save:
             }) {
                 items(book.spine.size, key = { it }) { i ->
                     ComicImage(cache, i, Modifier.fillMaxWidth(), side = 2048,
-                        fit = ContentScale.FillWidth, natural = true, paper = paper, contrast = contrast)
+                        fit = ContentScale.FillWidth, natural = true, paper = paper, contrast = contrast,
+                        reportReady = { ready -> if (ready) decodedScroll[i] = true else decodedScroll.remove(i) })
                 }
             }
         } else {
@@ -248,6 +294,12 @@ internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save:
             val turnProgress = remember(cache, pages, turn) { Animatable(if (turn == null) 1f else 0f) }
             val decoded = remember(cache, pages) { mutableStateMapOf<Int, Boolean>() }
             val spreadReady = pages.all { decoded[it] == true }
+            LaunchedEffect(tracking, pages, spreadReady) {
+                if (tracking && spreadReady) {
+                    kotlinx.coroutines.delay(ComicVisibilityRules.DWELL_MS)
+                    tracker.viewed(pages)
+                }
+            }
             LaunchedEffect(turn, spreadReady, turnProgress) {
                 if (turn != null && spreadReady) {
                     turnProgress.animateTo(1f, tween(PageTurnRules.COMIC_DURATION_MS, easing = FastOutSlowInEasing))
