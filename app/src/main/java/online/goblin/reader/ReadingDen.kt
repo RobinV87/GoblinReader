@@ -36,7 +36,8 @@ internal fun ReadingDen(
     library: () -> Unit, importBook: () -> Unit, sources: () -> Unit, vocabulary: () -> Unit,
     showSenseShortcut: Boolean = false, senseStatus: String = "", onSense: () -> Unit = {},
     onSupport: () -> Unit = {}, sparkAnchor: StorySparkAnchor? = null,
-    showMoodDiscovery: Boolean = false, onComicStats: (() -> Unit)? = null
+    showMoodDiscovery: Boolean = false, onComicStats: (() -> Unit)? = null,
+    onComicRuns: (() -> Unit)? = null
 ) {
     val shelves = denShelves(items, lastId)
     var moodOpen by remember { mutableStateOf(false) }
@@ -90,6 +91,19 @@ internal fun ReadingDen(
                             }
                         }
                     } else DenFeature(featured, compact, tall = false, busy = busy, cover = cover, open = open, sparkAnchor = sparkAnchor)
+                }
+            }
+            if (ready && onComicRuns != null) item(key = "comic-runs") {
+                Surface(Modifier.fillMaxWidth().testTag("den-comic-runs").clickable(enabled = !busy) { onComicRuns() },
+                    color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.large) {
+                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Comic runs", style = MaterialTheme.typography.titleMedium)
+                            Text("Build reading orders and reserve missing issues",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
+                    }
                 }
             }
             if (ready && onComicStats != null) item(key = "comic-statistics") {
