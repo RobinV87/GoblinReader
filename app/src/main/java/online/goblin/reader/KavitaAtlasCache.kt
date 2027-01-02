@@ -88,6 +88,29 @@ internal class KavitaAtlasCache(private val context: Context) {
             throw e
         }
     }
+    /** Resolve cached routes only for the current authenticated account and
+     * exact catalogue generation. Route keys are not stream identities. */
+    fun runRoutes(api: KavitaClient, snapshot: AtlasSnapshot): Map<AtlasRef, KavitaIndexRoute> = synchronized(lock) {
+        val current = active() ?: error("No cached catalogue")
+        require(api.canStream && api.streamIdentity(1) == current.binding && snapshot.scope == current.scope)
+        val latest = read(api) ?: error("Catalogue unavailable")
+        require(latest.revision == snapshot.revision)
+        val file = routes(current.scope, snapshot.revision)
+        require(file.length() in 2..(4L * 1024 * 1024))
+        val rows = JSONArray(file.readText(Charsets.UTF_8))
+        require(rows.length() <= AtlasLimits.MAX_ITEMS)
+        val result = LinkedHashMap<AtlasRef, KavitaIndexRoute>()
+        for (i in 0 until rows.length()) {
+            val row = rows.getJSONArray(i)
+            require(row.length() == 3)
+            val chapter = row.getInt(0)
+            val ref = KavitaAtlasIndex.reference(current.scope, chapter)
+            val route = KavitaIndexRoute(ref, chapter, row.getInt(1), row.getInt(2))
+            require(result.put(ref, route) == null)
+        }
+        require(result.keys == latest.entries.filter { it.presentAtLastScan }.map { it.item.ref }.toSet())
+        result
+    }
     fun clear() = synchronized(lock) {
         // Only catalogue databases, not existing library or reading data.
         pointer.delete()
