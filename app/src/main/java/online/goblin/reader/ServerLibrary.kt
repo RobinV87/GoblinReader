@@ -3,7 +3,10 @@ package online.goblin.reader
 import android.content.Context
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.style.TextOverflow
@@ -201,7 +204,8 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
         val parent = history.lastOrNull() ?: return
         folder = parent
         history = history.dropLast(1)
-        query = ""
+        query = parent.query
+        listState.requestScrollToItem(parent.scrollIndex, parent.scrollOffset)
         status = "${folder.title} · ${folder.rows.size} items"
     }
     BackHandler(enabled = client != null && history.isNotEmpty() && !busy) { up() }
@@ -240,8 +244,13 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
     }
     LaunchedEffect(Unit) {
         if (client != null) {
+            val profile = withContext(Dispatchers.IO) { runCatching { credentials.read(SourceKind.KAVITA) }.getOrNull() }
             savedLogin = withContext(Dispatchers.IO) { credentials.exists(SourceKind.KAVITA) }
             rememberLogin = savedLogin
+            if (profile != null) {
+                url = profile.endpoint; user = profile.user; useKey = profile.useKey
+                cleartextApproval = profile.cleartextApproval?.takeIf { it == KavitaSecurity.privateHttpOrigin(profile.endpoint) }
+            }
             return@LaunchedEffect
         }
         busy = true
@@ -273,6 +282,7 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
                 check(api.canStream) { "Reconnect with a Kavita auth key to stream comics" }
                 status = "Opening " + row.title
                 val stream = withContext(Dispatchers.IO) { KavitaStream.open(context, api, row.id, row.title) }
+                status = "${folder.title} · ${folder.rows.size} items"
                 openStream(stream)
             } else {
                 status = "Downloading " + row.title
@@ -291,7 +301,8 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
                     KavitaKind.CHAPTER -> error("Not a folder")
                 }
             }
-            history = history + folder
+            history = history + folder.copy(query = query, scrollIndex = listState.firstVisibleItemIndex,
+                scrollOffset = listState.firstVisibleItemScrollOffset)
             folder = KavitaFolder(row.title, next)
             query = ""
             status = "${row.title} · ${next.size} items"
@@ -379,8 +390,7 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
                 Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Row(Modifier.weight(1f).clickable(enabled = !busy && canOpen) { openRow(row) }.padding(12.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (isComic) "▤" else "▰", style = MaterialTheme.typography.headlineSmall,
-                            color = MaterialTheme.colorScheme.primary)
+                        KavitaItemIcon(folder = !isComic)
                         Column(Modifier.weight(1f)) {
                             Text(row.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text(row.subtitle(stream), style = MaterialTheme.typography.bodySmall,
@@ -391,6 +401,30 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
                     if (isComic) TextButton(enabled = !busy, onClick = { openRow(row, offline = true) }) { Text("Download") }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun KavitaItemIcon(folder: Boolean) {
+    val tint = MaterialTheme.colorScheme.primary
+    Canvas(Modifier.size(36.dp)) {
+        val w = size.width
+        val h = size.height
+        if (folder) {
+            drawRoundRect(tint.copy(alpha = 0.65f), Offset(w * .06f, h * .19f),
+                Size(w * .46f, h * .32f), CornerRadius(w * .08f))
+            drawRoundRect(tint, Offset(w * .06f, h * .32f),
+                Size(w * .88f, h * .49f), CornerRadius(w * .08f))
+        } else {
+            drawRoundRect(tint.copy(alpha = .18f), Offset(w * .16f, h * .08f),
+                Size(w * .68f, h * .84f), CornerRadius(w * .07f))
+            drawRoundRect(tint, Offset(w * .16f, h * .08f),
+                Size(w * .1f, h * .84f), CornerRadius(w * .04f))
+            drawRoundRect(tint.copy(alpha = .8f), Offset(w * .34f, h * .22f),
+                Size(w * .36f, h * .27f), CornerRadius(w * .04f))
+            drawLine(tint, Offset(w * .34f, h * .62f), Offset(w * .7f, h * .62f), strokeWidth = w * .045f)
+            drawLine(tint, Offset(w * .34f, h * .74f), Offset(w * .62f, h * .74f), strokeWidth = w * .045f)
         }
     }
 }
