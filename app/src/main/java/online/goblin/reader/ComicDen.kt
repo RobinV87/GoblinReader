@@ -29,18 +29,20 @@ internal fun ComicDen(
     val scope = rememberCoroutineScope()
     var state by remember { mutableStateOf<ComicRunState?>(null) }
     var pins by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var completed by remember { mutableStateOf<Set<String>?>(null) }
+    var estimateIndex by remember { mutableStateOf<ComicRunEstimateIndex?>(null) }
+    val completed = estimateIndex?.completed
     var loading by remember { mutableStateOf(true) }
     var pinBusy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var reload by remember { mutableIntStateOf(0) }
     val comics = remember(library) { library.filter { it.book.comic } }
     val localIds = remember(comics) { comics.map { it.book.id }.toSet() }
+    val localPages = remember(comics) { comics.associate { it.book.id to it.book.spine.size } }
 
     LaunchedEffect(refreshToken, reload, ready) {
         loading = true
         state = null
-        completed = null
+        estimateIndex = null
         error = ""
         try {
             val result = withContext(Dispatchers.IO) {
@@ -48,9 +50,9 @@ internal fun ComicDen(
             }
             state = result.first
             pins = result.second
-            completed = withContext(Dispatchers.IO) {
+            estimateIndex = withContext(Dispatchers.IO) {
                 val store = ComicEventStore(context)
-                try { ComicRunRules.completedSourceKeys(store.historySnapshot()) } finally { store.close() }
+                try { ComicRunEstimateIndex.build(store.historySnapshot()) } finally { store.close() }
             }
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) {
@@ -99,7 +101,7 @@ internal fun ComicDen(
         }
         if (rows.any { it.pinned }) item { Text("Pinned runs", style = MaterialTheme.typography.titleLarge) }
         items(rows.filter { it.pinned }, key = { it.run.id }) { row ->
-            ComicDenRunCard(row, enabled, onPin = {
+            ComicDenRunCard(row, enabled, estimateIndex?.estimate(row.run, localPages), onPin = {
                 if (enabled) {
                     pinBusy = true
                     scope.launch {
@@ -115,7 +117,7 @@ internal fun ComicDen(
         }
         if (rows.any { !it.pinned }) item { Text("Your runs", style = MaterialTheme.typography.titleLarge) }
         items(rows.filterNot { it.pinned }, key = { it.run.id }) { row ->
-            ComicDenRunCard(row, enabled, onPin = {
+            ComicDenRunCard(row, enabled, estimateIndex?.estimate(row.run, localPages), onPin = {
                 if (enabled) {
                     pinBusy = true
                     scope.launch {
@@ -159,7 +161,7 @@ internal fun ComicDen(
 }
 
 @Composable
-private fun ComicDenRunCard(row: ComicDenRun, enabled: Boolean, onPin: () -> Unit,
+private fun ComicDenRunCard(row: ComicDenRun, enabled: Boolean, estimate: ComicRunPageEstimate?, onPin: () -> Unit,
                             onManage: () -> Unit, onContinue: (ComicRunCursor) -> Unit, onSources: () -> Unit) {
     Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainer) {
@@ -179,6 +181,12 @@ private fun ComicDenRunCard(row: ComicDenRun, enabled: Boolean, onPin: () -> Uni
             } else {
                 Text("$total slots · ${row.unavailable} unavailable" +
                     if (row.completed == null) " · completion unknown" else "", style = MaterialTheme.typography.bodySmall)
+            }
+            if (total > 0 && estimate != null) {
+                Text(estimate.description(), style = MaterialTheme.typography.bodyMedium)
+                if (estimate.historicalCountSlots > 0) Text(
+                    "${estimate.historicalCountSlots} slots use recorded edition lengths",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             val next = row.next
             when {
