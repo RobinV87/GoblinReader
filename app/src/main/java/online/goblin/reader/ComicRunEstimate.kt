@@ -24,10 +24,12 @@ internal class ComicRunEstimateIndex private constructor(
         var unknown = 0
         var historical = 0
         for (slot in run.slots) {
-            val key = slot.sourceKey
-            if (key != null && key in completed) continue
-            val editions = key?.let { bySource[it] }.orEmpty()
+            if (slot.isComplete(completed)) continue
             val actual = slot.localId?.let { currentLocalPages[it] }?.takeIf { it in 1..10000 }
+            // If a downloaded file disappears, estimate the streaming
+            // edition instead. Do not mix local and remote page indexes.
+            val key = if (actual == null && slot.remote != null) "remote:${slot.remote.sourceId}" else slot.sourceKey
+            val editions = key?.let { bySource[it] }.orEmpty()
             val recorded = editions.values.singleOrNull()
             // Live local page count wins. Without a local copy, only a single
             // historical edition count is usable; ambiguous versions stay unknown.
