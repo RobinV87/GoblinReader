@@ -513,7 +513,7 @@ class MainActivity : ComponentActivity() {
                 if (showComicRuns) ComicRunBuilder(libraryItems, onOpen = { book, cursor ->
                     if (!busy) { showComicRuns = false; open(book, cursor = cursor) }
                 }, onClose = { showComicRuns = false; returnRunId = null; denRefresh++ }, kavita = kavitaSession.client.value,
-                    initialRunId = returnRunId,
+                    initialRunId = returnRunId, onDownloaded = { refresh(); denRefresh++ },
                     onOpenStream = { stream, cursor ->
                         if (!busy) {
                             showComicRuns = false

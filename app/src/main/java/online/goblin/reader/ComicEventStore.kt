@@ -75,7 +75,7 @@ internal class ComicEventStore(context: Context, databaseName: String = "comic-e
     /** One remote chapter maps to at most one local issue. Multiple remote
      * chapters may represent the same local issue. Unlink retains a tombstone
      * for a future versioned backup/merge protocol. No fuzzy matching. */
-    fun setIssueLink(remoteSourceId: String, localSourceId: String?) {
+    fun setIssueLink(remoteSourceId: String, localSourceId: String?, preserveExisting: Boolean = false) {
         require(ComicEventIdentity.validSource(remoteSourceId))
         require(localSourceId == null || ComicEventIdentity.validSource(localSourceId))
         val db = writableDatabase
@@ -90,6 +90,9 @@ internal class ComicEventStore(context: Context, databaseName: String = "comic-e
                     previous = c.getLong(1)
                     true
                 }
+            }
+            if (preserveExisting) require(oldLocal == null || oldLocal == localSourceId) {
+                "Remote issue already linked to another local copy"
             }
             if ((!exists && localSourceId != null) || (exists && oldLocal != localSourceId)) {
                 require(previous in 0 until Long.MAX_VALUE)

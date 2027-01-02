@@ -54,9 +54,13 @@ internal object ComicRunRules {
                 uuid(slot.id)
                 require(slotIds.add(slot.id)) { "Duplicate slot identity" }
                 require(slot.label == text(slot.label, 300))
-                require(slot.localId == null || slot.remote == null)
-                slot.localId?.let { require(ComicEventIdentity.validSource(it)) }
-                slot.sourceKey?.let { require(sourceIds.add(it)) { "Comic already assigned in this run" } }
+                slot.localId?.let {
+                    require(ComicEventIdentity.validSource(it))
+                    require(sourceIds.add("local:$it")) { "Local comic already assigned in this run" }
+                }
+                slot.remote?.let {
+                    require(sourceIds.add("remote:${it.sourceId}")) { "Online comic already assigned in this run" }
+                }
             }
         }
         return state
@@ -103,6 +107,15 @@ internal object ComicRunRules {
         slotEdit(state, runId, slotId) { it.copy(localId = localId, remote = null) }
     fun assignRemote(state: ComicRunState, runId: String, slotId: String, remote: ComicRunRemote) =
         slotEdit(state, runId, slotId) { it.copy(localId = null, remote = remote) }
+    /** Attach a downloaded copy without losing the authenticated chapter reference. */
+    fun attachOffline(state: ComicRunState, runId: String, slotId: String,
+                      expectedRemote: ComicRunRemote, localId: String) =
+        slotEdit(state, runId, slotId) {
+            require(it.remote == expectedRemote) { "Online assignment changed" }
+            require(ComicEventIdentity.validSource(localId))
+            it.copy(localId = localId)
+        }
+
     fun appendRemote(state: ComicRunState, runId: String, remote: ComicRunRemote, label: String) =
         update(state, runId) { run ->
             run.copy(slots = run.slots + ComicRunSlot(UUID.randomUUID().toString(), text(label, 300), remote = remote))
@@ -142,7 +155,7 @@ internal object ComicRunRules {
 
     fun encode(state: ComicRunState): String {
         validate(state)
-        return JSONObject().put("version", 2).put("runs", JSONArray().apply {
+        return JSONObject().put("version", 3).put("runs", JSONArray().apply {
             for (run in state.runs) put(JSONObject().put("id", run.id).put("title", run.title)
                 .put("modified", run.modified).put("deleted", run.deleted)
                 .put("slots", JSONArray().apply {
@@ -160,7 +173,7 @@ internal object ComicRunRules {
             maxTokens = 100_000, maxStringChars = 512, maxNameChars = 32, maxNumberChars = 32))
         val root = JSONObject(raw)
         val version = root.get("version")
-        require(version == 1 || version == 2)
+        require(version == 1 || version == 2 || version == 3)
         val rows = root.getJSONArray("runs")
         require(rows.length() <= MAX_RUNS)
         var total = 0
@@ -178,7 +191,7 @@ internal object ComicRunRules {
             ComicRun(string(run, "id"), string(run, "title"), (0 until slots.length()).map { j ->
                 val slot = slots.getJSONObject(j)
                 require(slot.has("local"))
-                val remote = if (version == 2) {
+                val remote = if (version == 2 || version == 3) {
                     require(slot.has("remote"))
                     if (slot.isNull("remote")) null else {
                         val row = slot.getJSONObject("remote")
@@ -190,8 +203,9 @@ internal object ComicRunRules {
                     require(!slot.has("remote"))
                     null
                 }
-                ComicRunSlot(string(slot, "id"), string(slot, "label"),
-                    if (slot.isNull("local")) null else string(slot, "local"), remote)
+                val local = if (slot.isNull("local")) null else string(slot, "local")
+                require(version == 3 || local == null || remote == null)
+                ComicRunSlot(string(slot, "id"), string(slot, "label"), local, remote)
             }, (modified as Number).toLong(), deleted)
         }))
     }

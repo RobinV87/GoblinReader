@@ -29,7 +29,7 @@ private data class RunPickerRequest(val runId: String, val slotId: String?)
 internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication, ComicRunCursor) -> Unit, onClose: () -> Unit,
                              kavita: KavitaClient? = null,
                              onOpenStream: (KavitaStream, ComicRunCursor) -> Unit = { stream, _ -> stream.source.close() },
-                             initialRunId: String? = null) {
+                             initialRunId: String? = null, onDownloaded: suspend () -> Unit = {}) {
     val context = LocalContext.current
     val store = remember(context) { ComicRunStore(context) }
     val scope = rememberCoroutineScope()
@@ -38,6 +38,9 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication, C
     var estimateIndex by remember { mutableStateOf<ComicRunEstimateIndex?>(null) }
     val completed = estimateIndex?.completed
     var busy by remember { mutableStateOf(false) }
+    var downloadStatus by remember { mutableStateOf("") }
+    var downloading by remember { mutableStateOf(false) }
+    var stopDownload by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var namePrompt by remember { mutableStateOf<RunNamePrompt?>(null) }
     var confirm by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
@@ -99,6 +102,53 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication, C
             finally { busy = false }
         }
     }
+    fun downloadRun(run: ComicRun) {
+        val api = kavita ?: return
+        val initial = state ?: return
+        if (busy) return
+        val directory = java.io.File(context.filesDir, "books")
+        val pending = ComicRunDownloads.pending(run) { id -> id in comics && java.io.File(directory, "$id.cbz").isFile }
+        if (pending.isEmpty()) return
+        busy = true
+        downloading = true
+        stopDownload = false
+        error = ""
+        scope.launch {
+            var nextState = initial
+            var saved = 0
+            var failed = 0
+            try {
+                for ((index, slot) in pending.withIndex()) {
+                    if (stopDownload) break
+                    downloadStatus = "Downloading ${index + 1}/${pending.size} · ${slot.label}"
+                    try {
+                        nextState = withContext(Dispatchers.IO) {
+                            ComicRunDownloads.download(context, api, directory, store, nextState, run.id, slot)
+                        }
+                        state = nextState
+                        saved++
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) {
+                        failed++
+                        // Stop at the first error rather than repeatedly hitting
+                        // an unreachable server or running out of disk.
+                        break
+                    }
+                }
+                downloadStatus = "$saved of ${pending.size} online slots saved offline" +
+                    when { failed > 0 -> " · stopped on error"; stopDownload -> " · stopped"; else -> "" }
+                if (failed > 0) error = "Download stopped. Check storage, connection or an existing issue link. Saved copies are retained."
+                onDownloaded()
+                estimateIndex = withContext(Dispatchers.IO) {
+                    val events = ComicEventStore(context)
+                    try { ComicRunEstimateIndex.build(events.historySnapshot()) } finally { events.close() }
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { error = "Could not refresh offline downloads. Reopen the run; saved copies are retained." }
+            finally { downloading = false; busy = false }
+        }
+    }
+
     val current = state?.let { ComicRunRules.active(it).firstOrNull { run -> run.id == selected } }
 
     Dialog(onDismissRequest = {
@@ -115,6 +165,10 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication, C
                     TextButton(onClick = onClose, enabled = !busy) { Text("Close") }
                 }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (downloadStatus.isNotBlank()) Text(downloadStatus, style = MaterialTheme.typography.bodySmall)
+                if (downloading) TextButton(onClick = { stopDownload = true }, enabled = !stopDownload) {
+                    Text(if (stopDownload) "Stopping after current issue" else "Stop after current issue")
+                }
                 if (error.isNotBlank()) {
                     Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     TextButton(onClick = { reload++ }, enabled = !busy) { Text("Reload") }
@@ -189,6 +243,12 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication, C
                         Button(onClick = { picker = RunPickerRequest(run.id, null) }, enabled = !busy,
                             modifier = Modifier.weight(1f)) { Text("Add comics") }
                     }
+                    val downloadCount = ComicRunDownloads.pending(run) { it in comics }.size
+                    if (downloadCount > 0) OutlinedButton(onClick = {
+                        confirm = "Download $downloadCount online issues for this run? Copies will be saved in your local library and linked to the original chapters. File sizes are unknown; use Wi-Fi and check free storage. Missing slots stay in place." to { downloadRun(run) }
+                    }, enabled = !busy && kavita?.canStream == true, modifier = Modifier.fillMaxWidth()) {
+                        Text("Download run · $downloadCount online")
+                    }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         TextButton(onClick = { remotePicker = RunPickerRequest(run.id, null) }, enabled = !busy) { Text("Add online") }
                         TextButton(onClick = { reorderRun = run.id }, enabled = !busy && run.slots.size > 1) { Text("Reorder") }
@@ -219,6 +279,8 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication, C
                                         Column(Modifier.weight(1f)) {
                                             Text(slot.label, style = MaterialTheme.typography.titleMedium)
                                             Text(when {
+                                                item != null && slot.remote != null -> "Downloaded · offline available" +
+                                                    if (finished) " · recorded complete" else ""
                                                 slot.remote != null -> (if (available(slot)) "Online · matching Kavita login" else "Online · reconnect required") +
                                                     if (finished) " · recorded complete" else ""
                                                 item == null && finished -> "Missing local copy · recorded complete"
