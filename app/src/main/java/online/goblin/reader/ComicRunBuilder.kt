@@ -349,9 +349,9 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication, C
     }
     if (discover && state != null) ComicRunDiscoveryScreen(
         comics.values.filter { localAvailable(it.book.id) }, ComicRunRules.active(requireNotNull(state)),
-        onClose = { discover = false }) { guide, assignments ->
+        kavita = kavita, onClose = { discover = false }) { guide, assignments, remoteAssignments ->
         discover = false
-        change({ ComicRunDiscovery.importGuide(it, guide, assignments) }) { next -> selected = next.runs.last().id }
+        change({ ComicRunDiscovery.importGuide(it, guide, assignments, remoteAssignments) }) { next -> selected = next.runs.last().id }
     }
     namePrompt?.let { prompt ->
         var text by remember(prompt) { mutableStateOf(prompt.initial) }
