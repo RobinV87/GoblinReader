@@ -7,7 +7,7 @@ internal data class ComicRunGuide(val title: String, val characters: List<String
 
 internal object ComicRunDiscovery {
     private fun issues(series: String, year: Int, numbers: IntRange) =
-        numbers.map { "$series ($year) #$it" }
+        numbers.map { "$series #$it ($year)" }
 
     val guides = listOf(
         ComicRunGuide("Books of Doom", listOf("Doctor Doom", "Victor von Doom"), "Marvel", "Limited series",
@@ -27,10 +27,10 @@ internal object ComicRunDiscovery {
         ComicRunGuide("All-Star Superman", listOf("Superman", "Clark Kent", "Lex Luthor"), "DC", "Limited series",
             "Original twelve issues.", issues("All-Star Superman", 2005, 1..12)),
         ComicRunGuide("Spider-Man: Kraven's Last Hunt", listOf("Spider-Man", "Peter Parker", "Kraven"), "Marvel", "Crossover",
-            "Six chapters in story order.", listOf("Web of Spider-Man (1985) #31",
-                "The Amazing Spider-Man (1963) #293", "Peter Parker, The Spectacular Spider-Man (1976) #131",
-                "Web of Spider-Man (1985) #32", "The Amazing Spider-Man (1963) #294",
-                "Peter Parker, The Spectacular Spider-Man (1976) #132"))
+            "Six chapters in story order.", listOf("Web of Spider-Man #31 (1985)",
+                "The Amazing Spider-Man #293 (1963)", "Peter Parker, The Spectacular Spider-Man #131 (1976)",
+                "Web of Spider-Man #32 (1985)", "The Amazing Spider-Man #294 (1963)",
+                "Peter Parker, The Spectacular Spider-Man #132 (1976)"))
     )
 
     fun search(query: String): List<ComicRunGuide> {
@@ -42,13 +42,20 @@ internal object ComicRunDiscovery {
     }
 
     /** Keep source assignment explicit. A candidate is not a verified copy. */
-    fun import(state: ComicRunState, guide: ComicRunGuide): ComicRunState {
+    fun import(state: ComicRunState, guide: ComicRunGuide, assignments: Map<String, String> = emptyMap()): ComicRunState {
         require(guide in guides)
         require(ComicRunRules.active(state).none { it.title.equals(guide.title, ignoreCase = true) }) {
             "A run with this name already exists"
         }
+        require(assignments.keys.all { it in guide.issues })
+        require(assignments.values.distinct().size == assignments.size)
         val created = ComicRunRules.create(state, guide.title)
         val id = created.runs.last().id
-        return guide.issues.fold(created) { next, label -> ComicRunRules.placeholder(next, id, label) }
+        return guide.issues.fold(created) { next, label ->
+            val withSlot = ComicRunRules.placeholder(next, id, label)
+            val source = assignments[label]
+            if (source == null) withSlot else ComicRunRules.assign(withSlot, id,
+                withSlot.runs.last().slots.last().id, source)
+        }
     }
 }
