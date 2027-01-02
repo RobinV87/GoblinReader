@@ -21,7 +21,7 @@ internal fun ComicDen(
     library: List<LibraryItem>, ready: Boolean, busy: Boolean, refreshToken: Int,
     kavita: KavitaClient?, cover: @Composable (Publication, Modifier) -> Unit,
     onOpen: (Publication) -> Unit, onContinue: (ComicRunCursor) -> Unit,
-    onRuns: (String?) -> Unit, onStats: () -> Unit, onSources: () -> Unit,
+    onRuns: (String?) -> Unit, onStats: () -> Unit, onHistory: () -> Unit, onSources: () -> Unit,
     onImport: () -> Unit
 ) {
     val context = LocalContext.current
@@ -80,6 +80,8 @@ internal fun ComicDen(
                 OutlinedButton(onClick = onSources, enabled = !busy && !pinBusy, modifier = Modifier.weight(1f)) { Text("Kavita / sources") }
                 OutlinedButton(onClick = onImport, enabled = !busy && !pinBusy, modifier = Modifier.weight(1f)) { Text("Import comics") }
             }
+            OutlinedButton(onClick = onHistory, enabled = !busy && !pinBusy,
+                modifier = Modifier.fillMaxWidth().testTag("comic-history-open")) { Text("Reading history") }
         }
         if (loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         if (error.isNotBlank()) item {
