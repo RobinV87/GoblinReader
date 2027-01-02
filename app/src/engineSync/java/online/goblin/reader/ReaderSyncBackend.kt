@@ -62,10 +62,11 @@ internal class ReaderSyncAdapter(private val context: Context) : SyncAdapter, Ar
         val history = SessionBackup.export(context)
         SessionBackup.validate(history)
         val overrides = BookBrainStore(context).use { it.exportUserOverrides() }
-        return JSONObject().put("format", "GoblinReader sync metadata").put("version", 2)
+        return JSONObject().put("format", "GoblinReader sync metadata").put("version", 3)
             .put("preferences", values).put("readingSessions", ReaderSyncRules.sortedObject(history))
             .put("codexOverrides", ReaderSyncRules.sortedObject(overrides))
             .put(ComicHistoryRecovery.KEY, ComicHistoryRecovery.export(context))
+            .put(ComicRunRecovery.KEY, ComicRunRecovery.export(context))
     }
 
     override fun exportSnapshot(): ByteArray = synchronized(ReaderSyncFence) {
@@ -84,6 +85,7 @@ internal class ReaderSyncAdapter(private val context: Context) : SyncAdapter, Ar
         val sessions: Map<String, String>,
         val overrides: Map<String, List<BrainOverride>>,
         val comicHistory: ComicHistorySnapshot?,
+        val comicRuns: ComicRunRecovery.Prepared?,
         val description: String,
     )
 
@@ -98,6 +100,7 @@ internal class ReaderSyncAdapter(private val context: Context) : SyncAdapter, Ar
         val overrides = OverrideBackup.validate(root.getJSONObject("codexOverrides"))
         val comicHistory = ComicHistoryRecovery.decode(root)
         ComicHistoryRecovery.preflight(context, comicHistory)
+        val comicRuns = ComicRunRecovery.prepare(context, ComicRunRecovery.decode(root))
         val localOverrides = OverrideBackup.validate(store.exportUserOverrides())
         for ((id, edits) in overrides) {
             require(localOverrides[id] == null || localOverrides[id] == edits) {
@@ -112,8 +115,9 @@ internal class ReaderSyncAdapter(private val context: Context) : SyncAdapter, Ar
         }
         val description = ReaderSyncRules.previewDescription(incoming, changes, rows.values.sumOf { it.size }, overrides.size) +
             "\n" + ComicHistoryRecovery.description(comicHistory) +
+            "\n" + ComicRunRecovery.description(comicRuns) +
             "\nComic history recovery merges events and links; no source files or server credentials are transferred."
-        return RecoveryPlan(changes, mergedSessions, overrides, comicHistory, description)
+        return RecoveryPlan(changes, mergedSessions, overrides, comicHistory, comicRuns, description)
     }
 
     override fun inspectSnapshot(snapshot: ByteArray): ArchiveSnapshotInspection = synchronized(ReaderSyncFence) {
@@ -160,8 +164,10 @@ internal class ReaderSyncAdapter(private val context: Context) : SyncAdapter, Ar
                     finally { staging.deleteRecursively() }
                 } catch (e: Exception) { safety.delete(); throw e }
                 RestoreCommit.apply(File(context.filesDir, "books"), emptyList(), prefs, plan.preferences, sessions, plan.sessions) {
-                    ComicHistoryRecovery.apply(context, plan.comicHistory) {
-                        store.restoreUserOverrides(plan.overrides)
+                    ComicRunRecovery.apply(context, plan.comicRuns) {
+                        ComicHistoryRecovery.apply(context, plan.comicHistory) {
+                            store.restoreUserOverrides(plan.overrides)
+                        }
                     }
                 }
                 folder.listFiles().orEmpty().filter { it.name.startsWith("reader-") && it.extension == "zip" }
@@ -181,13 +187,17 @@ internal object ReaderSyncRules {
         val root = JSONObject(raw)
         val version = root.get("version")
         require(root.getString("format") == "GoblinReader sync metadata" &&
-            (version == 1 || version == 2)) { "Unsupported Reader sync version" }
-        if (version == 2) require(root.optJSONObject(ComicHistoryRecovery.KEY) != null) {
+            (version == 1 || version == 2 || version == 3)) { "Unsupported Reader sync version" }
+        if (version == 2 || version == 3) require(root.optJSONObject(ComicHistoryRecovery.KEY) != null) {
             "Missing comic history in Reader sync snapshot"
         }
         // Validate the optional field even on older snapshots; never ignore a
         // malformed comic payload or duplicate JSON key.
         ComicHistoryRecovery.decode(root)
+        if (version == 3) require(root.optJSONObject(ComicRunRecovery.KEY) != null) {
+            "Missing comic runs in Reader sync snapshot"
+        }
+        ComicRunRecovery.decode(root)
         return root
     }
 

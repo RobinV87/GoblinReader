@@ -39,6 +39,18 @@ class ComicRunRecoveryTest {
         assertEquals(plan.state, stale.state)
     }
 
+    @Test fun optionalManifestFieldDistinguishesAbsenceFromAnEmptyBackup() {
+        val legacy = org.json.JSONObject()
+        assertNull(ComicRunRecovery.decode(legacy))
+        val empty = ComicRunState()
+        legacy.put(ComicRunRecovery.KEY, org.json.JSONObject(ComicRunRules.encode(empty)))
+        assertEquals(empty, ComicRunRecovery.decode(legacy))
+        assertEquals(ComicRunState(listOf(original)), ComicRunRecovery.plan(
+            ComicRunState(listOf(original)), empty).state)
+        legacy.put(ComicRunRecovery.KEY, org.json.JSONObject.NULL)
+        assertTrue(runCatching { ComicRunRecovery.decode(legacy) }.isFailure)
+    }
+
     @Test fun conflictsAndInvalidCombinedSlotIdentitiesFailClosed() {
         val local = ComicRunState(listOf(original))
         assertTrue(runCatching {
