@@ -18,7 +18,8 @@ class ComicEventStoreTest {
         fun session(pages: List<Int>) = ComicReadingSession(
             UUID.randomUUID().toString(), edition, 100, 200, 80, pages)
         try {
-            ComicEventStore(context, name).use { store ->
+            val store = ComicEventStore(context, name)
+            try {
                 val jump = session(listOf(0, 2))
                 store.record(book, null, true, jump)
                 store.record(book, null, true, jump)
@@ -35,7 +36,7 @@ class ComicEventStoreTest {
                     store.record(book, null, true, jump.copy(viewedPages = listOf(1)))
                 }.isFailure)
                 assertEquals(2 to 1, values())
-            }
+            } finally { store.close() }
         } finally { context.deleteDatabase(name) }
     }
 }
