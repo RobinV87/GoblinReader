@@ -44,7 +44,7 @@ jobs:
           GOBLINENGINE_USER: ${{ github.actor }}
           GOBLINENGINE_TOKEN: ${{ secrets.GOBLINENGINE_TOKEN || github.token }}
         run: gradle --no-daemon -PgoblinEnginePilot=true :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: GoblinReader-debug
           path: app/build/outputs/apk/debug/*.apk
@@ -83,7 +83,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: |
             bash scripts/run-reader-instrumentation.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: Reader-instrumentation-api-${{ matrix.api }}
