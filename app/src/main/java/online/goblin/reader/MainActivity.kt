@@ -73,6 +73,15 @@ class MainActivity : ComponentActivity() {
             var showSenseDialog by rememberSaveable { mutableStateOf(false) }
             var showComicStats by rememberSaveable { mutableStateOf(false) }
             var showComicRuns by rememberSaveable { mutableStateOf(false) }
+            var returnRunId by rememberSaveable { mutableStateOf<String?>(null) }
+            var activeRunId by rememberSaveable { mutableStateOf<String?>(null) }
+            var activeRunSlotId by rememberSaveable { mutableStateOf<String?>(null) }
+            var runCursor by remember { mutableStateOf<ComicRunCursor?>(null) }
+            fun setRun(cursor: ComicRunCursor?) {
+                runCursor = cursor
+                activeRunId = cursor?.run?.id
+                activeRunSlotId = cursor?.slotId
+            }
             val showSenseHome = remember(senseUiRevision) { senseDiscovery.homeShortcut }
             val senseHomeStatus = remember(senseUiRevision) { if (showSenseHome) senseStatus(sense) else "" }
             var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -80,6 +89,42 @@ class MainActivity : ComponentActivity() {
             fun openUpdates() { settingsPage = SettingsPage.UPDATES; tab = 2 }
             BackHandler(enabled = tab == 2 && settingsPage != SettingsPage.HOME && comicId == null && streamedComic == null && !busy) { settingsPage = SettingsPage.HOME }
             var sanctuaryBypass by rememberSaveable { mutableStateOf(false) }
+            fun returnToRun() {
+                val id = activeRunId
+                comicId = null
+                streamedComic = null
+                setRun(null)
+                if (id != null) {
+                    returnRunId = id
+                    showComicRuns = true
+                    sanctuaryBypass = true
+                    tab = 0
+                }
+            }
+            // Only UUIDs survive recreation. Reload the selected order; never
+            // serialize a connected client or silently use a different run.
+            LaunchedEffect(activeRunId, activeRunSlotId, libraryReady) {
+                val id = activeRunId ?: return@LaunchedEffect
+                val slot = activeRunSlotId ?: return@LaunchedEffect
+                if (runCursor != null) return@LaunchedEffect
+                if (!libraryReady) return@LaunchedEffect
+                val restored = try {
+                    withContext(Dispatchers.IO) {
+                        ComicRunRules.active(ComicRunStore(this@MainActivity).read())
+                            .firstOrNull { it.id == id }?.let { ComicRunCursor(it, slot) }
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) { null }
+                if (activeRunId == id && activeRunSlotId == slot) {
+                    if (restored != null && restored.slot.localId != null && restored.slot.localId == comicId) {
+                        runCursor = restored
+                    } else {
+                        // Online sessions cannot survive recreation. Reconnect
+                        // explicitly rather than opening a chapter under another login.
+                        returnToRun()
+                    }
+                }
+            }
             var query by rememberSaveable { mutableStateOf("") }
             var revision by remember { mutableIntStateOf(0) }
             DisposableEffect(Unit) {
@@ -129,8 +174,10 @@ class MainActivity : ComponentActivity() {
                     finally { busy = false }
                 }
             }
-            fun open(book: Publication, openSense: Boolean = false) {
+            fun open(book: Publication, openSense: Boolean = false, cursor: ComicRunCursor? = null) {
                 if (busy) return
+                setRun(cursor)
+                streamedComic = null
                 prefs.edit().putString("last", book.id).putLong("libraryRead:${book.id}", System.currentTimeMillis()).apply()
                 ReadingWidget.refresh(this@MainActivity)
                 if (book.comic) comicId = book.id else startActivity(Intent(this@MainActivity, ReaderActivity::class.java).putExtra("book_id", book.id).putExtra("open_sense", openSense))
@@ -369,14 +416,63 @@ class MainActivity : ComponentActivity() {
                 } else null
             }
             var appearance by remember { mutableStateOf(prefs.getString("roomAppearance", "night") ?: "night") }
+            val runNext = runCursor?.let { cursor ->
+                ComicRunNavigation.next(cursor,
+                    localAvailable = { id -> displayBooks.any { it.comic && it.id == id } && File(directory, "$id.cbz").isFile },
+                    remoteAvailable = { ComicRunKavita.matches(kavitaSession.client.value, it) })
+            }
+            fun advanceRun() {
+                val cursor = runCursor ?: return
+                if (busy) return
+                // Recheck the immediate slot at click time. Never skip it.
+                val next = ComicRunNavigation.next(cursor,
+                    localAvailable = { id -> displayBooks.any { it.comic && it.id == id } && File(directory, "$id.cbz").isFile },
+                    remoteAvailable = { ComicRunKavita.matches(kavitaSession.client.value, it) })
+                when (next.kind) {
+                    RunNextKind.END, RunNextKind.BLOCKED -> returnToRun()
+                    RunNextKind.LOCAL -> {
+                        val slot = requireNotNull(next.slot)
+                        val book = displayBooks.firstOrNull { it.comic && it.id == slot.localId }
+                        if (book == null || !File(directory, "${book.id}.cbz").isFile) returnToRun()
+                        else open(book, cursor = ComicRunCursor(cursor.run, slot.id))
+                    }
+                    RunNextKind.ONLINE -> {
+                        val slot = requireNotNull(next.slot)
+                        val remote = requireNotNull(slot.remote)
+                        val api = kavitaSession.client.value ?: returnToRun()
+                        busy = true
+                        scope.launch {
+                            try {
+                                val stream = withContext(Dispatchers.IO) {
+                                    ComicRunKavita.open(this@MainActivity, api, remote, slot.label)
+                                }
+                                if (runCursor == cursor && kavitaSession.client.value === api) {
+                                    setRun(ComicRunCursor(cursor.run, slot.id))
+                                    comicId = null
+                                    streamedComic = stream
+                                } else stream.source.close()
+                            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                            catch (_: Exception) {
+                                android.widget.Toast.makeText(this@MainActivity,
+                                    "Next issue unavailable. Your current position is retained.", android.widget.Toast.LENGTH_LONG).show()
+                            } finally { busy = false }
+                        }
+                    }
+                }
+            }
             ReadingRoomTheme(appearance) {
                 if (showComicStats) ComicStatisticsScreen { showComicStats = false }
-                if (showComicRuns) ComicRunBuilder(libraryItems, onOpen = { book ->
-                    if (!busy) { showComicRuns = false; open(book) }
-                }, onClose = { showComicRuns = false }, kavita = kavitaSession.client.value,
-                    onOpenStream = { stream ->
-                        if (!busy) { showComicRuns = false; streamedComic = stream }
-                        else stream.source.close()
+                if (showComicRuns) ComicRunBuilder(libraryItems, onOpen = { book, cursor ->
+                    if (!busy) { showComicRuns = false; open(book, cursor = cursor) }
+                }, onClose = { showComicRuns = false; returnRunId = null }, kavita = kavitaSession.client.value,
+                    initialRunId = returnRunId,
+                    onOpenStream = { stream, cursor ->
+                        if (!busy) {
+                            showComicRuns = false
+                            setRun(cursor)
+                            comicId = null
+                            streamedComic = stream
+                        } else stream.source.close()
                     })
                 if (showSenseDialog) {
                     val epub = last?.takeUnless { it.comic } ?: libraryItems.filterNot { it.book.comic }
@@ -398,7 +494,12 @@ class MainActivity : ComponentActivity() {
                     var syncing by remember(stream) { mutableStateOf(false) }
                     val syncScope = rememberCoroutineScope()
                     ReadingRoomTheme("night") {
-                        ComicReader(null, stream.book, stream.initialPage, stream::saveLocal, { streamedComic = null },
+                        ComicReader(null, stream.book, stream.initialPage, stream::saveLocal,
+                            { if (activeRunId != null) returnToRun() else streamedComic = null },
+                            nextIssueTitle = runNext?.title,
+                            onNextIssue = if (runNext != null && !busy) { { advanceRun() } } else null,
+                            nextIssuePrefix = runNext?.prefix ?: "Next available issue",
+                            runLabel = runCursor?.label,
                             remoteSource = stream.source, syncing = syncing,
                             localComics = displayBooks.filter { it.comic },
                             onSyncProgress = { page ->
@@ -420,9 +521,16 @@ class MainActivity : ComponentActivity() {
                     ReadingRoomTheme("night") {
                         val nextIssue = remember(libraryItems, activeComic.id) { ComicShelfRules.next(libraryItems, activeComic.id) }
                         ComicReader(File(directory, "${activeComic.id}.cbz"), activeComic, prefs.getInt("comicPage:${activeComic.id}", 0),
-                            { prefs.edit().putInt("comicPage:${activeComic.id}", it).apply() }, { comicId = null },
-                            nextIssueTitle = nextIssue?.title, onNextIssue = if (nextIssue == null || busy) null else {
-                                { open(nextIssue.book.copy(title = nextIssue.title, author = nextIssue.author)) }
+                            { prefs.edit().putInt("comicPage:${activeComic.id}", it).apply() },
+                            { if (activeRunId != null) returnToRun() else comicId = null },
+                            nextIssueTitle = if (activeRunId != null) runNext?.title else nextIssue?.title,
+                            nextIssuePrefix = runNext?.prefix ?: "Next available issue",
+                            runLabel = runCursor?.label,
+                            onNextIssue = when {
+                                busy -> null
+                                activeRunId != null -> if (runNext != null) { { advanceRun() } } else null
+                                nextIssue != null -> { { open(nextIssue.book.copy(title = nextIssue.title, author = nextIssue.author)) } }
+                                else -> null
                             })
                     }
                 } else if (comicId != null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
@@ -468,11 +576,11 @@ class MainActivity : ComponentActivity() {
                                  showSenseShortcut = showSenseHome, senseStatus = senseHomeStatus, onSense = { showSenseDialog = true },
                                  onSupport = { openReaderSupport(this@MainActivity) }, sparkAnchor = sparkAnchor,
                                  showMoodDiscovery = moodEnabled, onComicStats = { showComicStats = true },
-                                 onComicRuns = { showComicRuns = true })
+                                 onComicRuns = { returnRunId = null; showComicRuns = true })
                             1 -> LibraryBrowser(libraryItems, organisation, prefs, query, busy, ::changeOrganisation,
                                 cover = { book, modifier -> Cover(book, modifier) }, open = { open(it) }, remove = { removeBook = it },
                                 modifier = Modifier.weight(1f))
-                            3 -> ServerLibrary(this@MainActivity, directory, { refresh() }, { open(it) }, { streamedComic = it }, kavitaSession)
+                            3 -> ServerLibrary(this@MainActivity, directory, { refresh() }, { open(it) }, { setRun(null); comicId = null; streamedComic = it }, kavitaSession)
                             else -> key(settingsPage) { RoomSettingsPage(Modifier.weight(1f)) {
                                 when (settingsPage) {
                                 SettingsPage.HOME -> SettingsIndex(appearance, packageManager.getPackageInfo(packageName, 0).versionName.orEmpty(),
