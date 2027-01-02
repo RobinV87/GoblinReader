@@ -16,6 +16,10 @@ class BridgeProgressProvider : ContentProvider() {
         val ctx = context ?: throw SecurityException("Untrusted caller")
         if (!AndroidPeerGuard.isBinderCaller(ctx, callingPackage, Binder.getCallingUid(),
                 "com.bookgoblin", ctx.getString(R.string.bookgoblin_peer_pin))) throw SecurityException("Untrusted caller")
+        if (method == ComicHistoryBridge.METHOD) {
+            require(arg == null && (extras == null || extras.isEmpty))
+            return ComicHistoryBridge.response(ctx)
+        }
         val id = arg.orEmpty()
         if (!id.matches(Regex("[a-f0-9]{64}")) ||
             !File(ctx.filesDir, "books/$id.epub").isFile) return Bundle()
