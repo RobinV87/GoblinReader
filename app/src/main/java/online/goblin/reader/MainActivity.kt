@@ -439,7 +439,11 @@ class MainActivity : ComponentActivity() {
                     RunNextKind.ONLINE -> {
                         val slot = requireNotNull(next.slot)
                         val remote = requireNotNull(slot.remote)
-                        val api = kavitaSession.client.value ?: returnToRun()
+                        val api = kavitaSession.client.value
+                        if (api == null) {
+                            returnToRun()
+                            return
+                        }
                         busy = true
                         scope.launch {
                             try {
