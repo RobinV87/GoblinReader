@@ -137,6 +137,39 @@ internal class ComicEventStore(context: Context, databaseName: String = "comic-e
         } finally { db.endTransaction() }
     }
 
+    /** Read-only bounded aggregate. No titles, identifiers, page indexes or
+     * account information are returned to the companion. Reread pages count
+     * as new activity only when recorded in a distinct session. */
+    fun summary(): ComicHistorySummary {
+        val db = readableDatabase
+        var sessions = 0L
+        var pages = 0L
+        val issues = hashSetOf<String>()
+        val finished = hashSetOf<String>()
+        db.rawQuery("SELECT e.issue_id, e.pages, s.viewed, s.completed FROM sessions s JOIN editions e ON e.id=s.edition_id LIMIT 50001", null).use { c ->
+            while (c.moveToNext()) {
+                require(++sessions <= 50000) { "Comic history exceeds summary budget" }
+                val id = c.getString(0)
+                val count = c.getInt(1)
+                require(count in 1..10000)
+                val raw = c.getString(2)
+                require(raw.length <= 60001)
+                val viewed = JSONArray(raw)
+                require(viewed.length() in 1..count)
+                val unique = hashSetOf<Int>()
+                for (i in 0 until viewed.length()) {
+                    val page = viewed.getInt(i)
+                    require(page in 0 until count && unique.add(page))
+                }
+                pages += unique.size
+                require(pages <= 2_000_000L) { "Comic history exceeds summary budget" }
+                issues.add(id)
+                if (c.getInt(3) == 1) finished.add(id)
+            }
+        }
+        return ComicHistorySummary(sessions, pages, issues.size.toLong(), finished.size.toLong())
+    }
+
     companion object {
         // Serialized IO survives leaving the composable but not a killed process.
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

@@ -496,6 +496,12 @@ class MainActivity : ComponentActivity() {
                                         prefs.edit().putBoolean(ReadingWidget.PRIVATE_KEY, enabled).apply()
                                         ReadingWidget.refresh(this@MainActivity)
                                     }
+                                    SettingsRule()
+                                    var shareComicStats by remember { mutableStateOf(ComicHistoryBridge.allowed(this@MainActivity)) }
+                                    SettingsToggle("Share comic statistics", "Allow signed BookGoblin to read aggregate counts on this device. No titles or reading history are shared.", shareComicStats, enabled = !busy) { enabled ->
+                                        if (ComicHistoryBridge.setAllowed(this@MainActivity, enabled)) shareComicStats = enabled
+                                        else error = "Could not save comic sharing preference"
+                                    }
                                 }
                                 SettingsPage.LANGUAGE -> SettingsGroup("Words & dictionaries") {
                                     SettingsAction("My vocabulary", "Your saved words", enabled = !busy) {
