@@ -59,6 +59,9 @@ class MainActivity : ComponentActivity() {
             var comicId by rememberSaveable { mutableStateOf<String?>(intent.getStringExtra(ReadingWidget.COMIC_EXTRA)?.takeIf { WidgetRules.validId(it) }) }
             // Live credentials and streaming sessions are never saved in instance state.
             var streamedComic by remember { mutableStateOf<KavitaStream?>(null) }
+            // Keep the connected virtual folder browser alive while its reader is on screen.
+            // Never serialize the client, token, or remote catalogue into saved state.
+            val kavitaSession = remember { KavitaBrowserSession() }
             var error by remember { mutableStateOf("") }
             var busy by remember { mutableStateOf(false) }
             var fullBackup by rememberSaveable { mutableStateOf(true) }
@@ -450,7 +453,7 @@ class MainActivity : ComponentActivity() {
                             1 -> LibraryBrowser(libraryItems, organisation, prefs, query, busy, ::changeOrganisation,
                                 cover = { book, modifier -> Cover(book, modifier) }, open = { open(it) }, remove = { removeBook = it },
                                 modifier = Modifier.weight(1f))
-                            3 -> ServerLibrary(this@MainActivity, directory, { refresh() }, { open(it) }, { streamedComic = it })
+                            3 -> ServerLibrary(this@MainActivity, directory, { refresh() }, { open(it) }, { streamedComic = it }, kavitaSession)
                             else -> key(settingsPage) { RoomSettingsPage(Modifier.weight(1f)) {
                                 when (settingsPage) {
                                 SettingsPage.HOME -> SettingsIndex(appearance, packageManager.getPackageInfo(packageName, 0).versionName.orEmpty(),
