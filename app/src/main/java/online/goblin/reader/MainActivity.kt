@@ -243,6 +243,7 @@ class MainActivity : ComponentActivity() {
                     put("preferences", BackupPreferences.export(prefs.all))
                     put("readingSessions", SessionBackup.export(this@MainActivity))
                     put(ComicHistoryRecovery.KEY, ComicHistoryRecovery.export(this@MainActivity))
+                    put(ComicRunRecovery.KEY, ComicRunRecovery.export(this@MainActivity))
                     BookBrainStore(this@MainActivity).use { store -> put("codexOverrides", store.exportUserOverrides()) }
                 }.also {
                     BackupPreferences.plan(emptyMap<String, Any>(), it.getJSONObject("preferences"))
@@ -307,6 +308,8 @@ class MainActivity : ComponentActivity() {
                                     val overrides = OverrideBackup.validate(optionalObject("codexOverrides"))
                                     val comicHistory = ComicHistoryRecovery.decode(manifest)
                                     ComicHistoryRecovery.preflight(this@MainActivity, comicHistory)
+                                    val comicRuns = ComicRunRecovery.decode(manifest)
+                                    val runPlan = ComicRunRecovery.prepare(this@MainActivity, comicRuns)
                                     val sessionPrefs = getSharedPreferences("reading_sessions", MODE_PRIVATE)
                                     fun checkOverrides(store: BookBrainStore) {
                                         val local = OverrideBackup.validate(store.exportUserOverrides())
@@ -327,7 +330,8 @@ class MainActivity : ComponentActivity() {
                                         append("${audit.sumOf { it.notes }} personal Codex records\n")
                                         append("${audit.sumOf { it.links }} relationships\n")
                                         append("${sessionRows.values.sumOf { it.size }} book reading sessions\n")
-                                        append(ComicHistoryRecovery.description(comicHistory) + "\n\n")
+                                        append(ComicHistoryRecovery.description(comicHistory) + "\n")
+                                        append(ComicRunRecovery.description(runPlan) + "\n\n")
                                         val dangling = mergedAudit.sumOf { it.danglingLinks }
                                         val duplicates = mergedAudit.sumOf { it.duplicateOrigins }
                                         if (dangling > 0) append("$dangling incomplete links will remain stored but hidden.\n")
@@ -347,6 +351,10 @@ class MainActivity : ComponentActivity() {
                                         BookBrainStore(this@MainActivity).use { store ->
                                             checkOverrides(store)
                                             ComicHistoryRecovery.preflight(this@MainActivity, comicHistory)
+                                            // Do not change the reviewed run plan if edits occurred
+                                            // while the user was reviewing the recovery.
+                                            val finalRunPlan = ComicRunRecovery.prepare(this@MainActivity, comicRuns)
+                                            check(finalRunPlan == runPlan) { "Reading orders changed; review the backup again" }
                                             val folder = File(noBackupFilesDir, "local-restore-safety").apply { check(isDirectory || mkdirs()) }
                                             val safety = File.createTempFile("reader-", ".zip", folder)
                                             try {
@@ -357,8 +365,10 @@ class MainActivity : ComponentActivity() {
                                                 finally { checkDir.deleteRecursively() }
                                             } catch (e: Exception) { safety.delete(); throw e }
                                             RestoreCommit.apply(directory, staged.files, prefs, finalChanges, sessionPrefs, sessions) {
-                                                ComicHistoryRecovery.apply(this@MainActivity, comicHistory) {
-                                                    store.restoreUserOverrides(overrides)
+                                                ComicRunRecovery.apply(this@MainActivity, finalRunPlan) {
+                                                    ComicHistoryRecovery.apply(this@MainActivity, comicHistory) {
+                                                        store.restoreUserOverrides(overrides)
+                                                    }
                                                 }
                                             }
                                             folder.listFiles().orEmpty().filter { it.name.startsWith("reader-") && it.extension == "zip" }
@@ -370,6 +380,7 @@ class MainActivity : ComponentActivity() {
                             }
                             if (restored) {
                                 refresh()
+                                denRefresh++
                                 error = "Backup restored. Local reading positions and settings kept; user records merged."
                             } else error = "Restore cancelled; no library changes applied."
                         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
