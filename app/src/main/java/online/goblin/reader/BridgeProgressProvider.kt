@@ -16,6 +16,10 @@ class BridgeProgressProvider : ContentProvider() {
         val ctx = context ?: throw SecurityException("Untrusted caller")
         if (!AndroidPeerGuard.isBinderCaller(ctx, callingPackage, Binder.getCallingUid(),
                 "com.bookgoblin", ctx.getString(R.string.bookgoblin_peer_pin))) throw SecurityException("Untrusted caller")
+        if (method == ComicHistoryBridge.PERIOD_METHOD) {
+            require(extras == null || extras.isEmpty)
+            return ComicHistoryBridge.periodResponse(ctx, arg)
+        }
         if (method == ComicHistoryBridge.METHOD) {
             require(arg == null && (extras == null || extras.isEmpty))
             return ComicHistoryBridge.response(ctx)
