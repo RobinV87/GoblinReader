@@ -16,8 +16,9 @@ internal object ComicRunAtlas {
         if (!entry.presentAtLastScan || entry.item.media != AtlasMedia.COMIC) return false
         val wanted = ComicShelfRules.infer(label) ?: return false
         val m = entry.item.metadata
-        val actualNumber = m.issue.trim().removePrefix("#").trim().toDoubleOrNull()
-            ?: ComicShelfRules.infer(m.title)?.number ?: return false
+        val actualNumber = if (m.issue.isNotBlank()) m.issue.trim().removePrefix("#").trim().toDoubleOrNull()
+            else ComicShelfRules.infer(m.title)?.number
+        if (actualNumber == null) return false
         val actualYear = m.year ?: year(m.series)
         val requestedYear = wanted.year?.toIntOrNull()
         return actualNumber == wanted.number && series(m.series) == series(wanted.series) &&
