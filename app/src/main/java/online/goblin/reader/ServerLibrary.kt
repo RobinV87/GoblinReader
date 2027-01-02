@@ -131,7 +131,7 @@ internal class KavitaClient(raw: String, cleartextApproval: String? = null) {
     }
 
     fun readPosition(chapter: KavitaChapter): Int {
-        val progress = JSONObject(json("Reader/get-progress?chapterId=" + chapter.id))
+        val progress = JSONObject(json("Reader/get-progress?chapterId=" + chapter.id + "&libraryId=" + chapter.libraryId))
         return progress.getInt("pageNum").coerceIn(0, chapter.pages - 1)
     }
 
@@ -317,6 +317,7 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
                     url = newUrl
                 }, enabled = !busy, label = { Text("Server URL") }, placeholder = { Text("https://kavita.example.com") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row { TextButton(enabled = !busy, onClick = { useKey = true }) { Text(if (useKey) "• Auth key" else "Auth key") }; TextButton(enabled = !busy, onClick = { useKey = false }) { Text(if (!useKey) "• Password" else "Password") } }
+                Text("Use an auth key for online comic reading.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (useKey) OutlinedTextField(key, { key = it }, enabled = !busy, label = { Text("Kavita auth key") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
                 else {
                 OutlinedTextField(user, { user = it }, enabled = !busy, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
