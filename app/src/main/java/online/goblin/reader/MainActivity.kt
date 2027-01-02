@@ -72,6 +72,7 @@ class MainActivity : ComponentActivity() {
             val senseDiscovery = remember { SenseDiscovery(this@MainActivity) }
             var showSenseDialog by rememberSaveable { mutableStateOf(false) }
             var showComicStats by rememberSaveable { mutableStateOf(false) }
+            var showComicHistory by rememberSaveable { mutableStateOf(false) }
             var showComicRuns by rememberSaveable { mutableStateOf(false) }
             var comicHome by rememberSaveable { mutableStateOf(prefs.getBoolean("comicHome", false)) }
             var denRefresh by remember { mutableIntStateOf(0) }
@@ -504,6 +505,11 @@ class MainActivity : ComponentActivity() {
             }
             ReadingRoomTheme(appearance) {
                 if (showComicStats) ComicStatisticsScreen { showComicStats = false }
+                if (showComicHistory) ComicReadingHistory(libraryItems,
+                    onOpen = { book -> if (!busy) { showComicHistory = false; open(book) } },
+                    onRun = { id -> if (!busy) { showComicHistory = false; returnRunId = id; showComicRuns = true } },
+                    onSources = { showComicHistory = false; tab = 3 },
+                    onClose = { showComicHistory = false })
                 if (showComicRuns) ComicRunBuilder(libraryItems, onOpen = { book, cursor ->
                     if (!busy) { showComicRuns = false; open(book, cursor = cursor) }
                 }, onClose = { showComicRuns = false; returnRunId = null; denRefresh++ }, kavita = kavitaSession.client.value,
@@ -621,7 +627,7 @@ class MainActivity : ComponentActivity() {
                                 kavita = kavitaSession.client.value, cover = { book, modifier -> Cover(book, modifier) },
                                 onOpen = { open(it) }, onContinue = { continueFromDen(it) },
                                 onRuns = { id -> returnRunId = id; showComicRuns = true },
-                                onStats = { showComicStats = true }, onSources = { tab = 3 },
+                                onStats = { showComicStats = true }, onHistory = { showComicHistory = true }, onSources = { tab = 3 },
                                 onImport = { picker.launch(arrayOf("*/*")) })
                             else ReadingDen(bookItems, last?.takeUnless { it.comic }?.id, libraryReady, busy,
                                 cover = { book, modifier -> Cover(book, modifier) }, open = { open(it) },
