@@ -91,7 +91,8 @@ private fun ComicImage(cache: ComicEngine, index: Int, modifier: Modifier, side:
 internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save: (Int) -> Unit, close: () -> Unit,
                 nextIssueTitle: String? = null, onNextIssue: (() -> Unit)? = null,
                 remoteSource: ComicPageSource? = null, onSyncProgress: ((Int) -> Unit)? = null,
-                syncing: Boolean = false, localComics: List<Publication>? = null) {
+                syncing: Boolean = false, localComics: List<Publication>? = null,
+                nextIssuePrefix: String = "Next available issue", runLabel: String? = null) {
     val context = LocalContext.current
     val view = LocalView.current
     val prefs = remember { context.getSharedPreferences("reader", 0) }
@@ -459,6 +460,7 @@ internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save:
         if (controls) {
             ComicTopBar(
                 title = book.title,
+                runLabel = runLabel,
                 bookmarked = page in marks,
                 onBack = { exit() },
                 onBookmark = { marks = if (page in marks) marks - page else marks + page },
@@ -489,7 +491,8 @@ internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save:
                     val lastPage = if (layout == "Scroll") page == book.spine.lastIndex else pages.last() == book.spine.lastIndex
                     lastPage && (!guided || panels.orEmpty().isEmpty() || manualPanel || panelIndex == panels.orEmpty().lastIndex)
                 },
-                onNextIssue = onNextIssue?.let { action -> { save(book.spine.lastIndex); action() } },
+                nextIssuePrefix = nextIssuePrefix,
+                onNextIssue = onNextIssue?.let { action -> { save(book.spine.lastIndex); tracker.finish(); action() } },
                 onSyncProgress = onSyncProgress?.let { action -> { action(page) } }, syncing = syncing,
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
