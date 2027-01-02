@@ -25,28 +25,90 @@ import java.util.zip.ZipFile
 /** Stable provisional identity. Local files and remote chapters remain separate
  * until an explicit, verified link exists. Never match on titles or page counts. */
 internal object ComicEventIdentity {
-    fun edition(sourceId: String, remote: Boolean, pages: Int): ComicEdition {
-        require(sourceId.matches(Regex("[a-f0-9]{64}")))
+    fun validSource(sourceId: String): Boolean = sourceId.matches(Regex("[a-f0-9]{64}"))
+
+    private fun key(sourceId: String, remote: Boolean, kind: String): String {
+        require(validSource(sourceId))
         val source = if (remote) "kavita" else "local"
-        fun key(kind: String) = UUID.nameUUIDFromBytes(
+        return UUID.nameUUIDFromBytes(
             "goblinhoard:v1:$kind:$source:$sourceId".toByteArray(Charsets.UTF_8)).toString()
-        return ComicEdition(key("edition:$pages"), key("issue"), pages)
     }
+
+    fun issueId(sourceId: String, remote: Boolean): String = key(sourceId, remote, "issue")
+
+    fun edition(sourceId: String, remote: Boolean, pages: Int): ComicEdition =
+        ComicEdition(key(sourceId, remote, "edition:$pages"), issueId(sourceId, remote), pages)
 }
 
 /** App-private, append-only comic history. Existing EPUB and comic resume
  * preferences are not rewritten. Future sync must export these stable IDs. */
 internal class ComicEventStore(context: Context, databaseName: String = "comic-events-v1.db") : SQLiteOpenHelper(
-    context.applicationContext, databaseName, null, 1
+    context.applicationContext, databaseName, null, 2
 ) {
     override fun onConfigure(db: SQLiteDatabase) { db.setForeignKeyConstraintsEnabled(true) }
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE editions (id TEXT PRIMARY KEY NOT NULL, issue_id TEXT NOT NULL, source_id TEXT NOT NULL, remote INTEGER NOT NULL, pages INTEGER NOT NULL, metadata TEXT NOT NULL)")
         db.execSQL("CREATE TABLE sessions (id TEXT PRIMARY KEY NOT NULL, edition_id TEXT NOT NULL REFERENCES editions(id), started INTEGER NOT NULL, ended INTEGER NOT NULL, active INTEGER NOT NULL, viewed TEXT NOT NULL, completed INTEGER NOT NULL)")
         db.execSQL("CREATE INDEX comic_sessions_edition ON sessions(edition_id)")
+        createIssueLinks(db)
     }
+
+    private fun createIssueLinks(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE comic_issue_links (remote_source_id TEXT PRIMARY KEY NOT NULL, local_source_id TEXT, local_issue_id TEXT, modified INTEGER NOT NULL, CHECK ((local_source_id IS NULL AND local_issue_id IS NULL) OR (local_source_id IS NOT NULL AND local_issue_id IS NOT NULL)))")
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        error("Unsupported comic history migration")
+        require(oldVersion == 1 && newVersion == 2) { "Unsupported comic history migration" }
+        createIssueLinks(db)
+    }
+
+    /** Explicit issue-level association only. Editions and historical events
+     * retain their original identities and page sequences. */
+    fun linkedLocal(remoteSourceId: String): String? {
+        require(ComicEventIdentity.validSource(remoteSourceId))
+        return readableDatabase.query("comic_issue_links", arrayOf("local_source_id"),
+            "remote_source_id=?", arrayOf(remoteSourceId), null, null, null).use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }
+
+    /** One remote chapter maps to at most one local issue. Multiple remote
+     * chapters may represent the same local issue. Unlink retains a tombstone
+     * for a future versioned backup/merge protocol. No fuzzy matching. */
+    fun setIssueLink(remoteSourceId: String, localSourceId: String?) {
+        require(ComicEventIdentity.validSource(remoteSourceId))
+        require(localSourceId == null || ComicEventIdentity.validSource(localSourceId))
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            var previous = 0L
+            var oldLocal: String? = null
+            val exists = db.query("comic_issue_links", arrayOf("local_source_id", "modified"),
+                "remote_source_id=?", arrayOf(remoteSourceId), null, null, null).use { c ->
+                if (!c.moveToFirst()) false else {
+                    oldLocal = c.getString(0)
+                    previous = c.getLong(1)
+                    true
+                }
+            }
+            if ((!exists && localSourceId != null) || (exists && oldLocal != localSourceId)) {
+                require(previous in 0 until Long.MAX_VALUE)
+                val modified = maxOf(System.currentTimeMillis(), previous + 1)
+                val values = ContentValues().apply {
+                    put("remote_source_id", remoteSourceId)
+                    if (localSourceId == null) {
+                        putNull("local_source_id"); putNull("local_issue_id")
+                    } else {
+                        put("local_source_id", localSourceId)
+                        put("local_issue_id", ComicEventIdentity.issueId(localSourceId, false))
+                    }
+                    put("modified", modified)
+                }
+                check(db.insertWithOnConflict("comic_issue_links", null, values,
+                    SQLiteDatabase.CONFLICT_REPLACE) != -1L)
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
     }
 
     private fun metadata(book: Publication, file: File?): String {
@@ -146,7 +208,7 @@ internal class ComicEventStore(context: Context, databaseName: String = "comic-e
         var pages = 0L
         val issues = hashSetOf<String>()
         val finished = hashSetOf<String>()
-        db.rawQuery("SELECT e.issue_id, e.pages, s.viewed, s.completed FROM sessions s JOIN editions e ON e.id=s.edition_id LIMIT 50001", null).use { c ->
+        db.rawQuery("SELECT COALESCE(l.local_issue_id, e.issue_id), e.pages, s.viewed, s.completed FROM sessions s JOIN editions e ON e.id=s.edition_id LEFT JOIN comic_issue_links l ON e.remote=1 AND e.source_id=l.remote_source_id LIMIT 50001", null).use { c ->
             while (c.moveToNext()) {
                 require(++sessions <= 50000) { "Comic history exceeds summary budget" }
                 val id = c.getString(0)
