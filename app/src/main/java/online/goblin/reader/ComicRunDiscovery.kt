@@ -39,9 +39,9 @@ internal object ComicRunDiscovery {
                 "Peter Parker, The Spectacular Spider-Man #132 (1976)"))
     )
 
-    fun search(query: String): List<ComicRunGuide> {
+    fun search(query: String, additional: List<ComicRunGuide> = emptyList()): List<ComicRunGuide> {
         val terms = query.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-        return guides.filter { guide ->
+        return (guides + additional).distinctBy { it.title.lowercase(java.util.Locale.ROOT) }.filter { guide ->
             val haystack = (listOf(guide.title, guide.publisher, guide.kind) + guide.characters).joinToString(" ")
             terms.all { haystack.contains(it, ignoreCase = true) }
         }
@@ -50,7 +50,8 @@ internal object ComicRunDiscovery {
     /** Keep source assignment explicit. A candidate is not a verified copy. */
     fun importGuide(state: ComicRunState, guide: ComicRunGuide, assignments: Map<String, String> = emptyMap(),
                     remoteAssignments: Map<String, ComicRunRemote> = emptyMap()): ComicRunState {
-        require(guide in guides)
+        require(guide.issues.size in 1..ComicRunRules.MAX_SLOTS && guide.issues.distinct().size == guide.issues.size)
+        require(guide.issues.all { ComicShelfRules.infer(it) != null })
         require(ComicRunRules.active(state).none { it.title.equals(guide.title, ignoreCase = true) }) {
             "A run with this name already exists"
         }
