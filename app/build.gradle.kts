@@ -25,7 +25,7 @@ dependencies {
  constraints {
   implementation("com.google.guava:guava:33.7.2-android") { because("GHSA-xxph-c9ww-hj94") }
   implementation("org.jsoup:jsoup:1.23.2") { because("GHSA-65r4-943x-97jj and GHSA-pmhh-3w7g-xqp8") }
-  implementation("com.squareup.okhttp3:okhttp:4.12.0") { because("Certificate validation fixes; align with GoblinEngine") }
+  implementation("com.squareup.okhttp3:okhttp:5.5.1") { because("Certificate validation fixes; align with GoblinEngine") }
   implementation("com.squareup.okio:okio:3.6.0") { because("GHSA-w33c-445m-f8w7; align with OkHttp 4.12") }
  }
  implementation("com.hierynomus:smbj:0.13.0")
