@@ -1,0 +1,92 @@
+{
+  "version": 1,
+  "guides": [
+    {
+      "title": "Civil War (2006)",
+      "characters": [
+        "Iron Man",
+        "Tony Stark",
+        "Captain America",
+        "Steve Rogers",
+        "Spider-Man",
+        "Avengers"
+      ],
+      "publisher": "Marvel",
+      "kind": "Event",
+      "note": "Main event only; tie-ins excluded.",
+      "issues": [
+        "Civil War #1 (2006)",
+        "Civil War #2 (2006)",
+        "Civil War #3 (2006)",
+        "Civil War #4 (2006)",
+        "Civil War #5 (2006)",
+        "Civil War #6 (2006)",
+        "Civil War #7 (2006)"
+      ]
+    },
+    {
+      "title": "Planet Hulk",
+      "characters": [
+        "Hulk",
+        "Bruce Banner",
+        "Skaar"
+      ],
+      "publisher": "Marvel",
+      "kind": "Story arc",
+      "note": "Main Planet Hulk arc, excluding prologue and tie-ins.",
+      "issues": [
+        "Incredible Hulk #92 (1999)",
+        "Incredible Hulk #93 (1999)",
+        "Incredible Hulk #94 (1999)",
+        "Incredible Hulk #95 (1999)",
+        "Incredible Hulk #96 (1999)",
+        "Incredible Hulk #97 (1999)",
+        "Incredible Hulk #98 (1999)",
+        "Incredible Hulk #99 (1999)",
+        "Incredible Hulk #100 (1999)",
+        "Incredible Hulk #101 (1999)",
+        "Incredible Hulk #102 (1999)",
+        "Incredible Hulk #103 (1999)",
+        "Incredible Hulk #104 (1999)",
+        "Incredible Hulk #105 (1999)"
+      ]
+    },
+    {
+      "title": "World War Hulk",
+      "characters": [
+        "Hulk",
+        "Bruce Banner",
+        "Iron Man",
+        "Avengers"
+      ],
+      "publisher": "Marvel",
+      "kind": "Event",
+      "note": "Main five-issue event; tie-ins excluded.",
+      "issues": [
+        "World War Hulk #1 (2007)",
+        "World War Hulk #2 (2007)",
+        "World War Hulk #3 (2007)",
+        "World War Hulk #4 (2007)",
+        "World War Hulk #5 (2007)"
+      ]
+    },
+    {
+      "title": "Marvels",
+      "characters": [
+        "Fantastic Four",
+        "Spider-Man",
+        "Avengers",
+        "X-Men"
+      ],
+      "publisher": "Marvel",
+      "kind": "Limited series",
+      "note": "Original four numbered issues; issue zero excluded.",
+      "issues": [
+        "Marvels #1 (1994)",
+        "Marvels #2 (1994)",
+        "Marvels #3 (1994)",
+        "Marvels #4 (1994)"
+      ]
+    }
+  ]
+}
