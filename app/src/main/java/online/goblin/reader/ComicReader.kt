@@ -91,7 +91,7 @@ private fun ComicImage(cache: ComicEngine, index: Int, modifier: Modifier, side:
 internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save: (Int) -> Unit, close: () -> Unit,
                 nextIssueTitle: String? = null, onNextIssue: (() -> Unit)? = null,
                 remoteSource: ComicPageSource? = null, onSyncProgress: ((Int) -> Unit)? = null,
-                syncing: Boolean = false) {
+                syncing: Boolean = false, localComics: List<Publication>? = null) {
     val context = LocalContext.current
     val view = LocalView.current
     val prefs = remember { context.getSharedPreferences("reader", 0) }
@@ -524,8 +524,12 @@ internal fun ComicReader(file: File?, book: Publication, initialPage: Int, save:
             contrast = contrast, onContrast = { contrast = it },
             brightness = brightness, onBrightness = { brightness = it },
             onBookmarks = { dialog = "Bookmarks" },
-            onClose = { dialog = "" }
+            onClose = { dialog = "" },
+            onLinkLocal = if (remoteSource != null && localComics != null) { { dialog = "LinkLocal" } } else null
         )
+    }
+    if (dialog == "LinkLocal" && localComics != null) {
+        ComicIssueLinkDialog(book, localComics) { dialog = "" }
     }
     if (dialog == "Pages" || dialog == "Bookmarks") {
         ComicPagesDialog(
