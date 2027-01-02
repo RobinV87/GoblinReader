@@ -67,7 +67,8 @@ internal class KavitaClient(raw: String, cleartextApproval: String? = null) {
     private val approvedOrigin = KavitaSecurity.approvedOrigin(base, cleartextApproval)
     private var token = ""
     private var authKey = ""
-    private fun <T> request(path: String, body: JSONObject? = null, read: (java.io.InputStream) -> T): T {
+    private fun <T> request(path: String, body: JSONObject? = null,
+                            pagination: ((String?) -> Unit)? = null, read: (java.io.InputStream) -> T): T {
         val target = base + "/api/" + path
         check(EndpointPolicy.allowsRedirect(base, target, approvedOrigin)) { "Unapproved server destination" }
         val c = URL(target).openConnection() as HttpURLConnection
@@ -84,6 +85,7 @@ internal class KavitaClient(raw: String, cleartextApproval: String? = null) {
                 c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             }
             check(c.responseCode in 200..299) { "Kavita " + path.substringBefore('?') + ": HTTP " + c.responseCode }
+            pagination?.invoke(c.getHeaderField("Pagination"))
             return c.inputStream.use(read)
         } catch (_: java.io.IOException) {
             // Some Kavita APIs require a key in the query. Never surface the full URL.
@@ -144,6 +146,19 @@ internal class KavitaClient(raw: String, cleartextApproval: String? = null) {
         request("Reader/progress", payload) { Unit }
     }
 
+    /** Metadata-only paged catalogue endpoint. Do not silently assume a
+     * default-sized response is the full collection. */
+    fun catalogueSeriesPage(page: Int, size: Int): Pair<JSONArray, String> {
+        require(canStream && page > 0 && size in 1..200)
+        var header: String? = null
+        val rows = request("Series/v2?PageNumber=$page&PageSize=$size",
+            JSONObject().put("statements", JSONArray()), pagination = { header = it }) {
+            val out = java.io.ByteArrayOutputStream()
+            Books.copyBounded(it, out, 16L * 1024 * 1024)
+            JSONArray(ReaderParserGuard.server(out.toByteArray()))
+        }
+        return rows to requireNotNull(header) { "Kavita catalogue pagination header missing" }
+    }
     fun libraries() = JSONArray(json("Library/libraries"))
     fun series(id: Int) = JSONArray(json("Series?libraryId=" + id, JSONObject()))
     fun volumes(id: Int) = JSONArray(json("Series/volumes?seriesId=" + id))
@@ -197,6 +212,8 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
     var busy by remember { mutableStateOf(false) }
     var status by session.status
     val listState = session.listState
+    var showAtlas by remember { mutableStateOf(false) }
+    if (showAtlas) KavitaAtlasScreen(context, client, onClose = { showAtlas = false })
     fun resetBrowser() {
         session.reset()
     }
@@ -370,10 +387,16 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
                 OutlinedTextField(query, { query = it }, label = { Text("Search this folder") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             }
             if (savedLogin) TextButton(enabled = !busy, onClick = { run {
-                withContext(Dispatchers.IO) { credentials.forget(SourceKind.KAVITA) }
+                withContext(Dispatchers.IO) {
+                    credentials.forget(SourceKind.KAVITA)
+                    KavitaAtlasCache(context).clear()
+                }
                 savedLogin = false; rememberLogin = false; resetBrowser(); password = ""; key = ""; cleartextApproval = null
                 status = "Saved login removed"
             } }) { Text("Forget saved login") }
+            OutlinedButton(onClick = { showAtlas = true }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                Text("GoblinAtlas · Cached catalogue")
+            }
             Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
