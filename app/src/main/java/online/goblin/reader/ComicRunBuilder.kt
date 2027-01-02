@@ -26,13 +26,15 @@ private data class RunPickerRequest(val runId: String, val slotId: String?)
 /** The editor does not mark issues read or modify library files.
  * Reopening it reloads the persistent order and recorded completion. */
 @Composable
-internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication) -> Unit, onClose: () -> Unit,
-                             kavita: KavitaClient? = null, onOpenStream: (KavitaStream) -> Unit = { it.source.close() }) {
+internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication, ComicRunCursor) -> Unit, onClose: () -> Unit,
+                             kavita: KavitaClient? = null,
+                             onOpenStream: (KavitaStream, ComicRunCursor) -> Unit = { stream, _ -> stream.source.close() },
+                             initialRunId: String? = null) {
     val context = LocalContext.current
     val store = remember(context) { ComicRunStore(context) }
     val scope = rememberCoroutineScope()
     var state by remember { mutableStateOf<ComicRunState?>(null) }
-    var selected by remember { mutableStateOf<String?>(null) }
+    var selected by remember(initialRunId) { mutableStateOf(initialRunId) }
     var completed by remember { mutableStateOf<Set<String>?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
@@ -74,13 +76,13 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication) -
             finally { busy = false }
         }
     }
-    fun open(item: LibraryItem) {
-        if (!busy) onOpen(item.book.copy(title = item.title, author = item.author))
+    fun open(item: LibraryItem, run: ComicRun, slot: ComicRunSlot) {
+        if (!busy) onOpen(item.book.copy(title = item.title, author = item.author), ComicRunCursor(run, slot.id))
     }
     fun available(slot: ComicRunSlot): Boolean =
         slot.localId in comics || slot.remote?.let { ComicRunKavita.matches(kavita, it) } == true
 
-    fun openRemote(slot: ComicRunSlot) {
+    fun openRemote(run: ComicRun, slot: ComicRunSlot) {
         val remote = slot.remote ?: return
         val api = kavita ?: return
         if (busy || !ComicRunKavita.matches(api, remote)) return
@@ -89,7 +91,7 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication) -
         scope.launch {
             try {
                 val stream = withContext(Dispatchers.IO) { ComicRunKavita.open(context, api, remote, slot.label) }
-                onOpenStream(stream)
+                onOpenStream(stream, ComicRunCursor(run, slot.id))
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { error = "Could not open online comic. Reconnect in Sources or assign a local copy." }
             finally { busy = false }
@@ -155,6 +157,21 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication) -
                     if (done != null && run.slots.isNotEmpty()) {
                         LinearProgressIndicator(progress = { done.toFloat() / run.slots.size }, modifier = Modifier.fillMaxWidth())
                     }
+                    val resume = completed?.let { ComicRunNavigation.resume(run, it) }
+                    if (resume != null) {
+                        val index = run.slots.indexOf(resume)
+                        Text("Next unread slot · ${index + 1}. ${resume.label}", style = MaterialTheme.typography.titleSmall)
+                        Button(onClick = {
+                            val local = comics[resume.localId]
+                            if (local != null) open(local, run, resume) else openRemote(run, resume)
+                        }, enabled = !busy && available(resume), modifier = Modifier.fillMaxWidth()) {
+                            Text(if (!available(resume)) "Next issue unavailable" else if (resume.remote != null) "Continue online" else "Continue run")
+                        }
+                        if (!available(resume)) Text("Assign a copy or reconnect in Sources. This slot will not be skipped.",
+                            style = MaterialTheme.typography.bodySmall)
+                    } else if (completed != null && run.slots.isNotEmpty()) {
+                        Text("All slots recorded complete. Read any issue again below.", style = MaterialTheme.typography.bodySmall)
+                    }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = {
                             namePrompt = RunNamePrompt("Missing issue or planned slot", "", 300) { label ->
@@ -215,8 +232,8 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication) -
                                         }
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        if (item != null) TextButton(onClick = { open(item) }, enabled = !busy) { Text("Read") }
-                                        else if (slot.remote != null) TextButton(onClick = { openRemote(slot) }, enabled = !busy && available(slot)) { Text("Stream") }
+                                        if (item != null) TextButton(onClick = { open(item, run, slot) }, enabled = !busy) { Text("Read") }
+                                        else if (slot.remote != null) TextButton(onClick = { openRemote(run, slot) }, enabled = !busy && available(slot)) { Text("Stream") }
                                         TextButton(onClick = { picker = RunPickerRequest(run.id, slot.id) }, enabled = !busy) {
                                             Text(if (item == null) "Find copy" else "Change copy")
                                         }
