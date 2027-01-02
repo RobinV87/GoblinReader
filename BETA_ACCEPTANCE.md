@@ -1,4 +1,11 @@
-# Beta 1 acceptance and release gates
+# Beta acceptance and release gates
+
+For the GoblinHoard beta.17 candidate, use the additional
+[comic-specific acceptance checklist](docs/goblinhoard-beta17-acceptance.md).
+The original baseline below remains historical; its unchecked items are
+not evidence of acceptance.
+
+## Original beta.1 baseline
 
 Status: candidate, not independently audited or device-certified. Feature freeze.
 Baseline: signed alpha.65, Engine 0.4.0-alpha.8. Candidate: 0.1.0-beta.1 (versionCode 66).

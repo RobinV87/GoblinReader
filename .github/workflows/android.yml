@@ -183,4 +183,9 @@ jobs:
           case "$VERSION" in
             *-alpha.*|*-beta.*|*-rc.*) args+=(--prerelease) ;;
           esac
+          # Curated notes are version-specific and never reused for another tag.
+          notes="docs/releases/$VERSION.md"
+          if [ -f "$notes" ]; then
+            args+=(--notes-file "$notes")
+          fi
           gh release create "v$VERSION" GoblinReader.apk GoblinReader.apk.sha256 GoblinReader.zip --target "$GITHUB_SHA" --generate-notes "${args[@]}"
