@@ -38,12 +38,14 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication) -
     var namePrompt by remember { mutableStateOf<RunNamePrompt?>(null) }
     var confirm by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     var picker by remember { mutableStateOf<RunPickerRequest?>(null) }
+    var reorderRun by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     val comics = remember(library) { library.filter { it.book.comic }.associateBy { it.book.id } }
 
     LaunchedEffect(reload) {
         busy = true
         error = ""
+        completed = null
         try {
             state = withContext(Dispatchers.IO) { store.read() }
             completed = withContext(Dispatchers.IO) {
@@ -143,6 +145,7 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication) -
                             modifier = Modifier.weight(1f)) { Text("Add comics") }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { reorderRun = run.id }, enabled = !busy && run.slots.size > 1) { Text("Reorder") }
                         TextButton(onClick = {
                             namePrompt = RunNamePrompt("Rename run", run.title, 150) { title ->
                                 change({ ComicRunRules.rename(it, run.id, title) })
@@ -191,7 +194,7 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication) -
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         if (item != null) TextButton(onClick = { open(item) }, enabled = !busy) { Text("Read") }
                                         TextButton(onClick = { picker = RunPickerRequest(run.id, slot.id) }, enabled = !busy) {
-                                            Text(if (slot.localId == null) "Assign" else "Change copy")
+                                            Text(if (item == null) "Find copy" else "Change copy")
                                         }
                                         var more by remember(slot.id) { mutableStateOf(false) }
                                         Box {
@@ -239,6 +242,13 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication) -
             confirmButton = { Button(onClick = { confirm = null; prompt.second() }, enabled = !busy) { Text("Confirm") } },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } })
     }
+    reorderRun?.let { id ->
+        val run = state?.let { ComicRunRules.active(it).firstOrNull { row -> row.id == id } }
+        if (run != null) ComicRunReorder(run, onClose = { reorderRun = null }) { ids ->
+            reorderRun = null
+            change({ ComicRunRules.reorder(it, run.id, ids) })
+        }
+    }
     picker?.let { request ->
         val run = state?.let { ComicRunRules.active(it).firstOrNull { row -> row.id == request.runId } }
         if (run != null) ComicRunLocalPicker(run, request.slotId, comics.values.toList(), onClose = { picker = null }) { rows ->
@@ -264,20 +274,32 @@ private fun ComicRunLocalPicker(run: ComicRun, slotId: String?, comics: List<Lib
         comics.filterNot { it.book.id in already }.sortedWith(compareBy<LibraryItem> { LibraryRules.key(it.series) }
             .thenBy { it.number ?: Double.POSITIVE_INFINITY }.thenBy { LibraryRules.key(it.title) }.thenBy { it.book.id })
     }
-    val matches = remember(eligible, query, unreadOnly) {
+    val slot = run.slots.firstOrNull { it.id == slotId }
+    val suggestions = remember(slot, eligible) {
+        if (slot == null) emptyMap() else ComicRunMatching.suggest(slot, eligible).associate { it.item.book.id to it.reason }
+    }
+    val matches = remember(eligible, query, unreadOnly, suggestions) {
         val terms = query.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
         eligible.filter { item ->
             (!unreadOnly || item.status == "unread") && terms.all { term ->
                 listOf(item.title, item.series, item.number?.toString().orEmpty(), item.author)
                     .any { it.contains(term, ignoreCase = true) }
             }
-        }
+        }.sortedBy { it.book.id !in suggestions }
     }
     val capacity = if (bulk) ComicRunRules.MAX_SLOTS - run.slots.size else 1
     val visible = matches.take(100)
     AlertDialog(onDismissRequest = onClose, title = { Text(if (bulk) "Add local comics" else "Assign local comic") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (slot != null) {
+                    Text("Slot: ${slot.label}", style = MaterialTheme.typography.titleSmall)
+                    if (suggestions.isNotEmpty()) Text(
+                        "${suggestions.size} possible ${if (suggestions.size == 1) "match" else "matches"}. Check the issue and edition before assigning.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    else Text("No exact title or series/issue suggestion. Search manually.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
                 OutlinedTextField(query, { query = it.take(200) }, modifier = Modifier.fillMaxWidth(),
                     label = { Text("Search comics") }, singleLine = true)
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -304,6 +326,10 @@ private fun ComicRunLocalPicker(run: ComicRun, slotId: String?, comics: List<Lib
                                 Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 Text(listOfNotNull(item.series.takeIf { it.isNotBlank() }, item.number?.let { "#$it" })
                                     .joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                                suggestions[item.book.id]?.let { reason ->
+                                    Text("Suggested · $reason", color = MaterialTheme.colorScheme.primary,
+                                        style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                         }
                     }
