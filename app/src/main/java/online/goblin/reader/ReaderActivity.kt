@@ -51,6 +51,9 @@ import org.readium.r2.navigator.preferences.FontFamily
 import org.readium.r2.navigator.preferences.Spread
 import org.readium.r2.navigator.preferences.Theme
 import org.readium.r2.navigator.util.DirectionalNavigationAdapter
+import org.readium.r2.navigator.input.InputListener
+import org.readium.r2.navigator.input.TapEvent
+import org.readium.r2.navigator.input.KeyEvent as ReadiumKeyEvent
 import org.readium.r2.shared.ExperimentalReadiumApi
 import org.readium.r2.shared.publication.Link
 import org.readium.r2.shared.publication.Locator
@@ -567,6 +570,8 @@ class ReaderActivity : FragmentActivity() {
     private var downX = 0f
     private var downY = 0f
     private var downTime = 0L
+    private var pageTurnGestureAt = 0L
+    private var lastTurnPage: Pair<String, Int>? = null
 
     private fun setFocused(value: Boolean) {
         resetPaceTracking()
@@ -600,6 +605,7 @@ class ReaderActivity : FragmentActivity() {
                     y >= container.height * 0.25f && y <= container.height * 0.75f
                 paceDown = x >= 0 && x <= container.width && y >= 0 && y <= container.height
                 paceGestureAt = 0L
+                pageTurnGestureAt = 0L
                 downX = event.rawX
                 downY = event.rawY
                 downTime = event.eventTime
@@ -612,6 +618,7 @@ class ReaderActivity : FragmentActivity() {
                 centerTap = false
                 paceDown = false
                 paceGestureAt = 0L
+                pageTurnGestureAt = 0L
             }
             MotionEvent.ACTION_UP -> {
                 val toggle = centerTap && event.eventTime - downTime < ViewConfiguration.getLongPressTimeout()
@@ -623,8 +630,11 @@ class ReaderActivity : FragmentActivity() {
                 val edgeTap = !toggle && event.eventTime - downTime < ViewConfiguration.getLongPressTimeout() &&
                     kotlin.math.abs(event.rawX - downX) < dp(16) && kotlin.math.abs(event.rawY - downY) < dp(16) &&
                     (x <= container.width * 0.30f || x >= container.width * 0.70f)
-                if (paceDown && !toggle && (horizontal || edgeTap) && sense.paceEnabled)
-                    paceGestureAt = android.os.SystemClock.elapsedRealtime()
+                if (paceDown && !toggle && (horizontal || edgeTap)) {
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (sense.paceEnabled) paceGestureAt = now
+                    if (prefs.getBoolean("epubPageTurnHaptics", false)) pageTurnGestureAt = now
+                }
                 paceDown = false
                 centerTap = false
                 if (toggle) {
@@ -968,6 +978,16 @@ class ReaderActivity : FragmentActivity() {
                     initialPreferences = preferences(),
                     paginationListener = object : EpubNavigatorFragment.PaginationListener {
                         override fun onPageChanged(pageIndex: Int, totalPages: Int, locator: Locator) {
+                            val pageKey = locator.href.toString().substringBefore('#') to pageIndex
+                            val previous = lastTurnPage
+                            lastTurnPage = pageKey
+                            if (previous != null && previous != pageKey) {
+                                if (prefs.getBoolean("epubPageTurnHaptics", false) &&
+                                    PageTurnRules.recentTouch(pageTurnGestureAt, android.os.SystemClock.elapsedRealtime())) {
+                                    container.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                                }
+                                pageTurnGestureAt = 0L
+                            }
                             screenHref = locator.href.toString()
                             screenPage = ReaderPageProgress.screenPage(pageIndex, totalPages)
                             if (currentLocator?.href == locator.href) updateReaderProgress(currentLocator)
@@ -980,7 +1000,16 @@ class ReaderActivity : FragmentActivity() {
                 supportFragmentManager.commitNow { add(container.id, EpubNavigatorFragment::class.java, null, "navigator") }
                 val nav = supportFragmentManager.findFragmentByTag("navigator") as EpubNavigatorFragment
                 navigator = nav
-                nav.addInputListener(DirectionalNavigationAdapter(nav))
+                // Use Readium's own navigation, direction and link handling; never overlay
+                // a second gesture detector or animate a WebView snapshot.
+                val smoothTurns = DirectionalNavigationAdapter(nav, animatedTransition = true)
+                val instantTurns = DirectionalNavigationAdapter(nav, animatedTransition = false)
+                nav.addInputListener(object : InputListener {
+                    private fun adapter() = if (prefs.getBoolean("epubPageTurnMotion", true) &&
+                        android.animation.ValueAnimator.areAnimatorsEnabled()) smoothTurns else instantTurns
+                    override fun onTap(event: TapEvent): Boolean = adapter().onTap(event)
+                    override fun onKey(event: ReadiumKeyEvent): Boolean = adapter().onKey(event)
+                })
                 nav.addDecorationListener(HIGHLIGHT_GROUP, object : DecorableNavigator.Listener {
                     override fun onDecorationActivated(event: DecorableNavigator.OnActivatedEvent): Boolean {
                         val mark = runCatching { marks().list().firstOrNull { it.id == event.decoration.id && !it.deleted } }.getOrNull() ?: return false
@@ -4935,6 +4964,21 @@ class ReaderActivity : FragmentActivity() {
         slider("Font size %", "zoom", 100, 70, 220)
         slider("Margins", "margin", 20, 8, 48)
         slider("Line spacing %", "spacing", 150, 110, 200)
+        section("Page turning")
+        listOf(
+            Triple("Smooth edge-tap page turns", "epubPageTurnMotion", true),
+            Triple("Gentle page-turn vibration", "epubPageTurnHaptics", false)
+        ).forEach { (label, key, default) ->
+            layout.addView(CheckBox(readerUiContext()).apply {
+                text = label
+                isChecked = prefs.getBoolean(key, default)
+                setOnCheckedChangeListener { _, checked ->
+                    prefs.edit().putBoolean(key, checked).apply()
+                    pageTurnGestureAt = 0L
+                }
+            })
+        }
+        layout.addView(codexText("Swipe navigation stays native. Motion follows Android's animation setting.", 12f, muted = true))
         section("Reading progress")
         layout.addView(Button(readerUiContext()).apply {
             text = "Percentage and pages"
