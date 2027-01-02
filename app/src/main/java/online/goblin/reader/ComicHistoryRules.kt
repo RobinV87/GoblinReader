@@ -71,6 +71,8 @@ internal object ComicHistoryRules {
      * so a comic shared by multiple reading orders is never silently routed. */
     fun runMatches(state: ComicRunState, edition: ComicBackupEdition): List<ComicRun> {
         val key = (if (edition.remote) "remote:" else "local:") + edition.source
-        return ComicRunRules.active(state).filter { run -> run.slots.any { it.sourceKey == key } }
+        return ComicRunRules.active(state).filter { run -> run.slots.any {
+            it.sourceKey == key || (edition.remote && it.remote?.sourceId == edition.source)
+        } }
     }
 }
