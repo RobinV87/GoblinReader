@@ -538,6 +538,8 @@ class MainActivity : ComponentActivity() {
                                         restorePicker.launch(arrayOf("application/zip", "application/octet-stream"))
                                     }
                                     SettingsNote("Portable ZIP archives are not encrypted. No account is required; keep an independent copy off-device.")
+                                    SettingsRule()
+                                    ComicHistoryBackupActions(enabled = !busy)
                                 }
                                 SettingsPage.UPDATES -> SettingsGroup("Software updates") {
                                     SettingsNote("Installed version: " + packageManager.getPackageInfo(packageName, 0).versionName.orEmpty() + "\n" + updateStatus)

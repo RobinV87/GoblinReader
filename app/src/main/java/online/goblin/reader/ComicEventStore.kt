@@ -232,6 +232,102 @@ internal class ComicEventStore(context: Context, databaseName: String = "comic-e
         return ComicHistorySummary(sessions, pages, issues.size.toLong(), finished.size.toLong())
     }
 
+    /** One consistent SQLite snapshot, independent of EPUB preferences. */
+    private fun snapshot(db: SQLiteDatabase): ComicHistorySnapshot {
+        val editions = mutableListOf<ComicBackupEdition>()
+        db.rawQuery("SELECT id, issue_id, source_id, remote, pages, metadata FROM editions ORDER BY id LIMIT 50001", null).use { c ->
+            while (c.moveToNext()) {
+                require(editions.size < ComicHistoryBackup.MAX_ROWS)
+                val remote = c.getInt(3) == 1
+                val edition = ComicEventIdentity.edition(c.getString(2), remote, c.getInt(4))
+                require(edition.id == c.getString(0) && edition.issueId == c.getString(1))
+                val raw = c.getString(5)
+                require(raw.length <= 32000)
+                editions.add(ComicBackupEdition(edition, c.getString(2), remote, ComicHistoryBackup.metadata(JSONObject(raw))))
+            }
+        }
+        val byId = editions.associateBy { it.edition.id }
+        val sessions = mutableListOf<ComicBackupEvent>()
+        var pages = 0L
+        db.rawQuery("SELECT id, edition_id, started, ended, active, viewed, completed FROM sessions ORDER BY id LIMIT 50001", null).use { c ->
+            while (c.moveToNext()) {
+                require(sessions.size < ComicHistoryBackup.MAX_ROWS)
+                val edition = byId.getValue(c.getString(1)).edition
+                val raw = c.getString(5)
+                require(raw.length <= 60001)
+                val viewed = JSONArray(raw)
+                require(viewed.length() in 1..edition.pageCount)
+                pages += viewed.length()
+                require(pages <= ComicHistoryBackup.MAX_PAGE_EVENTS)
+                val completed = c.getInt(6) == 1
+                val session = ComicReadingSession(c.getString(0), edition, c.getLong(2), c.getLong(3),
+                    c.getLong(4), (0 until viewed.length()).map { viewed.getInt(it) }.sorted(), completed)
+                sessions.add(ComicBackupEvent(session, completed))
+            }
+        }
+        val links = mutableListOf<ComicBackupLink>()
+        db.rawQuery("SELECT remote_source_id, local_source_id, local_issue_id, modified FROM comic_issue_links ORDER BY remote_source_id LIMIT 50001", null).use { c ->
+            while (c.moveToNext()) {
+                require(links.size < ComicHistoryBackup.MAX_ROWS)
+                val local = c.getString(1)
+                require(c.getString(2) == local?.let { ComicEventIdentity.issueId(it, false) })
+                links.add(ComicBackupLink(c.getString(0), local, c.getLong(3)))
+            }
+        }
+        return ComicHistorySnapshot(editions, sessions, links)
+    }
+
+    fun exportHistory(): String {
+        val db = writableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            val raw = ComicHistoryBackup.encode(snapshot(db))
+            ComicHistoryBackup.decode(raw)
+            db.setTransactionSuccessful()
+            return raw
+        } finally { db.endTransaction() }
+    }
+
+    /** Validate and merge under one write transaction. No existing events are
+     * removed, and any ordinary error rolls back all comic history writes. */
+    fun restoreHistory(incoming: ComicHistorySnapshot) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val local = snapshot(db)
+            val merged = ComicHistoryBackup.merge(local, incoming)
+            val oldEditions = local.editions.map { it.edition.id }.toSet()
+            val oldSessions = local.sessions.map { it.session.id }.toSet()
+            val oldLinks = local.links.associateBy { it.remote }
+            for (row in merged.editions.filter { it.edition.id !in oldEditions }) {
+                db.insertOrThrow("editions", null, ContentValues().apply {
+                    put("id", row.edition.id); put("issue_id", row.edition.issueId)
+                    put("source_id", row.source); put("remote", if (row.remote) 1 else 0)
+                    put("pages", row.edition.pageCount)
+                    put("metadata", ComicHistoryBackup.metadataJson(row.metadata).toString())
+                })
+            }
+            for (row in merged.sessions.filter { it.session.id !in oldSessions }) {
+                val s = row.session
+                db.insertOrThrow("sessions", null, ContentValues().apply {
+                    put("id", s.id); put("edition_id", s.edition.id); put("started", s.startedAtMillis)
+                    put("ended", s.endedAtMillis); put("active", s.activeMillis)
+                    put("viewed", JSONArray(s.viewedPages).toString())
+                    put("completed", if (row.completed) 1 else 0)
+                })
+            }
+            for (row in merged.links.filter { oldLinks[it.remote] != it }) {
+                check(db.insertWithOnConflict("comic_issue_links", null, ContentValues().apply {
+                    put("remote_source_id", row.remote)
+                    if (row.local == null) { putNull("local_source_id"); putNull("local_issue_id") }
+                    else { put("local_source_id", row.local); put("local_issue_id", ComicEventIdentity.issueId(row.local, false)) }
+                    put("modified", row.modified)
+                }, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
     companion object {
         // Serialized IO survives leaving the composable but not a killed process.
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
