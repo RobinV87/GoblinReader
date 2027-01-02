@@ -1,6 +1,8 @@
 package online.goblin.reader
 
 import android.content.Context
+import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.text.KeyboardOptions
@@ -26,7 +28,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 @Composable
-fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> Unit) {
+fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> Unit, open: (Publication) -> Unit) {
     val prefs = remember { context.getSharedPreferences("network_library", Context.MODE_PRIVATE) }
     var host by remember { mutableStateOf(prefs.getString("host", "").orEmpty()) }
     var path by remember { mutableStateOf(prefs.getString("path", "").orEmpty()) }
@@ -47,6 +49,17 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
     var connectedPassword by remember { mutableStateOf("") }
     var downloaded by remember { mutableStateOf(prefs.all.filterKeys { it.startsWith("offline:") }.mapNotNull { (k, v) -> (v as? String)?.let { k.removePrefix("offline:") to it } }.toMap()) }
     var showConnection by remember { mutableStateOf(true) }
+    var offlineMode by remember { mutableStateOf(false) }
+    fun localFile(entry: RemoteEntry): File? = SmbEpubCache.offlineFile(directory, downloaded[entry.url])
+    fun offlineEntries(): List<RemoteEntry> = downloaded.mapNotNull { (target, id) ->
+        if (SmbEpubCache.offlineFile(directory, id) == null) null
+        else RemoteEntry(target.substringAfterLast('/'), target, false)
+    }
+    fun showOffline() {
+        offlineMode = true
+        showConnection = false
+        query = ""
+    }
     var ascending by remember { mutableStateOf(true) }
     var recursive by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(emptySet<String>()) }
@@ -83,6 +96,7 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
                 stack = nextStack
                 query = ""
                 showConnection = false
+                offlineMode = false
                 connectedDomain = workgroup
                 connectedUser = username
                 connectedPassword = secret
@@ -110,7 +124,10 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
         scope.launch {
             try { browseNow(url, nextStack, username, secret, workgroup, profile, persist) }
             catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (e: Exception) { status = "Connection failed: " + SmbBackend.diagnostic(e) }
+            catch (e: Exception) {
+                if (offlineEntries().isNotEmpty()) showOffline()
+                status = "Share unavailable · " + SmbBackend.diagnostic(e)
+            }
             finally { busy = false }
         }
     }
@@ -128,9 +145,47 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
         catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (_: Exception) {
             savedLogin = withContext(Dispatchers.IO) { credentials.exists(SourceKind.SMB) }
-            showConnection = true
-            status = "Saved login unavailable. Enter credentials again or forget saved login."
+            if (offlineEntries().isNotEmpty()) showOffline() else showConnection = true
+            status = "Saved share unavailable. Downloaded books can still be read offline."
         } finally { busy = false }
+    }
+    fun openEntry(entry: RemoteEntry) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            var cached: CachedSmbEpub? = null
+            var launched = false
+            try {
+                val local = localFile(entry)
+                if (local != null) {
+                    val book = withContext(Dispatchers.IO) { Books.inspect(local, local.nameWithoutExtension) }
+                    status = "Reading offline: " + book.title
+                    open(book)
+                } else {
+                    check(!offlineMode && stack.isNotEmpty()) { "Connect to the share to read or download this EPUB" }
+                    status = "Preparing " + entry.name + " for online reading…"
+                    val session = withContext(Dispatchers.IO) {
+                        SmbEpubCache.stage(context.cacheDir) { staging ->
+                            SmbBackend.download(entry.url, connectedDomain, connectedUser, connectedPassword) {
+                                Books.import(it, staging)
+                            }
+                        }.also { cached = it }
+                    }
+                    status = "Reading from SMB · not saved offline"
+                    context.startActivity(Intent(context, ReaderActivity::class.java)
+                        .putExtra("book_id", session.book.id)
+                        .putExtra(SmbEpubCache.TICKET_EXTRA, session.ticket))
+                    launched = true
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) {
+                status = if (localFile(entry) != null) "Could not open downloaded EPUB"
+                    else "Could not open network EPUB. Check your connection or use an offline copy. " + SmbBackend.diagnostic(e)
+            } finally {
+                if (!launched) cached?.let { SmbEpubCache.release(context.cacheDir, it.ticket) }
+                busy = false
+            }
+        }
     }
     fun downloadBatch(batch: List<RemoteEntry>) {
         busy = true
@@ -157,13 +212,30 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
             } finally { busy = false; total = 0 }
         }
     }
+    BackHandler(enabled = !busy && (offlineMode || stack.size > 1)) {
+        if (offlineMode) { offlineMode = false; query = ""; showConnection = stack.isEmpty() }
+        else browse(stack[stack.lastIndex - 1], stack.dropLast(1), connectedUser, connectedPassword, connectedDomain)
+    }
+    val visibleEntries = if (offlineMode) offlineEntries() else entries
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(if (stack.isEmpty()) "Network library" else "Connected to " + stack.first().substringBefore("/"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                TextButton(onClick = { showConnection = !showConnection }, enabled = !busy) { Text(if (showConnection) "Hide settings" else "Settings") }
+                Text(if (offlineMode) "Offline books" else if (stack.isEmpty()) "Network library" else "Connected to " + stack.first().substringBefore("/"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                TextButton(onClick = { offlineMode = false; showConnection = !showConnection }, enabled = !busy) { Text(if (showConnection) "Hide settings" else "Settings") }
             }
-            if (showConnection) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = !offlineMode, enabled = !busy, onClick = {
+                    offlineMode = false; query = ""; selected = emptySet()
+                    showConnection = stack.isEmpty()
+                }, label = { Text("Network folders") })
+                FilterChip(selected = offlineMode, enabled = !busy, onClick = {
+                    showOffline(); selected = emptySet()
+                }, label = { Text("Offline books") })
+            }
+            Text(if (offlineMode) "Downloaded copies work without a connection."
+                else "Tap an EPUB to read. Download only when you want to keep it offline.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (showConnection && !offlineMode) {
             OutlinedTextField(host, { host = it }, label = { Text("Server IP or hostname") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(path, { path = it }, label = { Text("Share/folder path") }, placeholder = { Text("Books/EPUB") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(domain, { domain = it }, label = { Text("Domain / Workgroup") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
@@ -181,16 +253,19 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
             }) { Text("Connect") }
             OutlinedButton(enabled = !busy, onClick = { systemPicker.launch(arrayOf("application/epub+zip", "application/octet-stream")) }) { Text("Import via Android storage") }
             }
-            if (savedLogin && showConnection) TextButton(enabled = !busy, onClick = {
+            if (savedLogin && showConnection && !offlineMode) TextButton(enabled = !busy, onClick = {
                 busy = true
                 scope.launch {
                     try { reconnectSaved() }
                     catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                    catch (_: Exception) { status = "Saved login unavailable" }
+                    catch (_: Exception) {
+                        if (offlineEntries().isNotEmpty()) showOffline()
+                        status = "Saved share unavailable"
+                    }
                     finally { busy = false }
                 }
             }) { Text("Reconnect to saved share") }
-            if (savedLogin) TextButton(enabled = !busy, onClick = {
+            if (savedLogin && !offlineMode) TextButton(enabled = !busy, onClick = {
                 busy = true
                 scope.launch {
                     try {
@@ -203,7 +278,7 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
                     finally { busy = false }
                 }
             }) { Text("Forget saved login") }
-            if (stack.isNotEmpty()) TextButton(enabled = !busy, onClick = {
+            if (stack.isNotEmpty() && !offlineMode) TextButton(enabled = !busy, onClick = {
                 connectedPassword = ""; connectedUser = ""; password = ""; revealPassword = false
                 entries = emptyList(); stack = emptyList(); selected = emptySet(); showConnection = true
                 status = "Disconnected"
@@ -211,15 +286,15 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
             Text(status, style = MaterialTheme.typography.bodyMedium)
             if (busy && total > 0) { LinearProgressIndicator(progress = { completed.toFloat() / total }, modifier = Modifier.fillMaxWidth()); Text("$completed / $total books") }
             else if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (stack.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            if (stack.isNotEmpty() && !offlineMode) Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 stack.forEachIndexed { index, target ->
                     if (index > 0) Text("/")
                     TextButton(enabled = !busy && index != stack.lastIndex, onClick = { browse(target, stack.take(index + 1), connectedUser, connectedPassword, connectedDomain) }) { Text(if (index == 0) target.substringAfter("/") else target.substringAfterLast("/")) }
                 }
             }
-            if (stack.size > 1) TextButton(enabled = !busy, onClick = { browse(stack[stack.lastIndex - 1], stack.dropLast(1), connectedUser, connectedPassword, connectedDomain) }) { Text("Up one folder") }
-            if (stack.isNotEmpty()) Row { TextButton(enabled = !busy, onClick = { browse(stack.last(), stack, connectedUser, connectedPassword, connectedDomain) }) { Text("Refresh") }; TextButton(onClick = { ascending = !ascending }) { Text(if (ascending) "Sort A–Z" else "Sort Z–A") } }
-            if (stack.isNotEmpty()) {
+            if (stack.size > 1 && !offlineMode) TextButton(enabled = !busy, onClick = { browse(stack[stack.lastIndex - 1], stack.dropLast(1), connectedUser, connectedPassword, connectedDomain) }) { Text("Up one folder") }
+            if (stack.isNotEmpty() && !offlineMode) Row { TextButton(enabled = !busy, onClick = { browse(stack.last(), stack, connectedUser, connectedPassword, connectedDomain) }) { Text("Refresh") }; TextButton(onClick = { ascending = !ascending }) { Text(if (ascending) "Sort A–Z" else "Sort Z–A") } }
+            if (stack.isNotEmpty() && !offlineMode) {
                 TextButton(enabled = !busy, onClick = {
                     if (recursive) browse(stack.last(), stack, connectedUser, connectedPassword, connectedDomain)
                     else {
@@ -254,20 +329,25 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
                 }) { Text(if (recursive) "Current folder" else "Search subfolders") }
                 if (selected.isNotEmpty()) Button(enabled = !busy, onClick = { downloadBatch(entries.filter { !it.folder && it.url in selected }) }) { Text("Download selected (${selected.size})") }
             }
-            OutlinedTextField(query, { query = it }, label = { Text("Filter current folder") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(query, { query = it }, label = { Text(if (offlineMode) "Search offline books" else "Filter current folder") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            if (offlineMode && visibleEntries.isEmpty()) Text("No offline copies yet. Download books while connected to your share.")
         }
-        items(entries.filter { (it.name + " " + prefs.getString("title:" + it.url, "") + " " + prefs.getString("author:" + it.url, "")).contains(query, true) }.sortedWith(compareBy<RemoteEntry> { !it.folder }.thenComparator { a, b -> if (ascending) a.name.compareTo(b.name, true) else b.name.compareTo(a.name, true) }), key = { it.url }) { entry ->
-            Card(Modifier.fillMaxWidth().then(if (entry.folder && !busy) Modifier.clickable { browse(entry.url, stack + entry.url, connectedUser, connectedPassword, connectedDomain) } else Modifier)) {
+        items(visibleEntries.filter { (it.name + " " + prefs.getString("title:" + it.url, "") + " " + prefs.getString("author:" + it.url, "")).contains(query, true) }.sortedWith(compareBy<RemoteEntry> { !it.folder }.thenComparator { a, b -> if (ascending) a.name.compareTo(b.name, true) else b.name.compareTo(a.name, true) }), key = { it.url }) { entry ->
+            val available = localFile(entry) != null
+            Card(Modifier.fillMaxWidth().clickable(enabled = !busy) {
+                if (entry.folder) browse(entry.url, stack + entry.url, connectedUser, connectedPassword, connectedDomain)
+                else openEntry(entry)
+            }) {
             Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                if (!entry.folder) Checkbox(checked = entry.url in selected, enabled = !busy, onCheckedChange = { selected = if (it) selected + entry.url else selected - entry.url })
+                if (!entry.folder && !offlineMode) Checkbox(checked = entry.url in selected, enabled = !busy, onCheckedChange = { selected = if (it) selected + entry.url else selected - entry.url })
                 Text(if (entry.folder) "📁" else "📖", style = MaterialTheme.typography.titleLarge)
                 Column(Modifier.weight(1f)) {
                     Text(if (entry.folder) entry.name else prefs.getString("title:" + entry.url, null) ?: entry.name.substringBeforeLast(".").replace(Regex("""\s*\((?:z-library|1lib|z-lib)[^)]*\)""", RegexOption.IGNORE_CASE), "").trim(), maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
                     if (!entry.folder) prefs.getString("author:" + entry.url, null)?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                    Text(if (entry.folder) "Folder" else if (downloaded[entry.url]?.let { File(directory, "$it.epub").isFile } == true) "Available offline" else "EPUB", style = MaterialTheme.typography.labelSmall)
+                    Text(if (entry.folder) "Folder" else if (available) "Available offline · Tap to read" else "Read online", style = MaterialTheme.typography.labelSmall)
                 }
                 if (entry.folder) TextButton(enabled = !busy, onClick = { browse(entry.url, stack + entry.url, connectedUser, connectedPassword, connectedDomain) }) { Text("Open") }
-                else Button(enabled = !busy && downloaded[entry.url]?.let { File(directory, "$it.epub").isFile } != true, onClick = {
+                else if (!available && !offlineMode) TextButton(enabled = !busy, onClick = {
                     busy = true
                     status = "Downloading " + entry.name
                     scope.launch {
@@ -283,7 +363,8 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
                         catch (e: Exception) { status = "Download failed: " + SmbBackend.diagnostic(e) }
                         finally { busy = false }
                     }
-                }) { Text(if (downloaded[entry.url]?.let { File(directory, "$it.epub").isFile } == true) "Downloaded" else "Download") }
+                }) { Text("Download") }
+                else TextButton(enabled = !busy, onClick = { openEntry(entry) }) { Text("Read") }
             }
             }
         }
