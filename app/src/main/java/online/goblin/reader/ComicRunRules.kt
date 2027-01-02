@@ -110,6 +110,24 @@ internal object ComicRunRules {
             else run.copy(slots = run.slots.toMutableList().apply { add(target, removeAt(index)) })
         }
 
+    /** A drag preview supplies the complete stable-ID permutation. Reject a
+     * stale or malformed order instead of dropping or duplicating slots. */
+    fun reorder(state: ComicRunState, runId: String, slotIds: List<String>) =
+        update(state, runId) { run ->
+            val byId = run.slots.associateBy { it.id }
+            require(slotIds.size == byId.size && slotIds.toSet() == byId.keys) {
+                "Reading order changed; reload before saving"
+            }
+            run.copy(slots = slotIds.map(byId::getValue))
+        }
+
+    fun moveTo(ids: List<String>, id: String, target: Int): List<String> {
+        val from = ids.indexOf(id)
+        require(from >= 0 && target in ids.indices)
+        if (from == target) return ids
+        return ids.toMutableList().apply { add(target, removeAt(from)) }
+    }
+
     fun encode(state: ComicRunState): String {
         validate(state)
         return JSONObject().put("version", 1).put("runs", JSONArray().apply {
