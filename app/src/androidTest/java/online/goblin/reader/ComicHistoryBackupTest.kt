@@ -25,6 +25,12 @@ class ComicHistoryBackupTest {
             source.record(remote, null, true, row(remote, true))
             source.setIssueLink(remote.id, local.id)
             val backup = ComicHistoryBackup.decode(source.exportHistory())
+            // Ordinary downstream restore errors must roll back staged comic rows.
+            assertTrue(runCatching {
+                target.restoreHistory(backup) { error("Simulated downstream failure") }
+            }.isFailure)
+            assertEquals(ComicHistorySummary(0,0,0,0), target.summary())
+            assertNull(target.linkedLocal(remote.id))
             target.restoreHistory(backup)
             target.restoreHistory(backup)
             assertEquals(ComicHistorySummary(2,4,1,1), target.summary())
