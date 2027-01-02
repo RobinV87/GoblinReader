@@ -28,7 +28,7 @@ internal object ComicDenRules {
             val next = completed?.let { ComicRunNavigation.resume(run, it) }
             val index = next?.let { run.slots.indexOf(it) } ?: -1
             ComicDenRun(run, run.id in pins,
-                completed?.let { keys -> run.slots.count { it.sourceKey in keys } },
+                completed?.let { keys -> run.slots.count { it.isComplete(keys) } },
                 next, next?.let { availability(it, localIds, remoteMatches) },
                 run.slots.count {
                     val status = availability(it, localIds, remoteMatches)
