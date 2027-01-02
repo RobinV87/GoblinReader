@@ -277,6 +277,16 @@ internal class ComicEventStore(context: Context, databaseName: String = "comic-e
         return ComicHistorySnapshot(editions, sessions, links)
     }
 
+    fun historySnapshot(): ComicHistorySnapshot {
+        val db = writableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            val result = snapshot(db)
+            db.setTransactionSuccessful()
+            return result
+        } finally { db.endTransaction() }
+    }
+
     fun exportHistory(): String {
         val db = writableDatabase
         db.beginTransactionNonExclusive()
