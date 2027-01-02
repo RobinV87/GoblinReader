@@ -1,0 +1,9 @@
+# GoblinHoard Phase 1E-A: logical comic links
+
+While streaming a comic from Kavita, tap the center, open Comic settings > Comic identity > Link local comic. Search existing imported CBZ copies, confirm the same logical issue, and link or unlink. CBR imports are represented by their converted CBZ in the library. Nothing is downloaded or moved.
+
+A logical issue association does not establish equal page sequences. History events, per-edition coverage, reading positions and page activity stay independent. The all-time companion counts canonical local issue IDs for linked remote sources, so completing both sources counts as one completed issue. Re-reading still counts as real recorded page activity. Unlinking restores separate counts without deleting history. A local file removed later retains its logical link until the user unlinks it.
+
+SQLite version 2 adds an association table non-destructively; old deterministic IDs remain unchanged. One remote source can link to one local issue; multiple remote sources can map to one local issue. Changes are explicit, not inferred from metadata or page count. Unlink writes a local tombstone for a future merge protocol. No network request, secret, server URL or path is added to the link data.
+
+Limits: the existing Kavita identity is credential-scoped and can change on auth-key rotation; stable account scope and migration are future work. Issue links and session history are still device-local, not included in portable backup or GoblinSync yet. Edition-level page-position sharing is intentionally deferred. Only current aggregate companion counts reflect linking; no new cross-app data is exposed. Device acceptance includes link before first reading, link after reading both copies, unlink, remove local file, different page counts, reopen the reader, and companion opt-in summary refresh. Tests verify migration and persistence on Android 26/35.

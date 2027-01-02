@@ -306,7 +306,8 @@ internal fun ComicSettingsDialog(
     detailAvailable: Boolean, paper: String, onPaper: (String) -> Unit, contrast: Float, onContrast: (Float) -> Unit,
     brightness: Float, onBrightness: (Float) -> Unit, onBookmarks: () -> Unit, onClose: () -> Unit,
     smoothTurns: Boolean = true, onSmoothTurns: (Boolean) -> Unit = {},
-    turnHaptics: Boolean = false, onTurnHaptics: (Boolean) -> Unit = {}
+    turnHaptics: Boolean = false, onTurnHaptics: (Boolean) -> Unit = {},
+    onLinkLocal: (() -> Unit)? = null
 ) {
     ComicDialog("Comic settings", onClose) {
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(16.dp),
@@ -347,6 +348,11 @@ internal fun ComicSettingsDialog(
                     Text(if (brightness < 0f) "Brightness · System" else "Brightness · ${(brightness * 100).roundToInt()}%")
                     Slider(value = if (brightness < 0f) .5f else brightness, onValueChange = onBrightness, valueRange = .05f..1f)
                     TextButton(onClick = { onBrightness(-1f) }) { Text("Use system brightness") }
+                }
+            }
+            if (onLinkLocal != null) {
+                SettingsGroup("Comic identity") {
+                    SettingsAction("Link local comic", "Count a matching offline copy as the same issue in statistics.", onClick = onLinkLocal)
                 }
             }
             SettingsGroup("Saved pages") {
