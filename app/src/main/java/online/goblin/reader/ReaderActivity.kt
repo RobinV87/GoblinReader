@@ -73,6 +73,14 @@ import org.readium.r2.streamer.parser.DefaultPublicationParser
 class ReaderActivity : FragmentActivity() {
     private val prefs by lazy { getSharedPreferences("reader", MODE_PRIVATE) }
     private lateinit var id: String
+    private var smbCacheTicket: String? = null
+
+    private fun bookFile(): File {
+        val local = File(filesDir, "books/$id.epub")
+        val ticket = smbCacheTicket ?: return local
+        return SmbEpubCache.claim(cacheDir, ticket, id) ?: local.takeIf { it.isFile }
+            ?: error("Temporary network book is unavailable. Reopen it from Sources.")
+    }
     private var sessions: ReadingSessions? = null
     private val sense by lazy { GoblinSense(this) }
     private val senseDiscovery by lazy { SenseDiscovery(this) }
@@ -758,6 +766,8 @@ class ReaderActivity : FragmentActivity() {
         super.onCreate(null)
         id = intent.getStringExtra("book_id").orEmpty()
         if (!id.matches(Regex("[a-f0-9]{64}"))) { finish(); return }
+        smbCacheTicket = intent.getStringExtra(SmbEpubCache.TICKET_EXTRA)
+        if (smbCacheTicket?.let { !SmbEpubCache.validTicket(it) } == true) { finish(); return }
         sessions = ReadingSessions(this, id, sense, ::recordMemoryCheckpoint)
         prepareSense(savedInstanceState)
         envManual = savedInstanceState?.getBoolean("environmentManual", false) ?: false
@@ -926,7 +936,7 @@ class ReaderActivity : FragmentActivity() {
                 val http = DefaultHttpClient()
                 val retriever = AssetRetriever(contentResolver, http)
                 val opener = PublicationOpener(DefaultPublicationParser(this@ReaderActivity, http, retriever, null))
-                val asset = retriever.retrieve(File(filesDir, "books/$id.epub").toUrl()).getOrElse { error("Unable to open EPUB: $it") }
+                val asset = retriever.retrieve(bookFile().toUrl()).getOrElse { error("Unable to open EPUB: $it") }
                 val book = opener.open(asset, allowUserInteraction = false).getOrElse { error("Unable to parse EPUB: $it") }
                 publication = book
                 printMarkers = book.pageList.mapNotNull { link ->
@@ -1170,7 +1180,7 @@ class ReaderActivity : FragmentActivity() {
         brainDeferred?.let { return it.await() }
         val deferred = lifecycleScope.async(Dispatchers.Default) {
             textIndexProgress.report(CodexProgress(CodexStage.CHECK, detail = "Checking book fingerprint and stored text"))
-            val bookFile = File(filesDir, "books/$id.epub")
+            val bookFile = bookFile()
             val fileHash = withContext(Dispatchers.IO) { brainStore.fileHash(bookFile) }
             if (forceRebuild) withContext(Dispatchers.IO) { brainStore.clearPrefixes(id) }
             val stored = if (forceRebuild) null else withContext(Dispatchers.IO) {
@@ -5017,6 +5027,7 @@ class ReaderActivity : FragmentActivity() {
         fullBrainDeferred?.cancel()
         navigator?.let { supportFragmentManager.commitNow(allowStateLoss = true) { remove(it) } }
         publication?.close()
+        if (!isChangingConfigurations) smbCacheTicket?.let { SmbEpubCache.release(cacheDir, it) }
         super.onDestroy()
     }
 
