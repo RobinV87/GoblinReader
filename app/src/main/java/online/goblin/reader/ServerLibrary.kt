@@ -2,6 +2,11 @@ package online.goblin.reader
 
 import android.content.Context
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -142,16 +147,10 @@ internal class KavitaClient(raw: String, cleartextApproval: String? = null) {
     fun download(id: Int, directory: File) = request("Download/chapter?chapterId=" + id) { Books.import(it, directory, allowComic = true) }
 }
 
-private data class KavitaRow(val id: Int, val title: String, val kind: String)
-private fun JSONArray.rows(kind: String): List<KavitaRow> = (0 until length()).mapNotNull { i ->
-    val o = optJSONObject(i) ?: return@mapNotNull null
-    val id = o.optInt("id", -1)
-    if (id < 0) null else KavitaRow(id, o.optString("name").ifBlank { o.optString("title").ifBlank { o.optString("number").ifBlank { "Item " + id } } }, kind)
-}
 
 @Composable
 internal fun ServerLibrary(context: Context, directory: File, imported: suspend () -> Unit, open: (Publication) -> Unit,
-                           openStream: (KavitaStream) -> Unit) {
+                           openStream: (KavitaStream) -> Unit, kavitaSession: KavitaBrowserSession) {
     val sourcePrefs = remember { context.getSharedPreferences("source_display", Context.MODE_PRIVATE) }
     var mode by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(sourcePrefs.getString("last_source", "Kavita")?.takeIf { it == "Kavita" || it == "SMB" } ?: "Kavita") }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -169,14 +168,14 @@ internal fun ServerLibrary(context: Context, directory: File, imported: suspend 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Box(Modifier.weight(1f)) {
             if (mode == "SMB") NetworkLibrary(context, directory, imported)
-            else KavitaLibrary(context, directory, imported, open, openStream)
+            else KavitaLibrary(context, directory, imported, open, openStream, kavitaSession)
         }
     }
 }
 
 @Composable
 private fun KavitaLibrary(context: Context, directory: File, imported: suspend () -> Unit, open: (Publication) -> Unit,
-                          openStream: (KavitaStream) -> Unit) {
+                          openStream: (KavitaStream) -> Unit, session: KavitaBrowserSession) {
     val prefs = remember { context.getSharedPreferences("kavita_connection", Context.MODE_PRIVATE) }
     var url by remember { mutableStateOf(prefs.getString("url", "").orEmpty()) }
     var cleartextApproval by remember { mutableStateOf<String?>(null) }
@@ -188,12 +187,24 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
     var rememberLogin by remember { mutableStateOf(false) }
     var savedLogin by remember { mutableStateOf(false) }
     var key by remember { mutableStateOf("") }
-    var client by remember { mutableStateOf<KavitaClient?>(null) }
-    var rows by remember { mutableStateOf(emptyList<KavitaRow>()) }
-    var history by remember { mutableStateOf(emptyList<List<KavitaRow>>()) }
-    var query by remember { mutableStateOf("") }
+    var client by session.client
+    var folder by session.folder
+    var history by session.history
+    var query by session.query
     var busy by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf("Connect to your Kavita server") }
+    var status by session.status
+    val listState = session.listState
+    fun resetBrowser() {
+        session.reset()
+    }
+    fun up() {
+        val parent = history.lastOrNull() ?: return
+        folder = parent
+        history = history.dropLast(1)
+        query = ""
+        status = "${folder.title} · ${folder.rows.size} items"
+    }
+    BackHandler(enabled = client != null && history.isNotEmpty() && !busy) { up() }
     val scope = rememberCoroutineScope()
     fun run(block: suspend () -> Unit) {
         if (busy) return
@@ -210,11 +221,12 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
             val api = KavitaClient(profile.endpoint, profile.cleartextApproval).also {
                 if (profile.useKey) it.loginKey(profile.secret) else it.login(profile.user, profile.secret)
             }
-            api to api.libraries().rows("Library")
+            api to KavitaFolders.rows(api.libraries(), KavitaKind.LIBRARY)
         }
-        client = connected; rows = result; history = emptyList(); password = ""; key = ""; query = ""
+        client = connected; folder = KavitaFolder("Libraries", result); history = emptyList(); password = ""; key = ""; query = ""
+        listState.scrollToItem(0)
         prefs.edit().putString("url", profile.endpoint).putString("user", profile.user).apply()
-        status = "Connected · " + rows.size + " libraries"
+        status = "Connected · " + folder.rows.size + " libraries"
         if (persist != null) {
             try {
                 withContext(Dispatchers.IO) {
@@ -227,6 +239,11 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
         }
     }
     LaunchedEffect(Unit) {
+        if (client != null) {
+            savedLogin = withContext(Dispatchers.IO) { credentials.exists(SourceKind.KAVITA) }
+            rememberLogin = savedLogin
+            return@LaunchedEffect
+        }
         busy = true
         try {
             val profile = withContext(Dispatchers.IO) {
@@ -249,7 +266,39 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
             status = "Saved login unavailable. Enter credentials again or forget saved login."
         } finally { busy = false }
     }
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    fun openRow(row: KavitaRow, offline: Boolean = false) = run {
+        val api = client ?: error("Not connected")
+        if (row.kind == KavitaKind.CHAPTER) {
+            if (!offline && row.streamable) {
+                check(api.canStream) { "Reconnect with a Kavita auth key to stream comics" }
+                status = "Opening " + row.title
+                val stream = withContext(Dispatchers.IO) { KavitaStream.open(context, api, row.id, row.title) }
+                openStream(stream)
+            } else {
+                status = "Downloading " + row.title
+                val book = withContext(Dispatchers.IO) { api.download(row.id, directory) }
+                if (book.comic) context.getSharedPreferences("reader", Context.MODE_PRIVATE).edit().putString("comicTitle:" + book.id, row.title).apply()
+                imported()
+                status = "Available offline"
+                open(if (book.comic) book.copy(title = row.title) else book)
+            }
+        } else {
+            val next = withContext(Dispatchers.IO) {
+                when (row.kind) {
+                    KavitaKind.LIBRARY -> KavitaFolders.rows(api.series(row.id), KavitaKind.SERIES)
+                    KavitaKind.SERIES -> KavitaFolders.volumes(api.volumes(row.id), row.format)
+                    KavitaKind.VOLUME -> row.children
+                    KavitaKind.CHAPTER -> error("Not a folder")
+                }
+            }
+            history = history + folder
+            folder = KavitaFolder(row.title, next)
+            query = ""
+            status = "${row.title} · ${next.size} items"
+            listState.scrollToItem(0)
+        }
+    }
+    LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             if (client == null) {
                 OutlinedTextField(url, { newUrl ->
@@ -297,51 +346,49 @@ private fun KavitaLibrary(context: Context, directory: File, imported: suspend (
                 } }) { Text("Reconnect to saved server") }
             } else {
                 Row {
-                    TextButton(enabled = !busy, onClick = { client = null; rows = emptyList(); history = emptyList(); status = "Disconnected" }) { Text("Disconnect") }
-                    TextButton(enabled = !busy && history.isNotEmpty(), onClick = { rows = history.last(); history = history.dropLast(1); query = "" }) { Text("Back") }
+                    TextButton(enabled = !busy && history.isNotEmpty(), onClick = { up() }) { Text("Up a folder") }
+                    TextButton(enabled = !busy, onClick = { resetBrowser(); status = "Disconnected" }) { Text("Disconnect") }
                 }
-                OutlinedTextField(query, { query = it }, label = { Text("Filter current list") }, modifier = Modifier.fillMaxWidth())
+                Text((history.map { it.title } + folder.title).joinToString(" / "),
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(folder.title, style = MaterialTheme.typography.headlineSmall)
+                Text(if (client?.canStream == true) "Tap a comic to read online. Download only for offline reading."
+                    else "Browsing is available. Reconnect with an auth key to stream comics.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(query, { query = it }, label = { Text("Search this folder") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             }
             if (savedLogin) TextButton(enabled = !busy, onClick = { run {
                 withContext(Dispatchers.IO) { credentials.forget(SourceKind.KAVITA) }
-                savedLogin = false; rememberLogin = false; client = null; rows = emptyList(); history = emptyList(); password = ""; key = ""; cleartextApproval = null
+                savedLogin = false; rememberLogin = false; resetBrowser(); password = ""; key = ""; cleartextApproval = null
                 status = "Saved login removed"
             } }) { Text("Forget saved login") }
             Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
-        items(rows.filter { it.title.contains(query, true) }) { row ->
-            Card(Modifier.fillMaxWidth()) {
-                Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Column(Modifier.weight(1f)) { Text(row.title); Text(row.kind, style = MaterialTheme.typography.labelSmall) }
-                    Column(horizontalAlignment = androidx.compose.ui.Alignment.End) {
-                    if (row.kind == "Chapter" && client?.canStream == true) FilledTonalButton(enabled = !busy, onClick = { run {
-                        val api = client ?: error("Not connected")
-                        status = "Opening " + row.title
-                        val stream = withContext(Dispatchers.IO) { KavitaStream.open(context, api, row.id, row.title) }
-                        openStream(stream)
-                    } }) { Text("Stream comic") }
-                    Button(enabled = !busy, onClick = { run {
-                        val api = client ?: error("Not connected")
-                        if (row.kind == "Chapter") {
-                            status = "Downloading " + row.title
-                            val book = withContext(Dispatchers.IO) { api.download(row.id, directory) }
-                            if (book.comic) context.getSharedPreferences("reader", Context.MODE_PRIVATE).edit().putString("comicTitle:" + book.id, row.title).apply()
-                            imported()
-                            status = "Available offline"
-                            open(if (book.comic) book.copy(title = row.title) else book)
-                        } else {
-                            val next = withContext(Dispatchers.IO) {
-                                if (row.kind == "Library") api.series(row.id).rows("Series")
-                                else {
-                                    val volumes = api.volumes(row.id)
-                                    (0 until volumes.length()).flatMap { i -> volumes.optJSONObject(i)?.optJSONArray("chapters")?.rows("Chapter").orEmpty() }
-                                }
-                            }
-                            history = history + listOf(rows); rows = next; query = ""; status = row.title + " · " + rows.size + " items"
+        val visible = folder.rows.filter { it.title.contains(query, true) }
+        if (client != null && visible.isEmpty() && !busy) item {
+            Text(if (query.isBlank()) "This folder is empty." else "No matching items.",
+                modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        items(visible, key = { "${it.kind}:${it.id}" }) { row ->
+            val isComic = row.kind == KavitaKind.CHAPTER
+            val stream = isComic && row.streamable && client?.canStream == true
+            val canOpen = !isComic || stream || !row.streamable
+            Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f).clickable(enabled = !busy && canOpen) { openRow(row) }.padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (isComic) "▤" else "▰", style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.primary)
+                        Column(Modifier.weight(1f)) {
+                            Text(row.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(row.subtitle(stream), style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                    } }) { Text(if (row.kind == "Chapter") "Download & read" else "Browse") }
+                        if (!isComic) Text("›", style = MaterialTheme.typography.titleLarge)
                     }
+                    if (isComic) TextButton(enabled = !busy, onClick = { openRow(row, offline = true) }) { Text("Download") }
                 }
             }
         }
