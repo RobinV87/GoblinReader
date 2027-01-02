@@ -20,7 +20,7 @@ android {
 }
 dependencies {
  implementation("com.google.mlkit:translate:17.0.3")
- implementation("com.github.junrar:junrar:7.6.1")
+ implementation("com.github.junrar:junrar:8.1.2")
  // Minimum patched transitive dependencies identified by GoblinGuard OSV.
  constraints {
   implementation("com.google.guava:guava:33.7.2-android") { because("GHSA-xxph-c9ww-hj94") }
