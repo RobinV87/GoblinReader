@@ -49,6 +49,8 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication, C
     var reorderRun by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     val comics = remember(library) { library.filter { it.book.comic }.associateBy { it.book.id } }
+    fun localAvailable(id: String): Boolean =
+        id in comics && java.io.File(context.filesDir, "books/$id.cbz").isFile
     val localPages = remember(comics) { comics.mapValues { it.value.book.spine.size } }
 
     LaunchedEffect(reload) {
@@ -85,7 +87,7 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication, C
         if (!busy) onOpen(item.book.copy(title = item.title, author = item.author), ComicRunCursor(run, slot.id))
     }
     fun available(slot: ComicRunSlot): Boolean =
-        slot.localId in comics || slot.remote?.let { ComicRunKavita.matches(kavita, it) } == true
+        slot.localId?.let(::localAvailable) == true || slot.remote?.let { ComicRunKavita.matches(kavita, it) } == true
 
     fun openRemote(run: ComicRun, slot: ComicRunSlot) {
         val remote = slot.remote ?: return
@@ -188,7 +190,7 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication, C
                         }
                         items(runs, key = { it.id }) { run ->
                             val available = run.slots.count { available(it) }
-                            val done = completed?.let { ids -> run.slots.count { it.sourceKey in ids } }
+                            val done = completed?.let { ids -> run.slots.count { it.isComplete(ids) } }
                             Surface(onClick = { selected = run.id }, enabled = !busy,
                                 modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
                                 color = MaterialTheme.colorScheme.surfaceContainer) {
@@ -206,7 +208,7 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication, C
                     }
                 } else if (current != null) {
                     val run = current
-                    val done = completed?.let { ids -> run.slots.count { it.sourceKey in ids } }
+                    val done = completed?.let { ids -> run.slots.count { it.isComplete(ids) } }
                     val missing = run.slots.count { !available(it) }
                     Text("${run.slots.size} slots · $missing missing" +
                         (done?.let { " · $it recorded complete" } ?: ""), style = MaterialTheme.typography.bodyMedium)
@@ -224,7 +226,7 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication, C
                         val index = run.slots.indexOf(resume)
                         Text("Next unread slot · ${index + 1}. ${resume.label}", style = MaterialTheme.typography.titleSmall)
                         Button(onClick = {
-                            val local = comics[resume.localId]
+                            val local = comics[resume.localId]?.takeIf { localAvailable(it.book.id) }
                             if (local != null) open(local, run, resume) else openRemote(run, resume)
                         }, enabled = !busy && available(resume), modifier = Modifier.fillMaxWidth()) {
                             Text(if (!available(resume)) "Next issue unavailable" else if (resume.remote != null) "Continue online" else "Continue run")
@@ -243,7 +245,7 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication, C
                         Button(onClick = { picker = RunPickerRequest(run.id, null) }, enabled = !busy,
                             modifier = Modifier.weight(1f)) { Text("Add comics") }
                     }
-                    val downloadCount = ComicRunDownloads.pending(run) { it in comics }.size
+                    val downloadCount = ComicRunDownloads.pending(run, ::localAvailable).size
                     if (downloadCount > 0) OutlinedButton(onClick = {
                         confirm = "Download $downloadCount online issues for this run? Copies will be saved in your local library and linked to the original chapters. File sizes are unknown; use Wi-Fi and check free storage. Missing slots stay in place." to { downloadRun(run) }
                     }, enabled = !busy && kavita?.canStream == true, modifier = Modifier.fillMaxWidth()) {
@@ -267,8 +269,8 @@ internal fun ComicRunBuilder(library: List<LibraryItem>, onOpen: (Publication, C
                         contentPadding = PaddingValues(bottom = 24.dp)) {
                         if (run.slots.isEmpty()) item { Text("Add your first slot or select comics from the library.") }
                         itemsIndexed(run.slots, key = { _, slot -> slot.id }) { index, slot ->
-                            val item = comics[slot.localId]
-                            val finished = completed?.contains(slot.sourceKey) == true
+                            val item = comics[slot.localId]?.takeIf { localAvailable(it.book.id) }
+                            val finished = completed?.let { slot.isComplete(it) } == true
                             Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
                                 color = MaterialTheme.colorScheme.surfaceContainer) {
                                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

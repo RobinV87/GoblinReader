@@ -16,7 +16,7 @@ internal data class RunNext(val kind: RunNextKind, val slot: ComicRunSlot?, val 
 
 internal object ComicRunNavigation {
     fun resume(run: ComicRun, completed: Set<String>): ComicRunSlot? =
-        run.slots.firstOrNull { it.sourceKey !in completed }
+        run.slots.firstOrNull { !it.isComplete(completed) }
 
     fun next(cursor: ComicRunCursor, localAvailable: (String) -> Boolean,
              remoteAvailable: (ComicRunRemote) -> Boolean): RunNext {
