@@ -145,7 +145,12 @@ internal class ComicEventStore(context: Context, databaseName: String = "comic-e
             val app = context.applicationContext
             scope.launch {
                 try {
-                    synchronized(lock) { ComicEventStore(app).use { it.record(book, file, remote, event) } }
+                    synchronized(lock) {
+                        // SQLiteOpenHelper is not AutoCloseable on Android 8.
+                        val store = ComicEventStore(app)
+                        try { store.record(book, file, remote, event) }
+                        finally { store.close() }
+                    }
                 } catch (_: Exception) {
                     withContext(Dispatchers.Main) {
                         android.widget.Toast.makeText(app, "Comic history could not be saved; reading position is unchanged.", android.widget.Toast.LENGTH_LONG).show()
