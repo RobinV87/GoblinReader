@@ -373,7 +373,11 @@ class MainActivity : ComponentActivity() {
                 if (showComicStats) ComicStatisticsScreen { showComicStats = false }
                 if (showComicRuns) ComicRunBuilder(libraryItems, onOpen = { book ->
                     if (!busy) { showComicRuns = false; open(book) }
-                }, onClose = { showComicRuns = false })
+                }, onClose = { showComicRuns = false }, kavita = kavitaSession.client.value,
+                    onOpenStream = { stream ->
+                        if (!busy) { showComicRuns = false; streamedComic = stream }
+                        else stream.source.close()
+                    })
                 if (showSenseDialog) {
                     val epub = last?.takeUnless { it.comic } ?: libraryItems.filterNot { it.book.comic }
                         .maxByOrNull { it.recent }?.book

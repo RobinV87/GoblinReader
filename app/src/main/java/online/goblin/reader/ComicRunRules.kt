@@ -9,7 +9,14 @@ import java.util.UUID
 
 /** Slots own their order and label independently of publication files.
  * Only explicit assignments attach a source; metadata never establishes identity. */
-internal data class ComicRunSlot(val id: String, val label: String, val localId: String? = null)
+internal data class ComicRunRemote(val chapterId: Int, val sourceId: String) {
+    init { require(chapterId > 0 && ComicEventIdentity.validSource(sourceId)) }
+}
+internal data class ComicRunSlot(val id: String, val label: String, val localId: String? = null,
+                                 val remote: ComicRunRemote? = null) {
+    val assigned get() = localId != null || remote != null
+    val sourceKey get() = localId?.let { "local:$it" } ?: remote?.let { "remote:${it.sourceId}" }
+}
 internal data class ComicRun(val id: String, val title: String, val slots: List<ComicRunSlot> = emptyList(),
                              val modified: Long = 0, val deleted: Boolean = false)
 internal data class ComicRunState(val runs: List<ComicRun> = emptyList())
@@ -47,10 +54,9 @@ internal object ComicRunRules {
                 uuid(slot.id)
                 require(slotIds.add(slot.id)) { "Duplicate slot identity" }
                 require(slot.label == text(slot.label, 300))
-                slot.localId?.let {
-                    require(ComicEventIdentity.validSource(it))
-                    require(sourceIds.add(it)) { "Comic already assigned in this run" }
-                }
+                require(slot.localId == null || slot.remote == null)
+                slot.localId?.let { require(ComicEventIdentity.validSource(it)) }
+                slot.sourceKey?.let { require(sourceIds.add(it)) { "Comic already assigned in this run" } }
             }
         }
         return state
@@ -94,7 +100,13 @@ internal object ComicRunRules {
     fun label(state: ComicRunState, runId: String, slotId: String, label: String) =
         slotEdit(state, runId, slotId) { it.copy(label = text(label, 300)) }
     fun assign(state: ComicRunState, runId: String, slotId: String, localId: String?) =
-        slotEdit(state, runId, slotId) { it.copy(localId = localId) }
+        slotEdit(state, runId, slotId) { it.copy(localId = localId, remote = null) }
+    fun assignRemote(state: ComicRunState, runId: String, slotId: String, remote: ComicRunRemote) =
+        slotEdit(state, runId, slotId) { it.copy(localId = null, remote = remote) }
+    fun appendRemote(state: ComicRunState, runId: String, remote: ComicRunRemote, label: String) =
+        update(state, runId) { run ->
+            run.copy(slots = run.slots + ComicRunSlot(UUID.randomUUID().toString(), text(label, 300), remote = remote))
+        }
     fun remove(state: ComicRunState, runId: String, slotId: String) =
         update(state, runId) { run ->
             require(run.slots.any { it.id == slotId })
@@ -130,12 +142,14 @@ internal object ComicRunRules {
 
     fun encode(state: ComicRunState): String {
         validate(state)
-        return JSONObject().put("version", 1).put("runs", JSONArray().apply {
+        return JSONObject().put("version", 2).put("runs", JSONArray().apply {
             for (run in state.runs) put(JSONObject().put("id", run.id).put("title", run.title)
                 .put("modified", run.modified).put("deleted", run.deleted)
                 .put("slots", JSONArray().apply {
                     for (slot in run.slots) put(JSONObject().put("id", slot.id).put("label", slot.label)
-                        .put("local", slot.localId ?: JSONObject.NULL))
+                        .put("local", slot.localId ?: JSONObject.NULL)
+                        .put("remote", slot.remote?.let { JSONObject().put("chapter", it.chapterId)
+                            .put("source", it.sourceId) } ?: JSONObject.NULL))
                 }))
         }).toString().also { require(it.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) }
     }
@@ -145,7 +159,8 @@ internal object ComicRunRules {
         JsonGuard.inspect(raw, JsonLimits(maxChars = MAX_BYTES, maxDepth = 8,
             maxTokens = 100_000, maxStringChars = 512, maxNameChars = 32, maxNumberChars = 32))
         val root = JSONObject(raw)
-        require(root.get("version") == 1)
+        val version = root.get("version")
+        require(version == 1 || version == 2)
         val rows = root.getJSONArray("runs")
         require(rows.length() <= MAX_RUNS)
         var total = 0
@@ -163,14 +178,36 @@ internal object ComicRunRules {
             ComicRun(string(run, "id"), string(run, "title"), (0 until slots.length()).map { j ->
                 val slot = slots.getJSONObject(j)
                 require(slot.has("local"))
+                val remote = if (version == 2) {
+                    require(slot.has("remote"))
+                    if (slot.isNull("remote")) null else {
+                        val row = slot.getJSONObject("remote")
+                        val chapter = row.get("chapter")
+                        require(chapter is Int && chapter > 0)
+                        ComicRunRemote(chapter, string(row, "source"))
+                    }
+                } else {
+                    require(!slot.has("remote"))
+                    null
+                }
                 ComicRunSlot(string(slot, "id"), string(slot, "label"),
-                    if (slot.isNull("local")) null else string(slot, "local"))
+                    if (slot.isNull("local")) null else string(slot, "local"), remote)
             }, (modified as Number).toLong(), deleted)
         }))
     }
 
     /** Global recorded completion, not a guessed last-page percentage.
      * Linked Kavita copies can satisfy a local assignment's logical issue. */
+    fun completedSourceKeys(snapshot: ComicHistorySnapshot): Set<String> {
+        val local = completedLocalIds(snapshot)
+        val byEdition = snapshot.editions.associateBy { it.edition.id }
+        val remote = snapshot.sessions.asSequence().filter { it.completed }.mapNotNull { row ->
+            val edition = byEdition.getValue(row.session.edition.id)
+            edition.source.takeIf { edition.remote }
+        }.toSet() + snapshot.links.filter { it.local in local }.map { it.remote }
+        return local.map { "local:$it" }.toSet() + remote.map { "remote:$it" }
+    }
+
     fun completedLocalIds(snapshot: ComicHistorySnapshot): Set<String> {
         val links = snapshot.links.mapNotNull { link -> link.local?.let { link.remote to it } }.toMap()
         val byEdition = snapshot.editions.associateBy { it.edition.id }
