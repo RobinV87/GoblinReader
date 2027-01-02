@@ -55,14 +55,15 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
         if (SmbEpubCache.offlineFile(directory, id) == null) null
         else RemoteEntry(target.substringAfterLast('/'), target, false)
     }
+    var ascending by remember { mutableStateOf(true) }
+    var recursive by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf(emptySet<String>()) }
     fun showOffline() {
         offlineMode = true
         showConnection = false
         query = ""
+        selected = emptySet()
     }
-    var ascending by remember { mutableStateOf(true) }
-    var recursive by remember { mutableStateOf(false) }
-    var selected by remember { mutableStateOf(emptySet<String>()) }
     var completed by remember { mutableStateOf(0) }
     var total by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
@@ -179,6 +180,9 @@ fun NetworkLibrary(context: Context, directory: File, onImported: suspend () -> 
                 }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) {
+                if (localFile(entry) == null && offlineEntries().isNotEmpty() &&
+                    generateSequence<Throwable>(e) { it.cause }.take(8).any { it is java.io.IOException ||
+                        it is com.hierynomus.smbj.common.SMBRuntimeException }) showOffline()
                 status = if (localFile(entry) != null) "Could not open downloaded EPUB"
                     else "Could not open network EPUB. Check your connection or use an offline copy. " + SmbBackend.diagnostic(e)
             } finally {
