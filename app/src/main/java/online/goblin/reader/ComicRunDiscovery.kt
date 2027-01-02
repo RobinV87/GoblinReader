@@ -42,7 +42,7 @@ internal object ComicRunDiscovery {
     }
 
     /** Keep source assignment explicit. A candidate is not a verified copy. */
-    fun import(state: ComicRunState, guide: ComicRunGuide, assignments: Map<String, String> = emptyMap()): ComicRunState {
+    fun importGuide(state: ComicRunState, guide: ComicRunGuide, assignments: Map<String, String> = emptyMap()): ComicRunState {
         require(guide in guides)
         require(ComicRunRules.active(state).none { it.title.equals(guide.title, ignoreCase = true) }) {
             "A run with this name already exists"
