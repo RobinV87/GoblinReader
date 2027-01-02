@@ -23,22 +23,22 @@ dependencies {
  implementation("com.github.junrar:junrar:7.6.1")
  // Minimum patched transitive dependencies identified by GoblinGuard OSV.
  constraints {
-  implementation("com.google.guava:guava:33.7.2-android") { because("GHSA-xxph-c9ww-hj94") }
-  implementation("org.jsoup:jsoup:1.23.2") { because("GHSA-65r4-943x-97jj and GHSA-pmhh-3w7g-xqp8") }
+  implementation("com.google.guava:guava:33.8.0-android") { because("GHSA-xxph-c9ww-hj94") }
+  implementation("org.jsoup:jsoup:1.24.1") { because("GHSA-65r4-943x-97jj and GHSA-pmhh-3w7g-xqp8") }
   implementation("com.squareup.okhttp3:okhttp:4.12.0") { because("Certificate validation fixes; align with GoblinEngine") }
-  implementation("com.squareup.okio:okio:3.6.0") { because("GHSA-w33c-445m-f8w7; align with OkHttp 4.12") }
+  implementation("com.squareup.okio:okio:3.19.0") { because("GHSA-w33c-445m-f8w7; align with OkHttp 4.12") }
  }
- implementation("com.hierynomus:smbj:0.13.0")
+ implementation("com.hierynomus:smbj:0.15.0")
  // Match the patched provider in GoblinEngine, including standalone builds.
- implementation("org.bouncycastle:bcprov-jdk18on:1.85")
+ implementation("org.bouncycastle:bcprov-jdk18on:1.87")
  if (providers.gradleProperty("goblinEnginePilot").orNull == "true") implementation("com.goblinengine:goblinengine-android:0.4.0-alpha.15")
- else implementation("com.fasterxml.jackson.core:jackson-core:2.18.11")
+ else implementation("com.fasterxml.jackson.core:jackson-core:2.23.1")
  coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
  implementation("androidx.activity:activity-compose:1.9.3")
  implementation("androidx.compose.material3:material3:1.3.1")
- implementation("androidx.fragment:fragment-ktx:1.8.7")
- implementation("org.readium.kotlin-toolkit:readium-navigator:3.1.2")
- implementation("org.readium.kotlin-toolkit:readium-streamer:3.1.2")
+ implementation("androidx.fragment:fragment-ktx:1.9.2")
+ implementation("org.readium.kotlin-toolkit:readium-navigator:3.4.0")
+ implementation("org.readium.kotlin-toolkit:readium-streamer:3.4.0")
  testImplementation("junit:junit:4.13.2")
  testImplementation("org.json:json:20240303")
  androidTestImplementation("androidx.test.ext:junit:1.2.1")
