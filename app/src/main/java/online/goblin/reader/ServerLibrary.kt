@@ -158,7 +158,7 @@ internal fun ServerLibrary(context: Context, directory: File, imported: suspend 
     var mode by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(sourcePrefs.getString("last_source", "Kavita")?.takeIf { it == "Kavita" || it == "SMB" } ?: "Kavita") }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Connect to a library", style = MaterialTheme.typography.titleMedium)
-        Text("Stream from Kavita or import from a network share.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Text("Stream comics from Kavita or read EPUBs from a network share.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("Kavita" to "Media server", "SMB" to "Network share").forEach { (label, detail) ->
                 FilterChip(selected = mode == label, onClick = { mode = label; sourcePrefs.edit().putString("last_source", label).apply() }, modifier = Modifier.weight(1f),
@@ -170,7 +170,7 @@ internal fun ServerLibrary(context: Context, directory: File, imported: suspend 
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Box(Modifier.weight(1f)) {
-            if (mode == "SMB") NetworkLibrary(context, directory, imported)
+            if (mode == "SMB") NetworkLibrary(context, directory, imported, open)
             else KavitaLibrary(context, directory, imported, open, openStream, kavitaSession)
         }
     }
