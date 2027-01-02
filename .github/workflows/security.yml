@@ -1,0 +1,135 @@
+name: GoblinGuard Security
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '45 5 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  dependencies:
+    name: Runtime SBOM and OSV (${{ matrix.variant }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(github.ref == 'refs/heads/main' && '["standalone","engine"]' || '["standalone"]') }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with:
+          gradle-version: '8.11.1'
+          cache-disabled: true
+      - name: Test inventory generator
+        run: python3 -m unittest discover -s security -v
+      - name: Resolve standalone release runtime dependencies
+        if: matrix.variant == 'standalone'
+        run: gradle --no-daemon -I security/runtime-inventory.init.gradle goblinSecurityInventory
+      - name: Resolve engine-enabled release runtime dependencies
+        if: matrix.variant == 'engine'
+        env:
+          GOBLINENGINE_USER: ${{ github.actor }}
+          GOBLINENGINE_TOKEN: ${{ github.token }}
+        run: gradle --no-daemon -PgoblinEnginePilot=true -I security/runtime-inventory.init.gradle goblinSecurityInventory
+      - name: Create CycloneDX inventory
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: python3 security/inventory.py build --input build/security/maven-components.json --output build/security/app.cdx.json --variant "$VARIANT"
+      - name: Install verified OSV-Scanner
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 https://github.com/google/osv-scanner/releases/download/v2.8.1/osv-scanner_linux_amd64 -o "$RUNNER_TEMP/osv-scanner"
+          echo "57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f  $RUNNER_TEMP/osv-scanner" | sha256sum --check
+          chmod 700 "$RUNNER_TEMP/osv-scanner"
+      - name: Scan resolved component inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+          result=0
+          "$RUNNER_TEMP/osv-scanner" scan source --lockfile=build/security/app.cdx.json --format=json --all-packages > build/security/osv-results.json || result=$?
+          python3 security/inventory.py summarize build/security/osv-results.json
+          exit "$result"
+      - name: Retain dependency evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: goblinguard-dependency-${{ matrix.variant }}
+          path: |
+            build/security/app.cdx.json
+            build/security/osv-results.json
+          retention-days: 30
+          if-no-files-found: warn
+  secrets:
+    name: Secret detection (redacted)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install verified Gitleaks
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o "$RUNNER_TEMP/gitleaks.tar.gz"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/gitleaks-bin"
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP/gitleaks-bin" gitleaks
+      - name: Scan reachable history and working tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --is-shallow-repository)" = false
+          "$RUNNER_TEMP/gitleaks-bin/gitleaks" git --redact=100 --no-banner --log-opts=HEAD .
+          "$RUNNER_TEMP/gitleaks-bin/gitleaks" dir --redact=100 --no-banner .
+  static-analysis:
+    name: CodeQL Java and Kotlin (standalone)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with:
+          gradle-version: '8.11.1'
+          cache-disabled: true
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          languages: java-kotlin
+          build-mode: manual
+          queries: security-extended
+      - name: Compile standalone Android application for analysis
+        run: gradle --no-daemon --no-build-cache :app:assembleDebug
+      - name: Analyze and upload findings
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          category: "/language:java-kotlin/variant:standalone"
